@@ -23,3 +23,8 @@ media/
 
 # Git
 *.orig
+
+# Environment variables
+.env
+.env.local
+.env.*.local
