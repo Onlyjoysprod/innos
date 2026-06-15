@@ -28,3 +28,7 @@ media/
 .env
 .env.local
 .env.*.local
+
+# Backup files
+*.backup
+*.bak
