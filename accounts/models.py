@@ -49,6 +49,14 @@ class User(AbstractUser):
         related_name='users'
     )
 
+    # Поле баланса
+    balance = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Баланс'
+    )
+
     class Meta:
         db_table = 'users'
         verbose_name = 'Пользователь'
@@ -56,3 +64,65 @@ class User(AbstractUser):
 
     def __str__(self):
         return self.username
+
+
+class Transaction(models.Model):
+    """
+    Модель для хранения истории транзакций пользователя
+    """
+    TRANSACTION_TYPES = [
+        ('deposit', 'Пополнение'),
+        ('withdrawal', 'Списание'),
+        ('subscription', 'Оплата тарифа'),
+        ('refund', 'Возврат'),
+    ]
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='transactions',
+        verbose_name='Пользователь'
+    )
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name='Сумма'
+    )
+    transaction_type = models.CharField(
+        max_length=20,
+        choices=TRANSACTION_TYPES,
+        verbose_name='Тип транзакции'
+    )
+    description = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        verbose_name='Описание'
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+        verbose_name='Дата создания'
+    )
+
+    class Meta:
+        db_table = 'transactions'
+        verbose_name = 'Транзакция'
+        verbose_name_plural = 'Транзакции'
+        ordering = ['-created_at']  # Сначала новые
+
+    def __str__(self):
+        return f"{self.user.username} - {self.amount} ({self.get_transaction_type_display()})"
+
+    def save(self, *args, **kwargs):
+        """
+        Переопределяем save для автоматического обновления баланса пользователя
+        """
+        if self.pk is None:  # Только для новых транзакций
+            if self.transaction_type in ['deposit', 'refund']:
+                # Пополнение или возврат — увеличиваем баланс
+                self.user.balance += self.amount
+            elif self.transaction_type in ['withdrawal', 'subscription']:
+                # Списание или оплата тарифа — уменьшаем баланс
+                self.user.balance -= self.amount
+            self.user.save()
+        super().save(*args, **kwargs)

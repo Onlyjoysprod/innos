@@ -1,7 +1,19 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, Tariff
+from .models import User, Tariff, Transaction
 
+
+@admin.register(Transaction)
+class TransactionAdmin(admin.ModelAdmin):
+    list_display = ['user', 'amount', 'transaction_type', 'description', 'created_at']
+    list_filter = ['transaction_type', 'created_at']
+    search_fields = ['user__username', 'user__email', 'description']
+    readonly_fields = ['created_at']
+    list_per_page = 20
+
+    def has_change_permission(self, request, obj=None):
+        # Запрещаем редактирование транзакций (только просмотр)
+        return False
 
 @admin.register(Tariff)
 class TariffAdmin(admin.ModelAdmin):

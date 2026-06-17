@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 from dotenv import load_dotenv
 import os
+
+
 load_dotenv()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -45,11 +47,13 @@ INSTALLED_APPS = [
 
     # Third-party
     'rest_framework',
+    'rest_framework_simplejwt',
     'corsheaders',
 
     # Local apps
     'accounts',
     'hotels',
+    'core',
 ]
 
 MIDDLEWARE = [
@@ -133,6 +137,7 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # CORS settings
 CORS_ALLOW_ALL_ORIGINS = True  # Для разработки (в продакшене заменить на список доменов)
@@ -146,4 +151,15 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
         'rest_framework.renderers.BrowsableAPIRenderer',  # Удобная документация в браузере
     ],
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'rest_framework_simplejwt.authentication.JWTAuthentication',  # Добавляем JWT
+    ],
+}
+
+# Увеличиваем время жизни токенов для разработки
+from datetime import timedelta
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),    # Для разработки
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=30),   # Для разработки
 }
