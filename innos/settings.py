@@ -182,7 +182,13 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # Настройки самого axes
-AXES_FAILURE_LIMIT = 5  # 5 неудачных попыток
-AXES_COOLOFF_TIME = 1   # Блокировка на 1 час (в часах)
-AXES_RESET_ON_SUCCESS = True  # Сброс счетчика после успешного входа
-AXES_LOCK_OUT_BY_IP = True  # Блокировка по IP
+AXES_FAILURE_LIMIT = 5
+AXES_COOLOFF_TIME = 1  # часы блокировки
+AXES_RESET_ON_SUCCESS = True
+AXES_LOCK_OUT_BY_IP = True
+AXES_LOCK_OUT_BY_USERNAME = True
+AXES_ENABLED = True
+AXES_VERBOSE = True
+AXES_LOCKOUT_TEMPLATE = None
+AXES_LOCKOUT_URL = None
+AXES_CACHE = 'default'

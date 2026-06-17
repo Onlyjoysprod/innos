@@ -2,8 +2,9 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import User, Tariff, Transaction
-from .serializers import UserSerializer, TariffSerializer, TransactionSerializer
+from .serializers import UserSerializer, TariffSerializer, TransactionSerializer, CustomTokenObtainPairSerializer
 
 
 class UserViewSet(viewsets.ModelViewSet):
@@ -33,3 +34,10 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return Transaction.objects.filter(user=self.request.user)
+
+
+class CustomTokenObtainPairView(TokenObtainPairView):
+    """
+    Кастомное представление для получения токенов с поддержкой axes
+    """
+    serializer_class = CustomTokenObtainPairSerializer
