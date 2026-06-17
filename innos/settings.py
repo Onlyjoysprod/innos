@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'corsheaders',
+    'axes',
 
     # Local apps
     'accounts',
@@ -63,6 +64,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'axes.middleware.AxesMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -154,6 +156,15 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework_simplejwt.authentication.JWTAuthentication',  # Добавляем JWT
     ],
+    # Добавляем Throttling
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',  # Для неавторизованных
+        'rest_framework.throttling.UserRateThrottle',  # Для авторизованных
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '30/min',  # Неавторизованные — 30 запросов в минуту
+        'user': '300/min',  # Авторизованные — 300 запросов в минуту
+    }
 }
 
 # Увеличиваем время жизни токенов для разработки
@@ -163,3 +174,15 @@ SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=1),    # Для разработки
     'REFRESH_TOKEN_LIFETIME': timedelta(days=30),   # Для разработки
 }
+
+# Бэкенд аутентификации с поддержкой axes
+AUTHENTICATION_BACKENDS = [
+    'axes.backends.AxesBackend',  # Сначала axes
+    'django.contrib.auth.backends.ModelBackend',  # Потом стандартный
+]
+
+# Настройки самого axes
+AXES_FAILURE_LIMIT = 5  # 5 неудачных попыток
+AXES_COOLOFF_TIME = 1   # Блокировка на 1 час (в часах)
+AXES_RESET_ON_SUCCESS = True  # Сброс счетчика после успешного входа
+AXES_LOCK_OUT_BY_IP = True  # Блокировка по IP
