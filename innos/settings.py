@@ -54,6 +54,9 @@ INSTALLED_APPS = [
     # Local apps
     'accounts',
     'hotels',
+    'apartments',
+    'bookings',
+    'services',
     'core',
 ]
 

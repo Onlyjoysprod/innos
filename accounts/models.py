@@ -3,14 +3,13 @@ from django.contrib.auth.models import AbstractUser
 
 
 class Tariff(models.Model):
-    """
-    Тариф пользователя (владельца отеля)
-    """
+    """Тариф пользователя"""
     name = models.CharField(max_length=100, verbose_name='Название тарифа')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
 
     # Ограничения
     max_hotels = models.PositiveIntegerField(default=1, verbose_name='Максимум отелей')
+    max_apartments = models.PositiveIntegerField(default=1, verbose_name='Максимум апартаментов')  # 👈 Новое поле
     max_rooms = models.PositiveIntegerField(default=10, verbose_name='Максимум номеров')
     max_services = models.PositiveIntegerField(default=20, verbose_name='Максимум услуг')
 
@@ -27,7 +26,7 @@ class Tariff(models.Model):
         verbose_name_plural = 'Тарифы'
 
     def __str__(self):
-        return f"{self.name} (отелей: {self.max_hotels}, номеров: {self.max_rooms})"
+        return f"{self.name} (отелей: {self.max_hotels}, апартаментов: {self.max_apartments}, номеров: {self.max_rooms})"
 
 
 class User(AbstractUser):

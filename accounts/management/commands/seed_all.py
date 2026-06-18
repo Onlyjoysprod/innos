@@ -1,9 +1,9 @@
 from django.core.management.base import BaseCommand
 from accounts.models import Tariff, User, Transaction
-from hotels.models import (
-    Hotel, Room, Service, RoomService, RoomPrice,
-    Guest, Booking, BookingService, BookingGuest
-)
+from hotels.models import Hotel, Room, RoomPrice, RoomService
+from apartments.models import Apartment, ApartmentPrice
+from services.models import Service
+from bookings.models import Guest, Booking, BookingGuest, BookingService
 from django.contrib.auth import get_user_model
 from datetime import date, timedelta
 
@@ -22,7 +22,7 @@ class Command(BaseCommand):
         # 2. Создаём суперпользователя (если его нет)
         self.seed_superuser()
 
-        # 3. Создаём двух тестовых пользователей с отелями
+        # 3. Создаём двух тестовых пользователей с отелями и апартаментами
         self.seed_test_user_1()
         self.seed_test_user_2()
 
@@ -35,6 +35,7 @@ class Command(BaseCommand):
                 'name': 'Бесплатный',
                 'description': 'Базовый тариф для начала работы',
                 'max_hotels': 1,
+                'max_apartments': 1,
                 'max_rooms': 10,
                 'max_services': 20,
                 'monthly_price': 0,
@@ -44,6 +45,7 @@ class Command(BaseCommand):
                 'name': 'Базовый',
                 'description': 'Для небольших отелей',
                 'max_hotels': 5,
+                'max_apartments': 3,
                 'max_rooms': 50,
                 'max_services': 100,
                 'monthly_price': 499,
@@ -53,6 +55,7 @@ class Command(BaseCommand):
                 'name': 'Бизнес',
                 'description': 'Для крупных сетей отелей',
                 'max_hotels': 20,
+                'max_apartments': 10,
                 'max_rooms': 200,
                 'max_services': 500,
                 'monthly_price': 1499,
@@ -137,11 +140,11 @@ class Command(BaseCommand):
                         f'  ✅ RoomPrice created: {room.name} ({price_data["price"]} ₽)'
                     ))
 
-        # Создаём услуги
+        # Создаём услуги (без привязки к отелю, будут привязаны к номерам через RoomService)
         services = []
         for service_data in services_data:
             service = Service.objects.create(
-                hotel=hotel,
+                user=user,
                 name=service_data['name'],
                 description=service_data['description'],
                 price=service_data['price'],
@@ -150,7 +153,7 @@ class Command(BaseCommand):
             services.append(service)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
 
-        # Привязываем услуги к номерам
+        # Привязываем услуги к номерам через RoomService
         for room in rooms:
             for service in services:
                 RoomService.objects.create(
@@ -177,6 +180,7 @@ class Command(BaseCommand):
         # Создаём бронирование
         booking = Booking.objects.create(
             room=rooms[booking_data['room_index']],
+            guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
             guests_count=booking_data['guests_count'],
@@ -209,8 +213,101 @@ class Command(BaseCommand):
 
         return hotel
 
+    def create_apartment_data(self, user, apartment_name, city, base_price, capacity, services_data, guests_data, booking_data):
+        """
+        Вспомогательный метод для создания апартаментов с данными
+        """
+        # Создаём апартаменты
+        apartment = Apartment.objects.create(
+            user=user,
+            name=apartment_name,
+            description=f'Уютные апартаменты в {city}',
+            address=f'ул. {city}, д. 5',
+            city=city,
+            country='Россия',
+            base_price=base_price,
+            capacity=capacity,
+            is_active=True
+        )
+        self.stdout.write(self.style.SUCCESS(f'  ✅ Apartment created: {apartment.name}'))
+
+        # Добавляем сезонную цену
+        ApartmentPrice.objects.create(
+            apartment=apartment,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 8, 31),
+            price=base_price * 1.5,
+            is_active=True
+        )
+        self.stdout.write(self.style.SUCCESS(
+            f'  ✅ ApartmentPrice created: {apartment.name} (летний сезон)'
+        ))
+
+        # Создаём услуги для апартаментов (прямая привязка через apartment)
+        services = []
+        for service_data in services_data:
+            service = Service.objects.create(
+                user=user,
+                apartment=apartment,
+                name=service_data['name'],
+                description=service_data['description'],
+                price=service_data['price'],
+                is_active=True
+            )
+            services.append(service)
+            self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
+
+        # Создаём гостей
+        guests = []
+        for guest_data in guests_data:
+            guest = Guest.objects.create(
+                first_name=guest_data['first_name'],
+                last_name=guest_data['last_name'],
+                email=guest_data['email'],
+                phone=guest_data['phone'],
+                passport_number=guest_data.get('passport_number', ''),
+                comment=guest_data.get('comment', '')
+            )
+            guests.append(guest)
+            self.stdout.write(self.style.SUCCESS(f'  ✅ Guest created: {guest}'))
+
+        # Создаём бронирование для апартаментов
+        booking = Booking.objects.create(
+            apartment=apartment,
+            guest=guests[0],
+            check_in=booking_data['check_in'],
+            check_out=booking_data['check_out'],
+            guests_count=booking_data['guests_count'],
+            status=booking_data.get('status', 'confirmed'),
+            comment=booking_data.get('comment', 'Тестовое бронирование апартаментов')
+        )
+
+        # Добавляем гостей к бронированию
+        for i, guest in enumerate(guests):
+            BookingGuest.objects.create(
+                booking=booking,
+                guest=guest,
+                is_main=(i == 0)
+            )
+
+        # Добавляем услуги к бронированию
+        for service in services:
+            BookingService.objects.create(
+                booking=booking,
+                service=service,
+                quantity=1,
+                price_at_booking=service.price
+            )
+
+        booking.save()
+        self.stdout.write(self.style.SUCCESS(
+            f'  ✅ Booking for apartment created: {booking} (total: {booking.total_price} ₽)'
+        ))
+
+        return apartment
+
     def seed_test_user_1(self):
-        """Создание первого тестового пользователя с отелем"""
+        """Создание первого тестового пользователя с отелем и апартаментами"""
         username = 'test'
         email = 'test@example.com'
         password = 'test'
@@ -231,7 +328,6 @@ class Command(BaseCommand):
             user.phone = '+7 999 123-45-67'
             user.save()
 
-            # Добавляем начальный баланс
             Transaction.objects.create(
                 user=user,
                 amount=1000,
@@ -241,7 +337,7 @@ class Command(BaseCommand):
 
             self.stdout.write(self.style.SUCCESS(f'  ✅ Test user created: {username} (password: {password})'))
 
-            # Данные для отеля
+            # Создаём отель
             hotel_data = {
                 'hotel_name': 'Гранд Отель',
                 'city': 'Москва',
@@ -307,7 +403,7 @@ class Command(BaseCommand):
                     },
                 ],
                 'booking_data': {
-                    'room_index': 0,  # Президентский люкс
+                    'room_index': 0,
                     'check_in': date(2026, 7, 15),
                     'check_out': date(2026, 7, 18),
                     'guests_count': 2,
@@ -318,11 +414,62 @@ class Command(BaseCommand):
 
             self.create_hotel_data(user, **hotel_data)
 
+            # Создаём апартаменты
+            apartment_data = {
+                'apartment_name': 'Апартаменты на Тверской',
+                'city': 'Москва',
+                'base_price': 10000,
+                'capacity': 4,
+                'services_data': [
+                    {
+                        'name': 'Уборка',
+                        'description': 'Ежедневная уборка апартаментов',
+                        'price': 1500,
+                    },
+                    {
+                        'name': 'Wi-Fi',
+                        'description': 'Высокоскоростной интернет',
+                        'price': 0,
+                    },
+                    {
+                        'name': 'Трансфер из аэропорта',
+                        'description': 'Встреча в аэропорту',
+                        'price': 2500,
+                    },
+                ],
+                'guests_data': [
+                    {
+                        'first_name': 'Сергей',
+                        'last_name': 'Иванов',
+                        'email': 'sergey@example.com',
+                        'phone': '+7 999 222-33-44',
+                        'passport_number': '4321 567890',
+                        'comment': 'Постоянный клиент'
+                    },
+                    {
+                        'first_name': 'Ольга',
+                        'last_name': 'Иванова',
+                        'email': 'olga@example.com',
+                        'phone': '+7 999 222-55-66',
+                        'passport_number': '4321 567891',
+                    },
+                ],
+                'booking_data': {
+                    'check_in': date(2026, 8, 1),
+                    'check_out': date(2026, 8, 4),
+                    'guests_count': 2,
+                    'status': 'confirmed',
+                    'comment': 'Отдых в центре Москвы'
+                }
+            }
+
+            self.create_apartment_data(user, **apartment_data)
+
         else:
             self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))
 
     def seed_test_user_2(self):
-        """Создание второго тестового пользователя с отелем"""
+        """Создание второго тестового пользователя с отелем и апартаментами"""
         username = 'test2'
         email = 'test2@example.com'
         password = 'test2'
@@ -343,7 +490,6 @@ class Command(BaseCommand):
             user.phone = '+7 999 987-65-43'
             user.save()
 
-            # Добавляем начальный баланс
             Transaction.objects.create(
                 user=user,
                 amount=2000,
@@ -353,7 +499,7 @@ class Command(BaseCommand):
 
             self.stdout.write(self.style.SUCCESS(f'  ✅ Test user created: {username} (password: {password})'))
 
-            # Данные для отеля
+            # Создаём отель
             hotel_data = {
                 'hotel_name': 'Солнечный берег',
                 'city': 'Сочи',
@@ -426,7 +572,7 @@ class Command(BaseCommand):
                     },
                 ],
                 'booking_data': {
-                    'room_index': 0,  # Сьют с видом на море
+                    'room_index': 0,
                     'check_in': date(2026, 8, 1),
                     'check_out': date(2026, 8, 5),
                     'guests_count': 3,
@@ -436,6 +582,50 @@ class Command(BaseCommand):
             }
 
             self.create_hotel_data(user, **hotel_data)
+
+            # Создаём апартаменты
+            apartment_data = {
+                'apartment_name': 'Апартаменты у моря',
+                'city': 'Сочи',
+                'base_price': 8000,
+                'capacity': 3,
+                'services_data': [
+                    {
+                        'name': 'Уборка',
+                        'description': 'Ежедневная уборка апартаментов',
+                        'price': 1000,
+                    },
+                    {
+                        'name': 'Wi-Fi',
+                        'description': 'Высокоскоростной интернет',
+                        'price': 0,
+                    },
+                    {
+                        'name': 'Парковка',
+                        'description': 'Охраняемая парковка',
+                        'price': 500,
+                    },
+                ],
+                'guests_data': [
+                    {
+                        'first_name': 'Игорь',
+                        'last_name': 'Морозов',
+                        'email': 'igor@example.com',
+                        'phone': '+7 999 333-44-55',
+                        'passport_number': '8765 432109',
+                        'comment': 'Предпочитает апартаменты'
+                    },
+                ],
+                'booking_data': {
+                    'check_in': date(2026, 7, 20),
+                    'check_out': date(2026, 7, 23),
+                    'guests_count': 2,
+                    'status': 'confirmed',
+                    'comment': 'Отдых у моря'
+                }
+            }
+
+            self.create_apartment_data(user, **apartment_data)
 
         else:
             self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))

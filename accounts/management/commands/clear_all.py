@@ -13,19 +13,26 @@ class Command(BaseCommand):
 
         # Получаем список всех таблиц в правильном порядке
         tables = [
+            # Bookings
             'booking_services',
             'booking_guests',
             'bookings',
             'guests',
-            'room_prices',
-            'room_services',
+            # Services
             'services',
+            'room_services',  # 👈 Добавляем!
+            # Apartments
+            'apartment_prices',
+            'apartments',
+            # Hotels
+            'room_prices',
             'rooms',
             'hotels',
+            # Accounts
             'transactions',
             'users',
             'tariffs',
-            # 👇 Добавляем таблицы axes
+            # Axes (django-axes)
             'axes_accesslog',
             'axes_accessattempt',
         ]

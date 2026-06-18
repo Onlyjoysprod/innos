@@ -1,0 +1,36 @@
+from rest_framework import viewsets
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import ValidationError
+from core.permissions import IsOwnerOrReadOnly
+from .models import Service
+from .serializers import ServiceSerializer
+from accounts.models import Tariff
+
+
+class ServiceViewSet(viewsets.ModelViewSet):
+    queryset = Service.objects.none()
+    serializer_class = ServiceSerializer
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+
+    def get_queryset(self):
+        if self.request.user.is_superuser:
+            return Service.objects.all()
+        return Service.objects.filter(user=self.request.user)
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        tariff = user.tariff
+
+        if not tariff:
+            raise ValidationError({
+                'detail': 'У вас нет активного тарифа. Обратитесь к администратору.'
+            })
+
+        # Проверяем лимит услуг по тарифу
+        service_count = Service.objects.filter(user=user).count()
+        if service_count >= tariff.max_services:
+            raise ValidationError({
+                'detail': f'Вы достигли лимита услуг по вашему тарифу "{tariff.name}". Максимум: {tariff.max_services} услуг.'
+            })
+
+        serializer.save(user=user)

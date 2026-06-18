@@ -1,0 +1,74 @@
+from django.db import models
+from django.contrib.auth import get_user_model
+from decimal import Decimal
+
+User = get_user_model()
+
+
+class Apartment(models.Model):
+    """
+    Апартаменты (отдельное жильё без номеров)
+    """
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='apartments',
+        verbose_name='Владелец'
+    )
+    name = models.CharField(max_length=255, verbose_name='Название апартаментов')
+    description = models.TextField(blank=True, null=True, verbose_name='Описание')
+    address = models.CharField(max_length=500, verbose_name='Адрес')
+    city = models.CharField(max_length=100, verbose_name='Город')
+    country = models.CharField(max_length=100, verbose_name='Страна')
+    base_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Базовая цена за ночь'
+    )
+    capacity = models.PositiveIntegerField(default=1, verbose_name='Вместимость (человек)')
+    is_active = models.BooleanField(default=True, verbose_name='Активен')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'apartments'
+        verbose_name = 'Апартаменты'
+        verbose_name_plural = 'Апартаменты'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.name
+
+
+class ApartmentPrice(models.Model):
+    """
+    Гибкие цены для апартаментов на периоды
+    """
+    apartment = models.ForeignKey(
+        Apartment,
+        on_delete=models.CASCADE,
+        related_name='prices',
+        verbose_name='Апартаменты'
+    )
+    start_date = models.DateField(verbose_name='Дата начала')
+    end_date = models.DateField(verbose_name='Дата окончания')
+    price = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Цена за ночь')
+    is_active = models.BooleanField(default=True, verbose_name='Активна')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'apartment_prices'
+        verbose_name = 'Цена апартаментов'
+        verbose_name_plural = 'Цены апартаментов'
+        ordering = ['start_date']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['apartment', 'start_date', 'end_date'],
+                name='unique_apartment_price_period'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.apartment.name}: {self.price} ({self.start_date} - {self.end_date})"
