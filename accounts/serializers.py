@@ -38,9 +38,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         # 1. Проверяем, не заблокирован ли пользователь
         attempts = get_user_attempts(request, username)
         if attempts >= 5:
-            raise serializers.ValidationError(
-                'Учётная запись заблокирована. Попробуйте позже.'
-            )
+            raise ValidationError({
+                'detail': 'Учётная запись заблокирована. Попробуйте позже.'
+            })
 
         # 2. Пытаемся аутентифицировать (axes сам логирует неудачные попытки)
         user = authenticate(
@@ -56,13 +56,13 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             remaining = 5 - new_attempts
 
             if remaining > 0:
-                raise serializers.ValidationError(
-                    f'Неверное имя пользователя или пароль. Осталось попыток: {remaining}'
-                )
+                raise ValidationError({
+                    'detail': f'Неверное имя пользователя или пароль. Осталось попыток: {remaining}'
+                })
             else:
-                raise serializers.ValidationError(
-                    'Учётная запись заблокирована после 5 неудачных попыток. Попробуйте позже.'
-                )
+                raise ValidationError({
+                    'detail': 'Учётная запись заблокирована после 5 неудачных попыток. Попробуйте позже.'
+                })
 
         # 4. Успешный вход — сбрасываем счётчик
         reset_attempts(request, username)

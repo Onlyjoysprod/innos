@@ -126,13 +126,32 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/6.0/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
-
-TIME_ZONE = 'UTC'
-
+# Язык и временная зона
+LANGUAGE_CODE = 'ru-ru'
+TIME_ZONE = 'Europe/Moscow'
 USE_I18N = True
-
 USE_TZ = True
+
+# Форматы даты и времени
+DATE_FORMAT = 'd.m.Y'  # 18.06.2026
+DATETIME_FORMAT = 'd.m.Y H:i:s'  # 18.06.2026 14:30:45
+TIME_FORMAT = 'H:i:s'  # 14:30:45
+SHORT_DATE_FORMAT = 'd.m.Y'
+SHORT_DATETIME_FORMAT = 'd.m.Y H:i'
+
+# Форматы для ввода дат (чтобы админка понимала ввод в русском формате)
+DATE_INPUT_FORMATS = [
+    '%d.%m.%Y',      # 18.06.2026
+    '%d.%m.%y',      # 18.06.26
+    '%Y-%m-%d',      # 2026-06-18
+]
+
+DATETIME_INPUT_FORMATS = [
+    '%d.%m.%Y %H:%M:%S',     # 18.06.2026 14:30:45
+    '%d.%m.%Y %H:%M',        # 18.06.2026 14:30
+    '%Y-%m-%d %H:%M:%S',     # 2026-06-18 14:30:45
+    '%Y-%m-%d %H:%M',        # 2026-06-18 14:30
+]
 
 
 # Static files (CSS, JavaScript, Images)
