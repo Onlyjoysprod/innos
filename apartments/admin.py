@@ -1,7 +1,5 @@
 from django.contrib import admin
-from .models import Apartment, ApartmentPrice
-from services.models import Service
-from hotels.filters import ApartmentOwnerFilter, ApartmentPriceOwnerFilter, ApartmentPriceApartmentFilter
+from .models import Apartment, ApartmentPrice, ApartmentService
 
 
 class ApartmentPriceInline(admin.TabularInline):
@@ -13,21 +11,11 @@ class ApartmentPriceInline(admin.TabularInline):
 
 class ApartmentServiceInline(admin.TabularInline):
     """Услуги, привязанные к апартаментам"""
-    model = Service
+    model = ApartmentService
     extra = 1
-    fields = ['name', 'price', 'is_active']
+    fields = ['service', 'is_available']
+    autocomplete_fields = ['service']
     show_change_link = True
-
-    def formfield_for_foreignkey(self, db_field, request, **kwargs):
-        if db_field.name == "apartment":
-            # Автоматически подставляем текущие апартаменты
-            pass
-        return super().formfield_for_foreignkey(db_field, request, **kwargs)
-
-    def get_queryset(self, request):
-        qs = super().get_queryset(request)
-        # Фильтруем только услуги, привязанные к апартаментам
-        return qs.filter(apartment__isnull=False)
 
 
 @admin.register(Apartment)
@@ -36,12 +24,12 @@ class ApartmentAdmin(admin.ModelAdmin):
         'id', 'name', 'user', 'city', 'country',
         'base_price', 'capacity', 'is_active', 'booking_count', 'created_at'
     ]
-    list_filter = ['is_active', 'city', 'country', 'created_at', ApartmentOwnerFilter]
+    list_filter = ['is_active', 'city', 'country', 'created_at']
     search_fields = ['name', 'address', 'city', 'country', 'user__username']
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['user']
-    # 👇 Добавляем inlines для управления ценами и услугами
+    # 👇 Добавляем оба Inline
     inlines = [ApartmentPriceInline, ApartmentServiceInline]
 
     fieldsets = (
@@ -69,16 +57,27 @@ class ApartmentAdmin(admin.ModelAdmin):
 @admin.register(ApartmentPrice)
 class ApartmentPriceAdmin(admin.ModelAdmin):
     list_display = ['id', 'apartment', 'get_owner', 'price', 'start_date', 'end_date', 'is_active']
-    list_filter = [
-        'is_active', 'start_date', 'end_date',
-        ApartmentPriceOwnerFilter,
-        ApartmentPriceApartmentFilter,
-    ]
+    list_filter = ['is_active', 'start_date', 'end_date']
     search_fields = ['apartment__name']
     list_display_links = ['id']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['apartment']
     ordering = ['apartment', 'start_date']
+
+    def get_owner(self, obj):
+        return obj.apartment.user.username
+
+    get_owner.short_description = 'Владелец'
+
+
+@admin.register(ApartmentService)
+class ApartmentServiceAdmin(admin.ModelAdmin):
+    list_display = ['id', 'apartment', 'service', 'get_owner', 'is_available', 'created_at']
+    list_filter = ['is_available', 'created_at']
+    search_fields = ['apartment__name', 'service__name']
+    list_display_links = ['id']
+    readonly_fields = ['created_at']
+    autocomplete_fields = ['apartment', 'service']
 
     def get_owner(self, obj):
         return obj.apartment.user.username

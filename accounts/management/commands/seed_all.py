@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand
 from accounts.models import Tariff, User, Transaction
 from hotels.models import Hotel, Room, RoomPrice, RoomService
-from apartments.models import Apartment, ApartmentPrice
+from apartments.models import Apartment, ApartmentPrice, ApartmentService
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
 from django.contrib.auth import get_user_model
@@ -243,12 +243,11 @@ class Command(BaseCommand):
             f'  ✅ ApartmentPrice created: {apartment.name} (летний сезон)'
         ))
 
-        # Создаём услуги для апартаментов (прямая привязка через apartment)
+        # Создаём услуги (без привязки, будут привязаны к апартаментам через ApartmentService)
         services = []
         for service_data in services_data:
             service = Service.objects.create(
                 user=user,
-                apartment=apartment,
                 name=service_data['name'],
                 description=service_data['description'],
                 price=service_data['price'],
@@ -256,6 +255,15 @@ class Command(BaseCommand):
             )
             services.append(service)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
+
+        # Привязываем услуги к апартаментам через ApartmentService
+        for service in services:
+            ApartmentService.objects.create(
+                apartment=apartment,
+                service=service,
+                is_available=True
+            )
+        self.stdout.write(self.style.SUCCESS('  ✅ Apartment services linked successfully!'))
 
         # Создаём гостей
         guests = []

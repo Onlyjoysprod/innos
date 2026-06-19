@@ -20,7 +20,8 @@ class Command(BaseCommand):
             'guests',
             # Services
             'services',
-            'room_services',  # 👈 Добавляем!
+            'room_services',
+            'apartment_services',
             # Apartments
             'apartment_prices',
             'apartments',

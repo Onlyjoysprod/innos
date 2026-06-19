@@ -8,7 +8,7 @@ User = get_user_model()
 
 class Service(models.Model):
     """
-    Универсальная услуга
+    Универсальная услуга (без привязки к конкретному объекту)
     """
     user = models.ForeignKey(
         User,
@@ -16,16 +16,6 @@ class Service(models.Model):
         related_name='services',
         verbose_name='Владелец'
     )
-
-    apartment = models.ForeignKey(
-        'apartments.Apartment',
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name='services',
-        verbose_name='Апартаменты'
-    )
-
     name = models.CharField(max_length=255, verbose_name='Название услуги')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
     price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Цена')
@@ -40,6 +30,4 @@ class Service(models.Model):
         ordering = ['-created_at']
 
     def __str__(self):
-        if self.apartment:
-            return f"{self.name} (Апартаменты: {self.apartment.name})"
-        return f"{self.name} (Общая услуга)"
+        return self.name

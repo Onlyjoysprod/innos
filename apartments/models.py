@@ -1,14 +1,10 @@
 from django.db import models
 from django.contrib.auth import get_user_model
-from decimal import Decimal
 
 User = get_user_model()
 
 
 class Apartment(models.Model):
-    """
-    Апартаменты (отдельное жильё без номеров)
-    """
     user = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
@@ -42,9 +38,6 @@ class Apartment(models.Model):
 
 
 class ApartmentPrice(models.Model):
-    """
-    Гибкие цены для апартаментов на периоды
-    """
     apartment = models.ForeignKey(
         Apartment,
         on_delete=models.CASCADE,
@@ -72,3 +65,32 @@ class ApartmentPrice(models.Model):
 
     def __str__(self):
         return f"{self.apartment.name}: {self.price} ({self.start_date} - {self.end_date})"
+
+
+class ApartmentService(models.Model):
+    """
+    Услуга, привязанная к конкретным апартаментам
+    """
+    apartment = models.ForeignKey(
+        Apartment,
+        on_delete=models.CASCADE,
+        related_name='apartment_services',
+        verbose_name='Апартаменты'
+    )
+    service = models.ForeignKey(
+        'services.Service',
+        on_delete=models.CASCADE,
+        related_name='apartment_services',
+        verbose_name='Услуга'
+    )
+    is_available = models.BooleanField(default=True, verbose_name='Доступна')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'apartment_services'
+        unique_together = ('apartment', 'service')
+        verbose_name = 'Услуга апартаментов'
+        verbose_name_plural = 'Услуги апартаментов'
+
+    def __str__(self):
+        return f"{self.apartment.name} - {self.service.name}"
