@@ -33,9 +33,18 @@ class Room(models.Model):
     hotel = models.ForeignKey(Hotel, on_delete=models.CASCADE, related_name='rooms')
     name = models.CharField(max_length=255, verbose_name='Название номера')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
-    base_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Базовая цена за ночь')
     capacity = models.PositiveIntegerField(default=1, verbose_name='Вместимость (человек)')
     is_available = models.BooleanField(default=True, verbose_name='Доступен')
+
+    check_in_time = models.TimeField(
+        default='14:00:00',
+        verbose_name='Время заезда'
+    )
+    check_out_time = models.TimeField(
+        default='12:00:00',
+        verbose_name='Время выезда'
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

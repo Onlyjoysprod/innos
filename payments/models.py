@@ -1,0 +1,346 @@
+from django.db import models
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+
+User = get_user_model()
+
+
+class PaymentProvider(models.Model):
+    """
+    Платёжный провайдер (эквайринг)
+    Все настройки хранятся в JSON для максимальной гибкости
+    """
+    name = models.CharField(
+        max_length=100,
+        verbose_name='Название провайдера'
+    )
+
+    # Все настройки в JSON
+    config = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name='Настройки провайдера',
+        help_text='API ключи, токены, и другие параметры'
+    )
+
+    # Настройки
+    is_active = models.BooleanField(
+        default=True,
+        verbose_name='Активен'
+    )
+    is_default = models.BooleanField(
+        default=False,
+        verbose_name='По умолчанию'
+    )
+
+    # Комиссия эквайринга
+    commission_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        verbose_name='Комиссия провайдера (%)'
+    )
+    commission_fixed = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Фиксированная комиссия (₽)'
+    )
+
+    # Опционально: какой класс-обработчик использовать
+    handler_class = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        verbose_name='Класс-обработчик',
+        help_text='Например: payments.handlers.StripeHandler'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'payment_providers'
+        verbose_name = 'Платёжный провайдер'
+        verbose_name_plural = 'Платёжные провайдеры'
+        ordering = ['-is_default', 'name']
+
+    def __str__(self):
+        return self.name
+
+    def get_config_value(self, key, default=None):
+        """Безопасное получение значения из конфига"""
+        return self.config.get(key, default)
+
+
+class PlatformCommission(models.Model):
+    """
+    Справочник комиссий платформы (архетипы)
+    """
+    name = models.CharField(
+        max_length=100,
+        unique=True,
+        default='Стандартная',  # Добавляем default
+        verbose_name='Название комиссии'
+    )
+    commission_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=5.0,
+        verbose_name='Комиссия платформы (%)'
+    )
+    commission_fixed = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Фиксированная комиссия платформы (₽)'
+    )
+    description = models.TextField(
+        blank=True,
+        null=True,
+        verbose_name='Описание'
+    )
+    is_active = models.BooleanField(
+        default=True,
+        verbose_name='Активна'
+    )
+    is_default = models.BooleanField(
+        default=False,
+        verbose_name='По умолчанию'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'platform_commissions'
+        verbose_name = 'Комиссия платформы'
+        verbose_name_plural = 'Комиссии платформы'
+        ordering = ['-is_default', 'name']
+
+    def __str__(self):
+        return f"{self.name} ({self.commission_percent}% + {self.commission_fixed} ₽)"
+
+    def calculate_commission(self, amount):
+        """Рассчитывает комиссию для указанной суммы"""
+        return amount * (self.commission_percent / 100) + self.commission_fixed
+
+
+class Payment(models.Model):
+    """
+    Модель для хранения платежей
+    """
+    PAYMENT_STATUS = [
+        ('created', 'Создан'),
+        ('pending', 'В обработке'),
+        ('paid', 'Оплачен'),
+        ('failed', 'Ошибка'),
+        ('canceled', 'Отменён'),
+        ('refunded', 'Возвращён'),
+    ]
+
+    PAYMENT_TYPES = [
+        ('balance', 'Пополнение баланса'),
+        ('deposit', 'Предоплата за бронирование'),
+        ('full', 'Полная оплата бронирования'),
+    ]
+
+    # Связи
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='payments',
+        verbose_name='Плательщик'
+    )
+    booking = models.ForeignKey(
+        'bookings.Booking',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Бронирование'
+    )
+    provider = models.ForeignKey(
+        PaymentProvider,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Платёжный провайдер'
+    )
+    applied_commission = models.ForeignKey(
+        PlatformCommission,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Применённая комиссия'
+    )
+
+    # Основные поля
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name='Сумма платежа'
+    )
+    commission = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Сумма комиссий'
+    )
+    amount_after_commission = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        verbose_name='Сумма за вычетом комиссий'
+    )
+    payment_type = models.CharField(
+        max_length=20,
+        choices=PAYMENT_TYPES,
+        verbose_name='Тип платежа'
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=PAYMENT_STATUS,
+        default='created',
+        verbose_name='Статус платежа'
+    )
+
+    # Внешние данные
+    external_id = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        verbose_name='ID в платёжной системе'
+    )
+    external_status = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        verbose_name='Статус в платёжной системе'
+    )
+    payment_url = models.URLField(
+        blank=True,
+        null=True,
+        verbose_name='Ссылка на оплату'
+    )
+    payment_token = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        verbose_name='Токен платежа'
+    )
+
+    # Данные пользователя
+    customer_email = models.EmailField(verbose_name='Email плательщика')
+    customer_name = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        verbose_name='Имя плательщика'
+    )
+    customer_phone = models.CharField(
+        max_length=20,
+        blank=True,
+        null=True,
+        verbose_name='Телефон плательщика'
+    )
+
+    applied_commission = models.ForeignKey(
+        PlatformCommission,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Применённая комиссия'
+    )
+
+    # Метаданные
+    metadata = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name='Дополнительные данные'
+    )
+
+    # Даты
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    paid_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Дата оплаты'
+    )
+
+    class Meta:
+        db_table = 'payments'
+        verbose_name = 'Платёж'
+        verbose_name_plural = 'Платежи'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['external_id']),
+            models.Index(fields=['status', 'created_at']),
+            models.Index(fields=['user', 'status']),
+            models.Index(fields=['provider']),
+        ]
+
+    def __str__(self):
+        return f"Платёж #{self.id} - {self.amount} ₽ ({self.status})"
+
+    def calculate_commission(self):
+        """
+        Рассчитывает комиссии для платежа
+        """
+        # 1. Комиссия эквайринга
+        provider_commission = 0
+        if self.provider:
+            provider_commission = (
+                    self.amount * (self.provider.commission_percent / 100) +
+                    self.provider.commission_fixed
+            )
+
+        # 2. Комиссия платформы (индивидуальная для пользователя)
+        platform_commission = 0
+        if hasattr(self.user, 'platform_commission') and self.user.platform_commission.is_active:
+            platform_commission = self.user.platform_commission.calculate_commission(self.amount)
+            self.applied_commission = self.user.platform_commission
+
+        # 3. Итоговая комиссия
+        self.commission = provider_commission + platform_commission
+        self.amount_after_commission = self.amount - self.commission
+
+        return self.amount_after_commission
+
+    def mark_as_paid(self):
+        """Отмечает платёж как оплаченный"""
+        self.status = 'paid'
+        self.paid_at = timezone.now()
+        self.save()
+
+        if self.payment_type == 'balance':
+            self._add_balance_to_user()
+        elif self.payment_type in ['deposit', 'full']:
+            self._process_booking_payment()
+
+    def _add_balance_to_user(self):
+        """Пополнение баланса пользователя"""
+        from accounts.models import Transaction
+
+        self.user.balance += self.amount_after_commission
+        self.user.save()
+
+        Transaction.objects.create(
+            user=self.user,
+            amount=self.amount_after_commission,
+            transaction_type='deposit',
+            description=f'Пополнение баланса через {self.provider} (платёж #{self.id})'
+        )
+
+    def _process_booking_payment(self):
+        """Обработка оплаты бронирования"""
+        if self.booking:
+            # Обновляем статус бронирования
+            if self.payment_type == 'full':
+                self.booking.status = 'confirmed'
+            elif self.payment_type == 'deposit':
+                self.booking.status = 'pending'
+            self.booking.save()

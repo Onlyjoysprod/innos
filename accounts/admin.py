@@ -1,3 +1,5 @@
+# accounts/admin.py
+
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.urls import reverse
@@ -5,6 +7,7 @@ from django.utils.html import format_html
 from .models import User, Tariff, Transaction
 from hotels.models import Hotel
 from apartments.models import Apartment
+from payments.models import PlatformCommission
 
 
 class TransactionInline(admin.TabularInline):
@@ -31,9 +34,10 @@ class HotelInline(admin.TabularInline):
 
 
 class ApartmentInline(admin.TabularInline):
+    """Апартаменты внутри пользователя"""
     model = Apartment
     extra = 0
-    fields = ['name', 'city', 'country', 'base_price', 'capacity', 'is_active', 'created_at']
+    fields = ['name', 'city', 'country', 'capacity', 'is_active', 'created_at']
     readonly_fields = ['created_at']
     show_change_link = True
     ordering = ['-created_at']
@@ -69,13 +73,23 @@ class TransactionAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
+    def save_model(self, request, obj, form, change):
+        if not change:
+            if obj.transaction_type in ['deposit', 'refund']:
+                obj.user.balance += obj.amount
+            elif obj.transaction_type in ['withdrawal', 'subscription']:
+                obj.user.balance -= obj.amount
+            obj.user.save()
+        super().save_model(request, obj, form, change)
+
 
 @admin.register(User)
 class CustomUserAdmin(UserAdmin):
     list_display = [
         'id', 'username', 'email', 'phone', 'company_name',
-        'tariff', 'balance', 'hotel_count', 'apartment_count',
-        'add_hotel_link', 'add_apartment_link', 'is_active'
+        'tariff', 'balance', 'get_platform_commission',
+        'hotel_count', 'apartment_count', 'add_hotel_link',
+        'add_apartment_link', 'is_active'
     ]
     list_filter = ['is_active', 'tariff', 'date_joined']
     search_fields = ['username', 'email', 'phone', 'company_name']
@@ -86,6 +100,7 @@ class CustomUserAdmin(UserAdmin):
         TransactionInline,
         HotelInline,
         ApartmentInline,
+        # ❌ Убираем PlatformCommissionInline
     ]
 
     fieldsets = (
@@ -94,6 +109,9 @@ class CustomUserAdmin(UserAdmin):
         }),
         ('Тариф и баланс', {
             'fields': ('tariff', 'balance')
+        }),
+        ('Комиссия платформы', {  # 👈 Добавляем секцию с комиссией
+            'fields': ('platform_commission',)
         }),
         ('Статус', {
             'fields': ('is_active', 'is_staff', 'is_superuser')
@@ -113,6 +131,14 @@ class CustomUserAdmin(UserAdmin):
         return obj.apartments.count()
 
     apartment_count.short_description = 'Апартаментов'
+
+    def get_platform_commission(self, obj):
+        """Показать комиссию платформы для пользователя"""
+        if obj.platform_commission:
+            return str(obj.platform_commission)
+        return "Не установлена"
+
+    get_platform_commission.short_description = 'Комиссия платформы'
 
     def add_hotel_link(self, obj):
         """Кнопка для создания отеля от имени этого пользователя"""

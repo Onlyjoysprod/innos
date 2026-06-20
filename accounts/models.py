@@ -1,3 +1,4 @@
+import uuid
 from django.db import models
 from django.contrib.auth.models import AbstractUser
 
@@ -54,6 +55,25 @@ class User(AbstractUser):
         decimal_places=2,
         default=0,
         verbose_name='Баланс'
+    )
+
+    platform_commission = models.ForeignKey(
+        'payments.PlatformCommission',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name='Комиссия платформы',
+        related_name='users'
+    )
+
+    # Добавляем публичный ключ для виджета
+    public_key = models.CharField(
+        max_length=64,
+        unique=True,
+        blank=True,
+        null=True,
+        verbose_name='Публичный ключ для виджета',
+        db_index=True
     )
 
     class Meta:

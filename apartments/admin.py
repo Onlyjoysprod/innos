@@ -1,5 +1,9 @@
+# apartments/admin.py
+
 from django.contrib import admin
 from .models import Apartment, ApartmentPrice, ApartmentService
+from services.models import Service
+from images.admin import ImageInline
 
 
 class ApartmentPriceInline(admin.TabularInline):
@@ -21,16 +25,14 @@ class ApartmentServiceInline(admin.TabularInline):
 @admin.register(Apartment)
 class ApartmentAdmin(admin.ModelAdmin):
     list_display = [
-        'id', 'name', 'user', 'city', 'country',
-        'base_price', 'capacity', 'is_active', 'booking_count', 'created_at'
+        'id', 'name', 'user', 'city', 'country', 'capacity', 'is_active', 'booking_count', 'created_at'
     ]
     list_filter = ['is_active', 'city', 'country', 'created_at']
     search_fields = ['name', 'address', 'city', 'country', 'user__username']
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['user']
-    # 👇 Добавляем оба Inline
-    inlines = [ApartmentPriceInline, ApartmentServiceInline]
+    inlines = [ApartmentPriceInline, ApartmentServiceInline, ImageInline]
 
     fieldsets = (
         ('Основная информация', {

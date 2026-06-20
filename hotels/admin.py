@@ -1,7 +1,9 @@
+# hotels/admin.py
+
 from django.contrib import admin
 from django.utils.html import format_html
 from .models import Hotel, Room, RoomPrice, RoomService
-from services.models import Service
+from images.admin import ImageInline
 from .filters import (
     RoomPriceOwnerFilter, RoomPriceHotelFilter, RoomPriceRoomFilter,
 )
@@ -10,7 +12,7 @@ from .filters import (
 class RoomInline(admin.TabularInline):
     model = Room
     extra = 1
-    fields = ['name', 'base_price', 'capacity', 'is_available']
+    fields = ['name', 'capacity', 'is_available']
     show_change_link = True
 
 
@@ -22,27 +24,11 @@ class RoomPriceInline(admin.TabularInline):
 
 
 class RoomServiceInline(admin.TabularInline):
-    """Услуги, привязанные к номеру"""
     model = RoomService
     extra = 1
     fields = ['service', 'is_available']
     autocomplete_fields = ['service']
     show_change_link = True
-
-    def formfield_for_foreignkey(self, db_field, request, **kwargs):
-        if db_field.name == "service":
-            # Показываем только услуги, созданные этим пользователем
-            # (без привязки к апартаментам, так как это услуги для отелей)
-            user_id = request.resolver_match.kwargs.get('object_id')
-            if user_id:
-                from hotels.models import Room
-                room = Room.objects.filter(id=user_id).first()
-                if room:
-                    kwargs["queryset"] = Service.objects.filter(
-                        user=room.hotel.user,
-                        apartment__isnull=True
-                    )
-        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
 @admin.register(Hotel)
@@ -55,7 +41,7 @@ class HotelAdmin(admin.ModelAdmin):
     search_fields = ['name', 'address', 'city', 'country', 'user__username', 'user__email']
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
-    inlines = [RoomInline]
+    inlines = [RoomInline, ImageInline]
     autocomplete_fields = ['user']
 
     fieldsets = (
@@ -85,23 +71,25 @@ class HotelAdmin(admin.ModelAdmin):
 @admin.register(Room)
 class RoomAdmin(admin.ModelAdmin):
     list_display = [
-        'id', 'name', 'hotel', 'get_owner', 'base_price',
-        'capacity', 'is_available', 'created_at'
+        'id', 'name', 'hotel', 'get_owner',
+        'capacity', 'is_available', 'check_in_time', 'check_out_time', 'created_at'
     ]
     list_filter = ['is_available', 'capacity', 'created_at', 'hotel__user']
     search_fields = ['name', 'description', 'hotel__name', 'hotel__user__username']
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['hotel']
-    # 👇 Добавляем inlines для управления ценами и услугами
-    inlines = [RoomPriceInline, RoomServiceInline]
+    inlines = [RoomPriceInline, RoomServiceInline, ImageInline]
 
     fieldsets = (
         ('Номер', {
             'fields': ('hotel', 'name', 'description')
         }),
-        ('Цена и вместимость', {
-            'fields': ('base_price', 'capacity')
+        ('Вместимость', {
+            'fields': ('capacity',)
+        }),
+        ('Время заезда/выезда', {
+            'fields': ('check_in_time', 'check_out_time')
         }),
         ('Статус', {
             'fields': ('is_available', 'created_at', 'updated_at')

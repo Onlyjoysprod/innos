@@ -4,7 +4,9 @@ from hotels.models import Hotel, Room, RoomPrice, RoomService
 from apartments.models import Apartment, ApartmentPrice, ApartmentService
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
+from payments.models import PaymentProvider, Payment, PlatformCommission
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from datetime import date, timedelta
 
 User = get_user_model()
@@ -19,12 +21,21 @@ class Command(BaseCommand):
         # 1. Создаём тарифы
         self.seed_tariffs()
 
-        # 2. Создаём суперпользователя (если его нет)
+        # 2. Создаём платёжных провайдеров
+        self.seed_payment_providers()
+
+        # 3. Создаём суперпользователя (если его нет)
         self.seed_superuser()
 
-        # 3. Создаём двух тестовых пользователей с отелями и апартаментами
+        # 4. Создаём комиссии платформы для пользователей
+        self.seed_platform_commissions()
+
+        # 5. Создаём двух тестовых пользователей с отелями и апартаментами
         self.seed_test_user_1()
         self.seed_test_user_2()
+
+        # 6. Создаём тестовые платежи
+        self.seed_test_payments()
 
         self.stdout.write(self.style.SUCCESS('✅ All data seeded successfully!'))
 
@@ -77,6 +88,61 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} tariffs created'))
 
+    def seed_payment_providers(self):
+        """Создание платёжных провайдеров"""
+        providers_data = [
+            {
+                'name': 'Stripe (тестовый)',
+                'is_active': True,
+                'is_default': True,
+                'commission_percent': 2.9,
+                'commission_fixed': 0.30,
+                'config': {
+                    'api_key': 'sk_test_xxx',
+                    'publishable_key': 'pk_test_xxx',
+                },
+                'handler_class': 'payments.handlers.StripeHandler'
+            },
+            {
+                'name': 'YooKassa (тестовый)',
+                'is_active': True,
+                'is_default': False,
+                'commission_percent': 0,
+                'commission_fixed': 0,
+                'config': {
+                    'shop_id': '123456',
+                    'api_key': 'test_xxx',
+                },
+                'handler_class': 'payments.handlers.YooKassaHandler'
+            },
+            {
+                'name': 'Tinkoff (тестовый)',
+                'is_active': False,
+                'is_default': False,
+                'commission_percent': 2.5,
+                'commission_fixed': 0,
+                'config': {
+                    'terminal_key': 'TinkoffTerminal',
+                    'api_url': 'https://securepay.tinkoff.ru/v2/',
+                },
+                'handler_class': 'payments.handlers.TinkoffHandler'
+            },
+        ]
+
+        created_count = 0
+        for provider_data in providers_data:
+            provider, created = PaymentProvider.objects.get_or_create(
+                name=provider_data['name'],
+                defaults=provider_data
+            )
+            if created:
+                created_count += 1
+                self.stdout.write(self.style.SUCCESS(f'  ✅ PaymentProvider created: {provider.name}'))
+            else:
+                self.stdout.write(self.style.WARNING(f'  ⚠️ PaymentProvider already exists: {provider.name}'))
+
+        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} payment providers created'))
+
     def seed_superuser(self):
         """Создание суперпользователя"""
         username = 'kujaku'
@@ -92,6 +158,53 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f'  ✅ Superuser created: {username} (password: {password})'))
         else:
             self.stdout.write(self.style.WARNING(f'  ⚠️ Superuser already exists: {username}'))
+
+    def seed_platform_commissions(self):
+        """Создание справочника комиссий платформы"""
+        commissions_data = [
+            {
+                'name': 'Стандартная',
+                'commission_percent': 5.0,
+                'commission_fixed': 0,
+                'description': 'Стандартная комиссия для всех пользователей',
+                'is_default': True,
+            },
+            {
+                'name': 'Партнёрская',
+                'commission_percent': 3.0,
+                'commission_fixed': 50,
+                'description': 'Партнёрская комиссия со скидкой',
+                'is_default': False,
+            },
+            {
+                'name': 'Премиальная',
+                'commission_percent': 2.0,
+                'commission_fixed': 0,
+                'description': 'Премиальная комиссия для крупных партнёров',
+                'is_default': False,
+            },
+            {
+                'name': 'Бесплатная',
+                'commission_percent': 0,
+                'commission_fixed': 0,
+                'description': 'Комиссия отключена',
+                'is_default': False,
+            },
+        ]
+
+        created_count = 0
+        for data in commissions_data:
+            commission, created = PlatformCommission.objects.get_or_create(
+                name=data['name'],
+                defaults={k: v for k, v in data.items() if k != 'name'}
+            )
+            if created:
+                created_count += 1
+                self.stdout.write(self.style.SUCCESS(f'  ✅ PlatformCommission created: {commission.name}'))
+            else:
+                self.stdout.write(self.style.WARNING(f'  ⚠️ PlatformCommission already exists: {commission.name}'))
+
+        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} platform commissions created'))
 
     def create_hotel_data(self, user, hotel_name, city, rooms_data, services_data, guests_data, booking_data):
         """
@@ -119,7 +232,6 @@ class Command(BaseCommand):
                 hotel=hotel,
                 name=room_data['name'],
                 description=room_data['description'],
-                base_price=room_data['base_price'],
                 capacity=room_data['capacity'],
                 is_available=room_data.get('is_available', True)
             )
@@ -213,7 +325,8 @@ class Command(BaseCommand):
 
         return hotel
 
-    def create_apartment_data(self, user, apartment_name, city, base_price, capacity, services_data, guests_data, booking_data):
+    def create_apartment_data(self, user, apartment_name, city, base_price, capacity, services_data, guests_data,
+                              booking_data):
         """
         Вспомогательный метод для создания апартаментов с данными
         """
@@ -225,7 +338,6 @@ class Command(BaseCommand):
             address=f'ул. {city}, д. 5',
             city=city,
             country='Россия',
-            base_price=base_price,
             capacity=capacity,
             is_active=True
         )
@@ -314,6 +426,78 @@ class Command(BaseCommand):
 
         return apartment
 
+    def seed_test_payments(self):
+        """Создание тестовых платежей"""
+        user = User.objects.filter(username='test').first()
+        if not user:
+            self.stdout.write(self.style.WARNING('  ⚠️ Test user not found, skipping payments'))
+            return
+
+        # Берём первого гостя и бронирование
+        guest = Guest.objects.first()
+        booking = Booking.objects.first()
+        if not guest or not booking:
+            self.stdout.write(self.style.WARNING('  ⚠️ Guest or booking not found, skipping payments'))
+            return
+
+        provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
+        if not provider:
+            self.stdout.write(self.style.WARNING('  ⚠️ Payment provider not found, skipping payments'))
+            return
+
+        # 1. Тестовый платёж за бронирование (оплачен)
+        payment = Payment.objects.create(
+            user=user,
+            booking=booking,
+            provider=provider,
+            amount=15000,
+            payment_type='full',
+            status='paid',
+            customer_email='customer@example.com',
+            customer_name='Тестовый Клиент',
+            customer_phone='+7 999 111-22-33',
+            external_id='test_payment_123',
+            paid_at=timezone.now()
+        )
+        payment.calculate_commission()
+        payment.save()
+        self.stdout.write(self.style.SUCCESS(f'  ✅ Test payment created: {payment}'))
+
+        # 2. Тестовый платёж на пополнение баланса (оплачен)
+        balance_payment = Payment.objects.create(
+            user=user,
+            booking=None,
+            provider=provider,
+            amount=1000,
+            payment_type='balance',
+            status='paid',
+            customer_email=user.email,
+            customer_name=user.username,
+            customer_phone='+7 999 123-45-67',
+            external_id='test_balance_456',
+            paid_at=timezone.now()
+        )
+        balance_payment.calculate_commission()
+        balance_payment.save()
+        self.stdout.write(self.style.SUCCESS(f'  ✅ Balance payment created: {balance_payment}'))
+
+        # 3. Платёж в статусе 'pending'
+        pending_payment = Payment.objects.create(
+            user=user,
+            booking=booking,
+            provider=provider,
+            amount=5000,
+            payment_type='deposit',
+            status='pending',
+            customer_email='pending@example.com',
+            customer_name='Ожидающий Клиент',
+            customer_phone='+7 999 222-33-44',
+            external_id='test_pending_789',
+        )
+        pending_payment.calculate_commission()
+        pending_payment.save()
+        self.stdout.write(self.style.SUCCESS(f'  ✅ Pending payment created: {pending_payment}'))
+
     def seed_test_user_1(self):
         """Создание первого тестового пользователя с отелем и апартаментами"""
         username = 'test'
@@ -336,6 +520,14 @@ class Command(BaseCommand):
             user.phone = '+7 999 123-45-67'
             user.save()
 
+            # Назначаем комиссию пользователю
+            default_commission = PlatformCommission.objects.filter(is_default=True).first()
+            if default_commission:
+                user.platform_commission = default_commission
+                user.save()
+                self.stdout.write(
+                    self.style.SUCCESS(f'  ✅ PlatformCommission assigned to {username}: {default_commission.name}'))
+
             Transaction.objects.create(
                 user=user,
                 amount=1000,
@@ -353,7 +545,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Президентский люкс',
                         'description': 'Роскошный номер с панорамным видом на Кремль',
-                        'base_price': 25000,
                         'capacity': 4,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 8, 31), 'price': 35000},
@@ -363,7 +554,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Делюкс',
                         'description': 'Просторный номер с видом на город',
-                        'base_price': 15000,
                         'capacity': 2,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 8, 31), 'price': 20000},
@@ -372,7 +562,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Стандарт',
                         'description': 'Уютный номер для комфортного отдыха',
-                        'base_price': 8000,
                         'capacity': 2,
                     },
                 ],
@@ -515,7 +704,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Сьют с видом на море',
                         'description': 'Роскошный номер с видом на Чёрное море',
-                        'base_price': 30000,
                         'capacity': 3,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 9, 30), 'price': 45000},
@@ -525,7 +713,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Семейный',
                         'description': 'Просторный номер для семьи с детьми',
-                        'base_price': 18000,
                         'capacity': 4,
                         'prices': [
                             {'start_date': date(2026, 7, 1), 'end_date': date(2026, 8, 31), 'price': 25000},
@@ -534,7 +721,6 @@ class Command(BaseCommand):
                     {
                         'name': 'Эконом',
                         'description': 'Бюджетный номер для командировок',
-                        'base_price': 5000,
                         'capacity': 1,
                     },
                 ],

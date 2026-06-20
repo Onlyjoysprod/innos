@@ -52,12 +52,14 @@ INSTALLED_APPS = [
     'axes',
 
     # Local apps
+    'core',
     'accounts',
     'hotels',
     'apartments',
     'bookings',
+    'payments',
     'services',
-    'core',
+    'images',
 ]
 
 MIDDLEWARE = [

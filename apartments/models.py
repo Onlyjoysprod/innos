@@ -16,14 +16,18 @@ class Apartment(models.Model):
     address = models.CharField(max_length=500, verbose_name='Адрес')
     city = models.CharField(max_length=100, verbose_name='Город')
     country = models.CharField(max_length=100, verbose_name='Страна')
-    base_price = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=0,
-        verbose_name='Базовая цена за ночь'
-    )
     capacity = models.PositiveIntegerField(default=1, verbose_name='Вместимость (человек)')
     is_active = models.BooleanField(default=True, verbose_name='Активен')
+    
+    check_in_time = models.TimeField(
+        default='14:00:00',
+        verbose_name='Время заезда'
+    )
+    check_out_time = models.TimeField(
+        default='12:00:00',
+        verbose_name='Время выезда'
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
