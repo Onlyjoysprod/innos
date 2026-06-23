@@ -59,7 +59,7 @@ INSTALLED_APPS = [
     'bookings',
     'payments',
     'services',
-    'images',
+    'uploads',
 ]
 
 MIDDLEWARE = [
@@ -164,6 +164,13 @@ DATETIME_INPUT_FORMATS = [
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Media files
+MEDIA_URL = '/media/'
+MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+
+# Максимальный размер загружаемого файла (опционально)
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10485760  # 10 MB
 
 # CORS settings
 CORS_ALLOW_ALL_ORIGINS = True  # Для разработки (в продакшене заменить на список доменов)

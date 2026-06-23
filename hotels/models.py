@@ -28,6 +28,20 @@ class Hotel(models.Model):
     def __str__(self):
         return self.name
 
+    def delete(self, *args, **kwargs):
+        """При удалении отеля удаляем все его изображения и папку"""
+        self._delete_media_folder()
+        super().delete(*args, **kwargs)
+
+    def _delete_media_folder(self):
+        """Удаляет папку с изображениями отеля"""
+        try:
+            folder_path = os.path.join('media', 'users', str(self.user_id), 'hotels', str(self.id))
+            if os.path.exists(folder_path):
+                shutil.rmtree(folder_path)
+        except Exception:
+            pass
+
 
 class Room(models.Model):
     hotel = models.ForeignKey(Hotel, on_delete=models.CASCADE, related_name='rooms')
@@ -56,6 +70,20 @@ class Room(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.hotel.name})"
+
+    def delete(self, *args, **kwargs):
+        """При удалении номера удаляем все его изображения и папку"""
+        self._delete_media_folder()
+        super().delete(*args, **kwargs)
+
+    def _delete_media_folder(self):
+        """Удаляет папку с изображениями номера"""
+        try:
+            folder_path = os.path.join('media', 'users', str(self.hotel.user_id), 'rooms', str(self.id))
+            if os.path.exists(folder_path):
+                shutil.rmtree(folder_path)
+        except Exception:
+            pass
 
 
 class RoomService(models.Model):

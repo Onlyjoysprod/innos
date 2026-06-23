@@ -40,6 +40,20 @@ class Apartment(models.Model):
     def __str__(self):
         return self.name
 
+    def delete(self, *args, **kwargs):
+        """При удалении апартаментов удаляем все их изображения и папку"""
+        self._delete_media_folder()
+        super().delete(*args, **kwargs)
+
+    def _delete_media_folder(self):
+        """Удаляет папку с изображениями апартаментов"""
+        try:
+            folder_path = os.path.join('media', 'users', str(self.user_id), 'apartments', str(self.id))
+            if os.path.exists(folder_path):
+                shutil.rmtree(folder_path)
+        except Exception:
+            pass
+
 
 class ApartmentPrice(models.Model):
     apartment = models.ForeignKey(

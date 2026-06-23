@@ -3,7 +3,7 @@
 from django.contrib import admin
 from django.utils.html import format_html
 from .models import Hotel, Room, RoomPrice, RoomService
-from images.admin import ImageInline
+from uploads.admin import UploadInline
 from .filters import (
     RoomPriceOwnerFilter, RoomPriceHotelFilter, RoomPriceRoomFilter,
 )
@@ -41,7 +41,7 @@ class HotelAdmin(admin.ModelAdmin):
     search_fields = ['name', 'address', 'city', 'country', 'user__username', 'user__email']
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
-    inlines = [RoomInline, ImageInline]
+    inlines = [RoomInline, UploadInline]
     autocomplete_fields = ['user']
 
     fieldsets = (
@@ -79,7 +79,7 @@ class RoomAdmin(admin.ModelAdmin):
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['hotel']
-    inlines = [RoomPriceInline, RoomServiceInline, ImageInline]
+    inlines = [RoomPriceInline, RoomServiceInline, UploadInline]
 
     fieldsets = (
         ('Номер', {

@@ -38,8 +38,8 @@ class Command(BaseCommand):
             'payments',
             'payment_providers',
             'platform_commissions',
-            # Images
-            'images',
+            # Uploads
+            'uploads',
             # Axes (django-axes)
             'axes_accesslog',
             'axes_accessattempt',

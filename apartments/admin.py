@@ -3,7 +3,7 @@
 from django.contrib import admin
 from .models import Apartment, ApartmentPrice, ApartmentService
 from services.models import Service
-from images.admin import ImageInline
+from uploads.admin import UploadInline
 
 
 class ApartmentPriceInline(admin.TabularInline):
@@ -32,7 +32,7 @@ class ApartmentAdmin(admin.ModelAdmin):
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['user']
-    inlines = [ApartmentPriceInline, ApartmentServiceInline, ImageInline]
+    inlines = [ApartmentPriceInline, ApartmentServiceInline, UploadInline]
 
     fieldsets = (
         ('Основная информация', {
