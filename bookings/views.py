@@ -6,23 +6,24 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from django.db.models import Q
+from django_filters.rest_framework import DjangoFilterBackend
 from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
     GuestSerializer, BookingSerializer,
     BookingGuestSerializer, BookingServiceSerializer
 )
+from .filters_api import BookingFilter
 from core.permissions import IsOwnerOrReadOnly
 from services.models import Service
 
 
 class GuestViewSet(viewsets.ModelViewSet):
-    """API для управления гостями"""
-    queryset = Guest.objects.none()  # Добавляем пустой queryset
+    queryset = Guest.objects.none()
     serializer_class = GuestSerializer
     permission_classes = [IsAuthenticated]
+    filter_backends = [DjangoFilterBackend]
 
     def get_queryset(self):
-        """Возвращает гостей, связанных с бронированиями текущего пользователя"""
         user = self.request.user
         if user.is_superuser:
             return Guest.objects.all()
@@ -32,18 +33,17 @@ class GuestViewSet(viewsets.ModelViewSet):
         ).distinct()
 
     def perform_create(self, serializer):
-        """Создание гостя (без привязки к бронированию)"""
         serializer.save()
 
 
 class BookingViewSet(viewsets.ModelViewSet):
-    """API для управления бронированиями"""
-    queryset = Booking.objects.none()  # Добавляем пустой queryset
+    queryset = Booking.objects.none()
     serializer_class = BookingSerializer
     permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = BookingFilter
 
     def get_queryset(self):
-        """Возвращает бронирования текущего пользователя (владельца отеля)"""
         user = self.request.user
         if user.is_superuser:
             return Booking.objects.all()
@@ -55,7 +55,6 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         """Создание бронирования"""
-        # Проверяем, что пользователь является владельцем объекта
         room = serializer.validated_data.get('room')
         apartment = serializer.validated_data.get('apartment')
 
@@ -89,7 +88,6 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Гость не найден'
             })
 
-        # Проверяем, что гость уже не добавлен
         if BookingGuest.objects.filter(booking=booking, guest=guest).exists():
             raise ValidationError({
                 'detail': 'Гость уже добавлен к этому бронированию'
@@ -125,7 +123,6 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Гость не найден в этом бронировании'
             })
 
-        # Не даём удалить основного гостя
         if booking_guest.is_main:
             raise ValidationError({
                 'detail': 'Нельзя удалить основного гостя'
@@ -153,7 +150,6 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Услуга не найдена'
             })
 
-        # Проверяем, что услуга уже не добавлена
         if BookingService.objects.filter(booking=booking, service=service).exists():
             raise ValidationError({
                 'detail': 'Услуга уже добавлена к этому бронированию'
@@ -166,7 +162,6 @@ class BookingViewSet(viewsets.ModelViewSet):
             price_at_booking=service.price
         )
 
-        # Пересчитываем общую цену
         booking.save()
 
         serializer = BookingServiceSerializer(booking_service)
@@ -194,10 +189,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             })
 
         booking_service.delete()
-
-        # Пересчитываем общую цену
         booking.save()
-
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'])

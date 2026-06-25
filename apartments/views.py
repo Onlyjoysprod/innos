@@ -1,9 +1,13 @@
+# apartments/views.py
+
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
+from django_filters.rest_framework import DjangoFilterBackend
 from core.permissions import IsOwnerOrReadOnly
 from .models import Apartment, ApartmentPrice
 from .serializers import ApartmentSerializer, ApartmentPriceSerializer
+from .filters_api import ApartmentFilter
 from accounts.models import Tariff
 
 
@@ -11,6 +15,8 @@ class ApartmentViewSet(viewsets.ModelViewSet):
     queryset = Apartment.objects.none()
     serializer_class = ApartmentSerializer
     permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = ApartmentFilter
 
     def get_queryset(self):
         if self.request.user.is_superuser:
@@ -38,7 +44,7 @@ class ApartmentViewSet(viewsets.ModelViewSet):
 class ApartmentPriceViewSet(viewsets.ModelViewSet):
     queryset = ApartmentPrice.objects.none()
     serializer_class = ApartmentPriceSerializer
-    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         if self.request.user.is_superuser:

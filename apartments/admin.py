@@ -41,8 +41,8 @@ class ApartmentAdmin(admin.ModelAdmin):
         ('Адрес', {
             'fields': ('address', 'city', 'country')
         }),
-        ('Цена и вместимость', {
-            'fields': ('base_price', 'capacity')
+        ('Вместимость', {
+            'fields': ('capacity',)
         }),
         ('Статус', {
             'fields': ('is_active', 'created_at', 'updated_at')

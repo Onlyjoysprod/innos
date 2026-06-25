@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'corsheaders',
     'axes',
+    'django_filters',
 
     # Local apps
     'core',
@@ -195,7 +196,15 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'anon': '30/min',  # Неавторизованные — 30 запросов в минуту
         'user': '300/min',  # Авторизованные — 300 запросов в минуту
-    }
+    },
+
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+    ],
+
+    # Добавляем пагинацию
+    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+    'PAGE_SIZE': 20,
 }
 
 # Увеличиваем время жизни токенов для разработки
