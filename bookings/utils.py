@@ -1,12 +1,15 @@
-from decimal import Decimal
+# bookings/utils.py
+
 from datetime import timedelta
+from decimal import Decimal
+from .models import Booking
 
 
 def get_price_for_date(bookable, date):
     """
     Получить цену для объекта (номер или апартаменты) на конкретную дату
     """
-    # Проверяем, есть ли у объекта цены на период
+    # Проверяем гибкие цены
     if hasattr(bookable, 'prices'):
         price_obj = bookable.prices.filter(
             start_date__lte=date,
@@ -16,9 +19,10 @@ def get_price_for_date(bookable, date):
         if price_obj:
             return price_obj.price
 
-    # Если нет спец. цены, используем базовую
+    # Если нет спец. цены, используем базовую (если есть)
     if hasattr(bookable, 'base_price'):
         return bookable.base_price
+
     return Decimal('0')
 
 
@@ -38,16 +42,23 @@ def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):
     """
     Проверить доступность объекта на даты
     """
-    from .models import Booking
-
-    bookings = Booking.objects.filter(
-        models.Q(room=bookable) | models.Q(apartment=bookable),
-        status__in=['pending', 'confirmed'],
-        check_in__lt=check_out,
-        check_out__gt=check_in
-    )
+    # Определяем тип объекта и фильтр
+    if hasattr(bookable, 'hotel'):  # Номер
+        bookings = Booking.objects.filter(
+            room=bookable,
+            status__in=['pending', 'confirmed'],
+            check_in__lt=check_out,
+            check_out__gt=check_in
+        )
+    else:  # Апартаменты
+        bookings = Booking.objects.filter(
+            apartment=bookable,
+            status__in=['pending', 'confirmed'],
+            check_in__lt=check_out,
+            check_out__gt=check_in
+        )
 
     if exclude_booking:
-        bookings = bookings.exclude(id=exclude_booking)
+        bookings = bookings.exclude(id=exclude_booking.id)
 
     return not bookings.exists()

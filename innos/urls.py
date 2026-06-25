@@ -1,3 +1,5 @@
+# innos/urls.py
+
 from django.contrib import admin
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
@@ -7,10 +9,8 @@ from accounts.views import UserViewSet, TariffViewSet, TransactionViewSet
 from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
 from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
 from services.views import ServiceViewSet
+from bookings.views import GuestViewSet, BookingViewSet
 from core.views import PingViewSet
-
-from django.conf import settings
-from django.conf.urls.static import static
 
 router = DefaultRouter()
 
@@ -31,6 +31,10 @@ router.register(r'apartment-prices', ApartmentPriceViewSet)
 # Services
 router.register(r'services', ServiceViewSet)
 
+# Bookings
+router.register(r'guests', GuestViewSet)
+router.register(r'bookings', BookingViewSet)
+
 # Core
 router.register(r'utils', PingViewSet, basename='utils')
 
@@ -40,7 +44,3 @@ urlpatterns = [
     path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
 ]
-
-# Добавляем медиа-URL только в режиме разработки
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

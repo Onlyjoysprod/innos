@@ -28,6 +28,10 @@ class Guest(models.Model):
     def __str__(self):
         return f"{self.last_name} {self.first_name} ({self.email})"
 
+    def get_full_name(self):
+        """Возвращает полное имя гостя"""
+        return f"{self.last_name} {self.first_name}".strip()
+
 
 class Booking(models.Model):
     STATUS_CHOICES = [
@@ -56,6 +60,8 @@ class Booking(models.Model):
     guest = models.ForeignKey(
         Guest,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name='bookings',
         verbose_name='Гость'
     )
