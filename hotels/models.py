@@ -99,7 +99,7 @@ class RoomService(models.Model):
     service = models.ForeignKey(
         Service,
         on_delete=models.CASCADE,
-        related_name='rooms',  # 👈 Обратная связь
+        related_name='rooms',
         verbose_name='Услуга'
     )
     is_available = models.BooleanField(default=True, verbose_name='Доступна')
