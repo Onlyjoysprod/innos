@@ -11,6 +11,7 @@ from .serializers import HotelSerializer, RoomSerializer, RoomPriceSerializer, R
 from .filters_api import HotelFilter, RoomFilter
 from accounts.models import Tariff
 from services.models import Service
+from uploads.serializers import UploadSerializer
 
 
 class HotelViewSet(viewsets.ModelViewSet):
@@ -42,6 +43,14 @@ class HotelViewSet(viewsets.ModelViewSet):
 
         serializer.save(user=user)
 
+    @action(detail=True, methods=['get'])
+    def media(self, request, pk=None):
+        """Получить все медиа отеля"""
+        hotel = self.get_object()
+        media = hotel.uploads.all()
+        serializer = UploadSerializer(media, many=True)
+        return Response(serializer.data)
+
 
 class RoomViewSet(viewsets.ModelViewSet):
     queryset = Room.objects.none()
@@ -72,6 +81,14 @@ class RoomViewSet(viewsets.ModelViewSet):
 
         serializer.save()
 
+    @action(detail=True, methods=['get'])
+    def media(self, request, pk=None):
+        """Получить все медиа номера"""
+        room = self.get_object()
+        media = room.media_files.all()
+        serializer = UploadSerializer(media, many=True)
+        return Response(serializer.data)
+
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):
         """Добавить услугу(и) к номеру"""
@@ -79,7 +96,6 @@ class RoomViewSet(viewsets.ModelViewSet):
         service_ids = request.data.get('service_ids', [])
         is_available = request.data.get('is_available', True)
 
-        # Поддерживаем как одиночный, так и множественный режим
         if isinstance(service_ids, int):
             service_ids = [service_ids]
         elif not isinstance(service_ids, list):
@@ -88,7 +104,6 @@ class RoomViewSet(viewsets.ModelViewSet):
         if not service_ids:
             raise ValidationError({'detail': 'Необходимо указать service_ids'})
 
-        # Проверяем, что все услуги принадлежат пользователю
         services = Service.objects.filter(id__in=service_ids, user=request.user)
         if len(services) != len(service_ids):
             found_ids = [s.id for s in services]
@@ -97,7 +112,6 @@ class RoomViewSet(viewsets.ModelViewSet):
                 'detail': f'Услуги с ID {missing} не найдены или не принадлежат вам'
             })
 
-        # Проверяем, какие услуги уже добавлены
         existing_services = []
         new_services = []
 
@@ -107,7 +121,6 @@ class RoomViewSet(viewsets.ModelViewSet):
             else:
                 new_services.append(service)
 
-        # Если есть уже существующие услуги — возвращаем ошибку 409 Conflict
         if existing_services:
             return Response({
                 'detail': f'Услуги с ID {existing_services} уже добавлены к этому номеру',
@@ -115,7 +128,6 @@ class RoomViewSet(viewsets.ModelViewSet):
                 'duplicate_ids': existing_services
             }, status=status.HTTP_409_CONFLICT)
 
-        # Добавляем новые услуги
         created = []
         for service in new_services:
             room_service = RoomService.objects.create(
@@ -142,7 +154,6 @@ class RoomViewSet(viewsets.ModelViewSet):
         if not service_ids:
             raise ValidationError({'detail': 'Необходимо указать service_ids'})
 
-        # Проверяем, какие услуги существуют
         existing = []
         not_found = []
 
@@ -153,14 +164,12 @@ class RoomViewSet(viewsets.ModelViewSet):
             except RoomService.DoesNotExist:
                 not_found.append(service_id)
 
-        # Если есть несуществующие услуги — возвращаем 404 Not Found
         if not_found:
             return Response({
                 'detail': f'Услуги с ID {not_found} не найдены в этом номере',
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
-        # Удаляем существующие услуги
         deleted = []
         for room_service in existing:
             room_service.delete()
@@ -187,7 +196,6 @@ class RoomViewSet(viewsets.ModelViewSet):
         if is_available is None:
             raise ValidationError({'detail': 'Необходимо указать is_available'})
 
-        # Проверяем, какие услуги существуют
         existing = []
         not_found = []
 
@@ -198,14 +206,12 @@ class RoomViewSet(viewsets.ModelViewSet):
             except RoomService.DoesNotExist:
                 not_found.append(service_id)
 
-        # Если есть несуществующие услуги — возвращаем 404 Not Found
         if not_found:
             return Response({
                 'detail': f'Услуги с ID {not_found} не найдены в этом номере',
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
-        # Обновляем существующие услуги
         updated = []
         for room_service in existing:
             room_service.is_available = is_available

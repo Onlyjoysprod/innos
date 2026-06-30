@@ -10,6 +10,7 @@ from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
 from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
 from services.views import ServiceViewSet
 from bookings.views import GuestViewSet, BookingViewSet
+from uploads.views import UploadViewSet
 from core.views import PingViewSet
 
 router = DefaultRouter()
@@ -37,6 +38,9 @@ router.register(r'bookings', BookingViewSet)
 
 # Core
 router.register(r'utils', PingViewSet, basename='utils')
+
+# Uploads
+router.register(r'uploads', UploadViewSet)
 
 urlpatterns = [
     path('admin/', admin.site.urls),

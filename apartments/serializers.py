@@ -1,12 +1,40 @@
+# apartments/serializers.py
+
 from rest_framework import serializers
 from .models import Apartment, ApartmentPrice, ApartmentService
+from uploads.models import Upload
 
 
 class ApartmentSerializer(serializers.ModelSerializer):
+    main_image = serializers.SerializerMethodField()
+    media_count = serializers.SerializerMethodField()
+    media_url = serializers.SerializerMethodField()
+
     class Meta:
         model = Apartment
-        fields = '__all__'
+        fields = [
+            'id', 'user', 'name', 'description', 'address', 'city',
+            'country', 'capacity', 'is_active',
+            'check_in_time', 'check_out_time',
+            'created_at', 'updated_at',
+            'main_image', 'media_count', 'media_url'
+        ]
         read_only_fields = ['user', 'created_at', 'updated_at']
+
+    def get_main_image(self, obj):
+        main_media = obj.uploads.filter(is_main=True, media_type='image').first()
+        if main_media and main_media.file:
+            return main_media.file.url
+        first_image = obj.uploads.filter(media_type='image').first()
+        if first_image and first_image.file:
+            return first_image.file.url
+        return None
+
+    def get_media_count(self, obj):
+        return obj.uploads.count()
+
+    def get_media_url(self, obj):
+        return f"/api/apartments/{obj.id}/media/"
 
 
 class ApartmentPriceSerializer(serializers.ModelSerializer):

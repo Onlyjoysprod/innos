@@ -12,6 +12,7 @@ from .serializers import ApartmentSerializer, ApartmentPriceSerializer, Apartmen
 from .filters_api import ApartmentFilter
 from accounts.models import Tariff
 from services.models import Service
+from uploads.serializers import UploadSerializer
 
 
 class ApartmentViewSet(viewsets.ModelViewSet):
@@ -42,6 +43,14 @@ class ApartmentViewSet(viewsets.ModelViewSet):
             })
 
         serializer.save(user=user)
+
+    @action(detail=True, methods=['get'])
+    def media(self, request, pk=None):
+        """Получить все медиа апартаментов"""
+        apartment = self.get_object()
+        media = apartment.uploads.all()
+        serializer = UploadSerializer(media, many=True)
+        return Response(serializer.data)
 
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):

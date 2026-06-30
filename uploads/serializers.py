@@ -1,49 +1,46 @@
-# images/serializers.py
+# uploads/serializers.py
 
 from rest_framework import serializers
-from .models import Image
+from .models import Upload
 
 
-class ImageSerializer(serializers.ModelSerializer):
+class UploadSerializer(serializers.ModelSerializer):
+    """Сериализатор для медиафайлов"""
+    file_url = serializers.SerializerMethodField()
+    parent_type = serializers.SerializerMethodField()
+    parent_id = serializers.SerializerMethodField()
+
     class Meta:
-        model = Image
-        fields = '__all__'
-        read_only_fields = ['created_at', 'updated_at']
+        model = Upload
+        fields = [
+            'id', 'file', 'file_url', 'media_type', 'alt_text',
+            'order', 'is_main', 'parent_type', 'parent_id',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
 
-    def validate(self, data):
-        """
-        Валидация на уровне сериализатора
-        """
-        MAX_IMAGES = 10
+    def get_file_url(self, obj):
+        """Получить URL файла"""
+        if obj.file:
+            return obj.file.url
+        return None
 
-        # Определяем родительский объект
-        hotel = data.get('hotel')
-        room = data.get('room')
-        apartment = data.get('apartment')
+    def get_parent_type(self, obj):
+        """Получить тип родительского объекта"""
+        if obj.hotel:
+            return 'hotel'
+        elif obj.room:
+            return 'room'
+        elif obj.apartment:
+            return 'apartment'
+        return None
 
-        if hotel:
-            count = hotel.images.count()
-            if self.instance:
-                count -= 1
-            if count >= MAX_IMAGES:
-                raise serializers.ValidationError(
-                    f'У отеля не может быть больше {MAX_IMAGES} изображений'
-                )
-        elif room:
-            count = room.images.count()
-            if self.instance:
-                count -= 1
-            if count >= MAX_IMAGES:
-                raise serializers.ValidationError(
-                    f'У номера не может быть больше {MAX_IMAGES} изображений'
-                )
-        elif apartment:
-            count = apartment.images.count()
-            if self.instance:
-                count -= 1
-            if count >= MAX_IMAGES:
-                raise serializers.ValidationError(
-                    f'У апартаментов не может быть больше {MAX_IMAGES} изображений'
-                )
-
-        return data
+    def get_parent_id(self, obj):
+        """Получить ID родительского объекта"""
+        if obj.hotel:
+            return obj.hotel.id
+        elif obj.room:
+            return obj.room.id
+        elif obj.apartment:
+            return obj.apartment.id
+        return None

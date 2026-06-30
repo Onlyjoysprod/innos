@@ -1,3 +1,60 @@
-from django.shortcuts import render
+# uploads/views.py
 
-# Create your views here.
+from rest_framework import viewsets, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
+from django_filters.rest_framework import DjangoFilterBackend
+from .models import Upload
+from .serializers import UploadSerializer
+
+
+class UploadViewSet(viewsets.ModelViewSet):
+    queryset = Upload.objects.none()
+    serializer_class = UploadSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.is_superuser:
+            return Upload.objects.all()
+
+        # Только медиа, принадлежащие объектам пользователя
+        return Upload.objects.filter(
+            models.Q(hotel__user=user) |
+            models.Q(room__hotel__user=user) |
+            models.Q(apartment__user=user)
+        ).distinct()
+
+    @action(detail=False, methods=['get'])
+    def by_object(self, request):
+        """
+        Получить медиа по object_id и object_type
+        GET /api/uploads/by_object/?object_type=hotel&object_id=1
+        """
+        object_type = request.query_params.get('object_type')
+        object_id = request.query_params.get('object_id')
+
+        if not object_type or not object_id:
+            raise ValidationError({'detail': 'Необходимо указать object_type и object_id'})
+
+        # Строим фильтр
+        filter_map = {
+            'hotel': {'hotel_id': object_id},
+            'room': {'room_id': object_id},
+            'apartment': {'apartment_id': object_id},
+        }
+
+        if object_type not in filter_map:
+            raise ValidationError(
+                {'detail': f'Недопустимый object_type: {object_type}. Доступны: hotel, room, apartment'})
+
+        queryset = self.get_queryset().filter(**filter_map[object_type])
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
