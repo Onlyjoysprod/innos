@@ -35,17 +35,22 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         source='booking',
         queryset=Booking.objects.all(),
         required=False,
-        allow_null=True
+        allow_null=True,
+        write_only=True
     )
     provider_id = serializers.PrimaryKeyRelatedField(
         source='provider',
         queryset=PaymentProvider.objects.filter(is_active=True),
         required=False,
-        allow_null=True
+        allow_null=True,
+        write_only=True
     )
     amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=True)
     payment_type = serializers.ChoiceField(choices=Payment.PAYMENT_TYPES, required=True)
     customer_email = serializers.EmailField(required=True)
+    customer_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    customer_phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    metadata = serializers.JSONField(required=False, default=dict)
 
     class Meta:
         model = Payment
@@ -55,14 +60,16 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, data):
-        # Проверка: для пополнения баланса бронирование не указывается
-        if data['payment_type'] == 'balance' and data.get('booking'):
+        booking = data.get('booking')
+        payment_type = data.get('payment_type')
+
+        if payment_type == 'balance' and booking:
             raise serializers.ValidationError(
-                "При пополнении баланса нельзя указывать бронирование"
+                {"detail": "При пополнении баланса нельзя указывать бронирование"}
             )
-        if data['payment_type'] in ['deposit', 'full'] and not data.get('booking'):
+        if payment_type in ['deposit', 'full'] and not booking:
             raise serializers.ValidationError(
-                "Для оплаты бронирования необходимо указать booking_id"
+                {"detail": "Для оплаты бронирования необходимо указать booking_id"}
             )
         return data
 
@@ -74,7 +81,7 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         if not validated_data.get('provider'):
             provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
             if not provider:
-                raise serializers.ValidationError("Нет активного провайдера по умолчанию")
+                raise serializers.ValidationError({"detail": "Нет активного провайдера по умолчанию"})
             validated_data['provider'] = provider
 
         payment = Payment.objects.create(**validated_data, status='created')
