@@ -55,6 +55,14 @@ class PaymentProvider(models.Model):
         verbose_name='Класс-обработчик',
         help_text='Например: payments.handlers.StripeHandler'
     )
+    
+    slug = models.SlugField(
+        max_length=50,
+        unique=True,
+        blank=True,
+        null=True,
+        verbose_name='Идентификатор для вебхуков'
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

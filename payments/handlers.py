@@ -1,0 +1,95 @@
+# payments/handlers.py
+
+import uuid
+from django.utils import timezone
+from django.conf import settings
+import importlib
+
+
+class PaymentHandler:
+    """Базовый класс для обработчиков платежей."""
+
+    def __init__(self, provider):
+        self.provider = provider
+
+    def create_payment(self, payment):
+        """
+        Создаёт платёж у провайдера.
+        Должен вернуть dict с ключами:
+            external_id (str)
+            payment_url (str) – ссылка для оплаты
+            external_status (str) – начальный статус
+        """
+        raise NotImplementedError
+
+    def get_payment_status(self, external_id):
+        """Возвращает статус платежа у провайдера."""
+        raise NotImplementedError
+
+    def process_webhook(self, request):
+        """Обрабатывает вебхук и возвращает обновлённые данные."""
+        raise NotImplementedError
+
+
+class TestPaymentHandler(PaymentHandler):
+    """
+    Имитационный обработчик для тестирования.
+    Всегда возвращает успешный результат.
+    """
+
+    def create_payment(self, payment):
+        # Генерируем фиктивный external_id
+        external_id = f"test_{uuid.uuid4().hex[:12]}"
+        # Ссылка на фиктивную страницу оплаты (можно сделать простую HTML-страницу позже)
+        payment_url = f"{settings.BASE_URL}/payments/test-pay/{external_id}/"
+
+        return {
+            'external_id': external_id,
+            'payment_url': payment_url,
+            'external_status': 'pending',
+        }
+
+    def get_payment_status(self, external_id):
+        # В тестовом режиме всегда возвращаем 'pending' или 'paid' по желанию
+        # Можно хранить статус в памяти (словаре) для демонстрации
+        # Но в реальности статус будет браться из БД.
+        return 'pending'
+
+    def process_webhook(self, request):
+        """
+        Ожидает POST с JSON:
+        {
+            "external_id": "test_abc123",
+            "status": "paid"   # или failed, canceled
+        }
+        """
+        import json
+        try:
+            data = json.loads(request.body)
+        except json.JSONDecodeError:
+            raise ValueError("Invalid JSON")
+
+        external_id = data.get('external_id')
+        status = data.get('status')
+
+        if not external_id or not status:
+            raise ValueError("Missing external_id or status")
+
+        return {
+            'external_id': external_id,
+            'status': status,
+        }
+
+
+def get_handler(provider):
+    """Возвращает экземпляр обработчика для провайдера."""
+    if not provider.handler_class:
+        return TestPaymentHandler(provider)
+    try:
+        module_path, class_name = provider.handler_class.rsplit('.', 1)
+        module = importlib.import_module(module_path)
+        handler_class = getattr(module, class_name)
+        return handler_class(provider)
+    except (ImportError, AttributeError):
+        # Если класс не найден, используем тестовый обработчик
+        return TestPaymentHandler(provider)

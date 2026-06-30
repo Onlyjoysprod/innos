@@ -95,6 +95,7 @@ class Command(BaseCommand):
                 'name': 'Stripe (тестовый)',
                 'is_active': True,
                 'is_default': True,
+                'slug': 'stripe',
                 'commission_percent': 2.9,
                 'commission_fixed': 0.30,
                 'config': {
@@ -107,6 +108,7 @@ class Command(BaseCommand):
                 'name': 'YooKassa (тестовый)',
                 'is_active': True,
                 'is_default': False,
+                'slug': 'yookassa',
                 'commission_percent': 0,
                 'commission_fixed': 0,
                 'config': {
@@ -119,6 +121,7 @@ class Command(BaseCommand):
                 'name': 'Tinkoff (тестовый)',
                 'is_active': False,
                 'is_default': False,
+                'slug': 'tinkoff',
                 'commission_percent': 2.5,
                 'commission_fixed': 0,
                 'config': {

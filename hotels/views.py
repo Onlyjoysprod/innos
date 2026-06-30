@@ -6,13 +6,15 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
+from datetime import datetime, timedelta
+from django.db.models import Q
 from .models import Hotel, Room, RoomPrice, RoomService
 from .serializers import HotelSerializer, RoomSerializer, RoomPriceSerializer, RoomServiceSerializer
 from .filters_api import HotelFilter, RoomFilter
 from accounts.models import Tariff
 from services.models import Service
+from bookings.models import Booking
 from uploads.serializers import UploadSerializer
-
 
 class HotelViewSet(viewsets.ModelViewSet):
     queryset = Hotel.objects.none()
@@ -234,6 +236,56 @@ class RoomViewSet(viewsets.ModelViewSet):
         services = room.room_services.all()
         serializer = RoomServiceSerializer(services, many=True)
         return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def availability(self, request, pk=None):
+        """
+        Получить доступность номера на заданный период.
+        Параметры: start_date, end_date (YYYY-MM-DD)
+        Возвращает: { "2026-07-01": true, "2026-07-02": false, ... }
+        """
+        room = self.get_object()
+        start_date_str = request.query_params.get('start_date')
+        end_date_str = request.query_params.get('end_date')
+
+        if not start_date_str or not end_date_str:
+            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+
+        if end_date < start_date:
+            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+
+        # Получаем бронирования для этого номера, которые пересекаются с диапазоном
+        # (исключаем отменённые)
+        bookings = Booking.objects.filter(
+            room=room,
+            status__in=['pending', 'confirmed', 'completed'],
+            check_in__lt=end_date,      # заезд раньше конца диапазона
+            check_out__gt=start_date    # выезд позже начала диапазона
+        )
+
+        # Собираем множество занятых дней
+        occupied_dates = set()
+        for booking in bookings:
+            day = booking.check_in
+            while day < booking.check_out:   # check_out – день выезда, номер свободен
+                if start_date <= day < end_date:
+                    occupied_dates.add(day)
+                day += timedelta(days=1)
+
+        # Формируем ответ
+        result = {}
+        current = start_date
+        while current < end_date:
+            result[current.isoformat()] = current not in occupied_dates
+            current += timedelta(days=1)
+
+        return Response(result)
 
 
 class RoomPriceViewSet(viewsets.ModelViewSet):

@@ -12,6 +12,9 @@ from services.views import ServiceViewSet
 from bookings.views import GuestViewSet, BookingViewSet
 from uploads.views import UploadViewSet
 from core.views import PingViewSet
+from dashboard.views import DashboardViewSet
+from payments.views import PaymentViewSet, PaymentProviderViewSet
+from payments.webhooks import payment_webhook
 
 router = DefaultRouter()
 
@@ -42,9 +45,17 @@ router.register(r'utils', PingViewSet, basename='utils')
 # Uploads
 router.register(r'uploads', UploadViewSet)
 
+# Dashboard
+router.register(r'dashboard', DashboardViewSet, basename='dashboard')
+
+# Payments
+router.register(r'payments', PaymentViewSet, basename='payment')
+router.register(r'payment-providers', PaymentProviderViewSet, basename='payment-provider')
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/', include(router.urls)),
     path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
 ]

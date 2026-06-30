@@ -30,8 +30,8 @@ class RoomFilter(filters.FilterSet):
     """Фильтр для номеров (API)"""
     hotel_id = filters.NumberFilter(field_name='hotel__id')
     hotel__user_id = filters.NumberFilter(field_name='hotel__user__id')
-    min_price = filters.NumberFilter(field_name='base_price', lookup_expr='gte')
-    max_price = filters.NumberFilter(field_name='base_price', lookup_expr='lte')
+    # min_price = filters.NumberFilter(field_name='base_price', lookup_expr='gte')
+    # max_price = filters.NumberFilter(field_name='base_price', lookup_expr='lte')
     capacity = filters.NumberFilter(field_name='capacity', lookup_expr='gte')
     is_available = filters.BooleanFilter(field_name='is_available')
     search = filters.CharFilter(method='filter_search', label='Поиск')

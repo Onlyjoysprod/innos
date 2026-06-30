@@ -1,5 +1,6 @@
 # apartments/views.py
 
+from datetime import datetime, timedelta
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
@@ -13,6 +14,7 @@ from .filters_api import ApartmentFilter
 from accounts.models import Tariff
 from services.models import Service
 from uploads.serializers import UploadSerializer
+from bookings.models import Booking
 
 
 class ApartmentViewSet(viewsets.ModelViewSet):
@@ -197,6 +199,52 @@ class ApartmentViewSet(viewsets.ModelViewSet):
         services = apartment.apartment_services.all()
         serializer = ApartmentServiceSerializer(services, many=True)
         return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def availability(self, request, pk=None):
+        """
+        Получить доступность апартаментов на заданный период.
+        Параметры: start_date, end_date (YYYY-MM-DD)
+        Возвращает: { "2026-07-01": true, "2026-07-02": false, ... }
+        """
+        apartment = self.get_object()
+        start_date_str = request.query_params.get('start_date')
+        end_date_str = request.query_params.get('end_date')
+
+        if not start_date_str or not end_date_str:
+            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+
+        if end_date < start_date:
+            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+
+        bookings = Booking.objects.filter(
+            apartment=apartment,
+            status__in=['pending', 'confirmed', 'completed'],
+            check_in__lt=end_date,
+            check_out__gt=start_date
+        )
+
+        occupied_dates = set()
+        for booking in bookings:
+            day = booking.check_in
+            while day < booking.check_out:
+                if start_date <= day < end_date:
+                    occupied_dates.add(day)
+                day += timedelta(days=1)
+
+        result = {}
+        current = start_date
+        while current < end_date:
+            result[current.isoformat()] = current not in occupied_dates
+            current += timedelta(days=1)
+
+        return Response(result)
 
 
 class ApartmentPriceViewSet(viewsets.ModelViewSet):
