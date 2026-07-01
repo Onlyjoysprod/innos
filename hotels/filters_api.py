@@ -1,8 +1,9 @@
 # hotels/filters_api.py
 
 from django_filters import rest_framework as filters
-from django.db.models import Q, OuterRef, Subquery
+from django.db.models import Q, OuterRef, Subquery, Exists
 from .models import Hotel, Room, RoomPrice
+from bookings.models import Booking
 
 
 class HotelFilter(filters.FilterSet):
@@ -39,6 +40,24 @@ class RoomFilter(filters.FilterSet):
     # Фильтр по минимальной цене (через RoomPrice)
     min_price = filters.NumberFilter(method='filter_min_price', label='Минимальная цена')
     max_price = filters.NumberFilter(method='filter_max_price', label='Максимальная цена')
+
+    # Фильтры по датам
+    start_date = filters.DateFilter(method='filter_available', label='Дата заезда')
+    end_date = filters.DateFilter(method='filter_available', label='Дата выезда')
+
+    def filter_available(self, queryset, name, value):
+        start_date = self.data.get('start_date')
+        end_date = self.data.get('end_date')
+        if not start_date or not end_date:
+            return queryset
+
+        overlapping_bookings = Booking.objects.filter(
+            room=OuterRef('pk'),
+            status__in=['pending', 'confirmed', 'completed'],
+            check_in__lt=end_date,
+            check_out__gt=start_date
+        )
+        return queryset.filter(~Exists(overlapping_bookings))
 
     class Meta:
         model = Room

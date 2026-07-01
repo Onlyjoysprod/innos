@@ -5,7 +5,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from accounts.views import UserViewSet, TariffViewSet, TransactionViewSet
+from accounts.views import UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView
 from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
 from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
 from services.views import ServiceViewSet
@@ -58,4 +58,6 @@ urlpatterns = [
     path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
+    path('api/register/', RegisterView.as_view(), name='register'),
+    path('api/confirm-email/<uuid:token>/', ConfirmEmailView.as_view(), name='confirm-email'),
 ]

@@ -89,35 +89,39 @@ class CustomUserAdmin(UserAdmin):
         'id', 'username', 'email', 'phone', 'company_name',
         'tariff', 'balance', 'get_platform_commission',
         'hotel_count', 'apartment_count', 'add_hotel_link',
-        'add_apartment_link', 'is_active'
+        'add_apartment_link', 'is_active', 'created_at'
     ]
+
     list_filter = ['is_active', 'tariff', 'date_joined']
-    search_fields = ['username', 'email', 'phone', 'company_name']
+    search_fields = ['username', 'first_name', 'last_name', 'email', 'phone', 'company_name']
+
     list_display_links = ['id', 'username']
-    readonly_fields = ['last_login', 'date_joined', 'balance']
+    readonly_fields = ['last_login', 'date_joined', 'created_at', 'updated_at', 'balance']
 
     inlines = [
         TransactionInline,
         HotelInline,
         ApartmentInline,
-        # ❌ Убираем PlatformCommissionInline
     ]
 
     fieldsets = (
         ('Основная информация', {
-            'fields': ('username', 'password', 'email', 'phone', 'company_name')
+            'fields': (
+                'username', 'first_name', 'last_name',
+                'email', 'phone', 'company_name'
+            )
         }),
         ('Тариф и баланс', {
             'fields': ('tariff', 'balance')
         }),
-        ('Комиссия платформы', {  # 👈 Добавляем секцию с комиссией
+        ('Комиссия платформы', {
             'fields': ('platform_commission',)
         }),
         ('Статус', {
             'fields': ('is_active', 'is_staff', 'is_superuser')
         }),
         ('Системная информация', {
-            'fields': ('last_login', 'date_joined'),
+            'fields': ('last_login', 'date_joined', 'created_at', 'updated_at'),
             'classes': ('collapse',)
         }),
     )

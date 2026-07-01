@@ -21,7 +21,7 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 BASE_URL = 'http://localhost:8000'  # или значение из переменных окружения
-
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')  # или ваш адрес
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
@@ -31,6 +31,7 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 
 ALLOWED_HOSTS = []
 
@@ -199,6 +200,7 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'anon': '30/min',  # Неавторизованные — 30 запросов в минуту
         'user': '300/min',  # Авторизованные — 300 запросов в минуту
+        'register': '3/hour',
     },
 
     'DEFAULT_FILTER_BACKENDS': [

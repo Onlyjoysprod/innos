@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import User, Tariff, Transaction
 from .utils import get_user_attempts, reset_attempts
@@ -10,6 +11,27 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'username', 'email', 'phone', 'company_name', 'tariff', 'balance', 'created_at']
         read_only_fields = ['id', 'balance', 'created_at']
+
+
+class UserProfileUpdateSerializer(serializers.ModelSerializer):
+    """Сериализатор для обновления профиля (только разрешённые поля)"""
+    class Meta:
+        model = User
+        fields = ['first_name', 'last_name', 'email', 'phone', 'company_name']
+        extra_kwargs = {
+            'email': {'required': False},
+        }
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(required=True, style={'input_type': 'password'})
+    new_password = serializers.CharField(required=True, validators=[validate_password], style={'input_type': 'password'})
+    new_password_confirm = serializers.CharField(required=True, style={'input_type': 'password'})
+
+    def validate(self, data):
+        if data['new_password'] != data['new_password_confirm']:
+            raise serializers.ValidationError({"new_password_confirm": "Пароли не совпадают"})
+        return data
 
 
 class TariffSerializer(serializers.ModelSerializer):
@@ -68,3 +90,49 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         reset_attempts(request, username)
 
         return super().validate(attrs)
+
+
+class RegisterSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(
+        write_only=True,
+        required=True,
+        validators=[validate_password],
+        style={'input_type': 'password'}
+    )
+    password_confirm = serializers.CharField(
+        write_only=True,
+        required=True,
+        style={'input_type': 'password'}
+    )
+
+    class Meta:
+        model = User
+        fields = [
+            'username', 'email', 'first_name', 'last_name',
+            'password', 'password_confirm', 'phone', 'company_name'
+        ]
+        extra_kwargs = {
+            'username': {'required': True},
+            'email': {'required': True},
+            'first_name': {'required': False, 'allow_blank': True},
+            'last_name': {'required': False, 'allow_blank': True},
+        }
+
+    def validate(self, data):
+        if data['password'] != data['password_confirm']:
+            raise serializers.ValidationError({"password_confirm": "Пароли не совпадают"})
+        return data
+
+    def create(self, validated_data):
+        validated_data.pop('password_confirm')
+        password = validated_data.pop('password')
+        user = User(**validated_data)
+        user.set_password(password)
+
+        default_tariff = Tariff.objects.filter(is_active=True).first()
+        if default_tariff:
+            user.tariff = default_tariff
+
+        user.is_active = False
+        user.save()
+        return user

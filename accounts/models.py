@@ -1,6 +1,7 @@
 import uuid
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+from datetime import timedelta
 
 
 class Tariff(models.Model):
@@ -145,3 +146,18 @@ class Transaction(models.Model):
                 self.user.balance -= self.amount
             self.user.save()
         super().save(*args, **kwargs)
+
+
+class EmailConfirmation(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='email_confirmation')
+    token = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed = models.BooleanField(default=False)
+
+    def __str__(self):
+        return f"Подтверждение для {self.user.username}"
+
+    def is_expired(self):
+        # Срок действия 24 часа
+        from django.utils import timezone
+        return (timezone.now() - self.created_at) > timedelta(hours=24)
