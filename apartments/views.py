@@ -15,9 +15,11 @@ from accounts.models import Tariff
 from services.models import Service
 from uploads.serializers import UploadSerializer
 from bookings.models import Booking
+from uploads.mixins import UploadMixin
 
 
-class ApartmentViewSet(viewsets.ModelViewSet):
+class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
+    upload_relation_field = 'apartment'
     queryset = Apartment.objects.none()
     serializer_class = ApartmentSerializer
     permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
@@ -46,13 +48,13 @@ class ApartmentViewSet(viewsets.ModelViewSet):
 
         serializer.save(user=user)
 
-    @action(detail=True, methods=['get'])
-    def media(self, request, pk=None):
-        """Получить все медиа апартаментов"""
-        apartment = self.get_object()
-        media = apartment.uploads.all()
-        serializer = UploadSerializer(media, many=True)
-        return Response(serializer.data)
+    # @action(detail=True, methods=['get'])
+    # def media(self, request, pk=None):
+    #     """Получить все медиа апартаментов"""
+    #     apartment = self.get_object()
+    #     media = apartment.uploads.all()
+    #     serializer = UploadSerializer(media, many=True)
+    #     return Response(serializer.data)
 
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):

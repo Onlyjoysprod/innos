@@ -5,7 +5,8 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from accounts.views import UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView
+from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
+                            PasswordResetRequestView, PasswordResetConfirmView)
 from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
 from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
 from services.views import ServiceViewSet
@@ -58,6 +59,14 @@ urlpatterns = [
     path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
+    # Регистрация
     path('api/register/', RegisterView.as_view(), name='register'),
     path('api/confirm-email/<uuid:token>/', ConfirmEmailView.as_view(), name='confirm-email'),
+    # Восстановление пароля
+    path('api/password-reset/', PasswordResetRequestView.as_view(), name='password-reset'),
+    # GET-проверка токена (со ссылкой из письма)
+    path('api/password-reset/confirm/<str:uidb64>/<str:token>/', PasswordResetConfirmView.as_view(),
+         name='password-reset-confirm'),
+    # POST-установка нового пароля (без параметров в URL)
+    path('api/password-reset/confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm-post'),
 ]

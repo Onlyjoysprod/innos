@@ -15,8 +15,10 @@ from accounts.models import Tariff
 from services.models import Service
 from bookings.models import Booking
 from uploads.serializers import UploadSerializer
+from uploads.mixins import UploadMixin
 
-class HotelViewSet(viewsets.ModelViewSet):
+class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
+    upload_relation_field = 'hotel'
     queryset = Hotel.objects.none()
     serializer_class = HotelSerializer
     permission_classes = [IsAuthenticated]
@@ -45,16 +47,17 @@ class HotelViewSet(viewsets.ModelViewSet):
 
         serializer.save(user=user)
 
-    @action(detail=True, methods=['get'])
-    def media(self, request, pk=None):
-        """Получить все медиа отеля"""
-        hotel = self.get_object()
-        media = hotel.uploads.all()
-        serializer = UploadSerializer(media, many=True)
-        return Response(serializer.data)
+    # @action(detail=True, methods=['get'])
+    # def media(self, request, pk=None):
+    #     """Получить все медиа отеля"""
+    #     hotel = self.get_object()
+    #     media = hotel.uploads.all()
+    #     serializer = UploadSerializer(media, many=True)
+    #     return Response(serializer.data)
 
 
-class RoomViewSet(viewsets.ModelViewSet):
+class RoomViewSet(UploadMixin, viewsets.ModelViewSet):
+    upload_relation_field = 'room'
     queryset = Room.objects.none()
     serializer_class = RoomSerializer
     permission_classes = [IsAuthenticated]
@@ -83,13 +86,13 @@ class RoomViewSet(viewsets.ModelViewSet):
 
         serializer.save()
 
-    @action(detail=True, methods=['get'])
-    def media(self, request, pk=None):
-        """Получить все медиа номера"""
-        room = self.get_object()
-        media = room.media_files.all()
-        serializer = UploadSerializer(media, many=True)
-        return Response(serializer.data)
+    # @action(detail=True, methods=['get'])
+    # def media(self, request, pk=None):
+    #     """Получить все медиа номера"""
+    #     room = self.get_object()
+    #     media = room.media_files.all()
+    #     serializer = UploadSerializer(media, many=True)
+    #     return Response(serializer.data)
 
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):

@@ -15,9 +15,15 @@ class UploadSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'file', 'file_url', 'media_type', 'alt_text',
             'order', 'is_main', 'parent_type', 'parent_id',
+            'hotel', 'room', 'apartment',  # добавьте эти поля
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+        extra_kwargs = {
+            'hotel': {'required': False, 'allow_null': True, 'write_only': True},
+            'room': {'required': False, 'allow_null': True, 'write_only': True},
+            'apartment': {'required': False, 'allow_null': True, 'write_only': True},
+        }
 
     def get_file_url(self, obj):
         """Получить URL файла"""

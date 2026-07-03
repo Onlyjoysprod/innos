@@ -2,6 +2,13 @@
 
 from django.core.mail import send_mail
 from django.conf import settings
+from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
+from django.utils.encoding import force_bytes, force_str
+from django.contrib.auth import get_user_model
+from django.contrib.auth.tokens import default_token_generator
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+
 from rest_framework import viewsets, status, generics, permissions
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
@@ -10,11 +17,12 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import AnonRateThrottle
 from .throttles import RegisterThrottle
-from django.contrib.auth import get_user_model
+
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
-    RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer
+    RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
+    PasswordResetRequestSerializer, PasswordResetConfirmSerializer
 )
 import uuid
 
@@ -213,3 +221,100 @@ class ConfirmEmailView(APIView):
         user.save()
 
         return Response({'detail': 'Email успешно подтверждён'}, status=200)
+
+
+class PasswordResetRequestView(APIView):
+    """
+    Запрос на сброс пароля: отправляет email со ссылкой.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+        user = User.objects.get(email=email)
+
+        # Генерируем токен и uid
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+
+        # Вариант 1: ссылка на фронтенд (когда появится)
+        # reset_url = f"{settings.FRONTEND_URL}/reset-password/{uid}/{token}/"
+
+        # Вариант 2: ссылка на API (для разработки)
+        reset_url = f"{settings.BASE_URL}/api/password-reset/confirm/{uid}/{token}/"
+
+        send_mail(
+            subject='Сброс пароля',
+            message=f'Перейдите по ссылке для сброса пароля: {reset_url}',
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=True,
+            html_message=f'<p>Перейдите по ссылке для сброса пароля:</p><p><a href="{reset_url}">{reset_url}</a></p>'
+        )
+
+        print(f"🔗 Ссылка для сброса пароля: {reset_url}")
+
+        return Response({'detail': 'Ссылка для сброса отправлена на email'}, status=status.HTTP_200_OK)
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, uidb64, token):
+        """Проверка токена (GET-запрос по ссылке из письма)."""
+        try:
+            uid = force_str(urlsafe_base64_decode(uidb64))
+            user = User.objects.get(pk=uid)
+        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+            return Response(
+                {'valid': False, 'detail': 'Неверная ссылка сброса'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not default_token_generator.check_token(user, token):
+            return Response(
+                {'valid': False, 'detail': 'Ссылка недействительна или истекла'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        return Response(
+            {'valid': True, 'detail': 'Токен действителен. Отправьте POST с новым паролем.'},
+            status=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        """
+        Установка нового пароля.
+        Ожидает в теле: uidb64, token, new_password, new_password_confirm.
+        """
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        uidb64 = serializer.validated_data['uidb64']
+        token = serializer.validated_data['token']
+        new_password = serializer.validated_data['new_password']
+
+        try:
+            uid = force_str(urlsafe_base64_decode(uidb64))
+            user = User.objects.get(pk=uid)
+        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+            return Response(
+                {'detail': 'Неверная ссылка сброса'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not default_token_generator.check_token(user, token):
+            return Response(
+                {'detail': 'Ссылка недействительна или истекла'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        user.set_password(new_password)
+        user.save()
+
+        return Response(
+            {'detail': 'Пароль успешно изменён'},
+            status=status.HTTP_200_OK
+        )
