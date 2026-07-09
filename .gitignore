@@ -32,3 +32,6 @@ media/
 # Backup files
 *.backup
 *.bak
+
+# claude code
+.claude/
