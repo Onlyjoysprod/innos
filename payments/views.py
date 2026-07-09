@@ -4,12 +4,16 @@ from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
+from django_filters.rest_framework import DjangoFilterBackend
 from .models import Payment, PaymentProvider
 from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
+from .filters_api import PaymentFilter
 
 
 class PaymentViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = PaymentFilter
 
     def get_serializer_class(self):
         if self.action == 'create':

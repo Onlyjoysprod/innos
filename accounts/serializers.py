@@ -11,18 +11,22 @@ from .utils import get_user_attempts, reset_attempts
 
 class UserSerializer(serializers.ModelSerializer):
     is_subscription_active = serializers.SerializerMethodField()
+    avatar_url = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
             'id', 'username', 'email', 'phone', 'company_name', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
-            'balance', 'created_at'
+            'avatar_url', 'balance', 'created_at'
         ]
         read_only_fields = ['id', 'balance', 'created_at', 'subscription_expires_at']
 
     def get_is_subscription_active(self, obj) -> bool:
         return obj.has_active_subscription()
+
+    def get_avatar_url(self, obj) -> str | None:
+        return obj.avatar_url
 
 
 class UserProfileUpdateSerializer(serializers.ModelSerializer):
@@ -177,6 +181,14 @@ class PasswordResetRequestSerializer(serializers.Serializer):
         if not User.objects.filter(email=value).exists():
             raise serializers.ValidationError("Пользователь с таким email не найден")
         return value
+
+
+class ResendConfirmationSerializer(serializers.Serializer):
+    """
+    Без проверки существования email в validate_email — намеренно, чтобы
+    ответ не позволял перебором узнавать, зарегистрирован ли такой email.
+    """
+    email = serializers.EmailField(required=True)
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):

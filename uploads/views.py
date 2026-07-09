@@ -22,8 +22,9 @@ class UploadViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return Upload.objects.all()
 
-        # Только медиа, принадлежащие объектам пользователя
+        # Только медиа, принадлежащие пользователю или его объектам
         return Upload.objects.filter(
+            models.Q(user=user) |
             models.Q(hotel__user=user) |
             models.Q(room__hotel__user=user) |
             models.Q(apartment__user=user)
@@ -43,6 +44,7 @@ class UploadViewSet(viewsets.ModelViewSet):
 
         # Строим фильтр
         filter_map = {
+            'user': {'user_id': object_id},
             'hotel': {'hotel_id': object_id},
             'room': {'room_id': object_id},
             'apartment': {'apartment_id': object_id},
@@ -50,7 +52,7 @@ class UploadViewSet(viewsets.ModelViewSet):
 
         if object_type not in filter_map:
             raise ValidationError(
-                {'detail': f'Недопустимый object_type: {object_type}. Доступны: hotel, room, apartment'})
+                {'detail': f'Недопустимый object_type: {object_type}. Доступны: user, hotel, room, apartment'})
 
         queryset = self.get_queryset().filter(**filter_map[object_type])
         page = self.paginate_queryset(queryset)

@@ -2,6 +2,7 @@
 
 from django.core.mail import send_mail
 from django.conf import settings
+from django.urls import reverse
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 from django.contrib.auth import get_user_model
@@ -21,16 +22,17 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
-from .throttles import RegisterThrottle
+from .throttles import RegisterThrottle, ResendConfirmationThrottle
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
-    CustomTokenObtainPairSerializer,
+    CustomTokenObtainPairSerializer, ResendConfirmationSerializer,
 )
 import uuid
+from django.utils import timezone
 
 User = get_user_model()
 
@@ -122,6 +124,35 @@ class UserViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
+
+    @action(detail=False, methods=['post', 'delete'], url_path='me/avatar')
+    def avatar(self, request):
+        """
+        Загрузить/заменить (POST, multipart, поле 'file') или удалить (DELETE)
+        аватар текущего пользователя. Хранится как Upload(user=...),
+        максимум один на пользователя — новый файл заменяет старый.
+        """
+        from uploads.models import Upload
+        from uploads.serializers import UploadSerializer
+
+        user = request.user
+        if request.method == 'DELETE':
+            deleted, _ = Upload.objects.filter(user=user).delete()
+            if not deleted:
+                raise ValidationError({'detail': 'Аватар не найден'})
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        file = request.FILES.get('file')
+        if not file:
+            raise ValidationError({'detail': "Необходимо передать файл в поле 'file'"})
+
+        # У пользователя может быть только один аватар — старый удаляем
+        Upload.objects.filter(user=user).delete()
+
+        upload = Upload(user=user, file=file, media_type='image', is_main=True)
+        upload.save()
+
+        return Response(UploadSerializer(upload).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'], url_path='me/change-password')
     def change_password(self, request):
@@ -246,10 +277,10 @@ class RegisterView(generics.CreateAPIView):
         # Создаём токен подтверждения
         confirmation = EmailConfirmation.objects.create(user=user)
 
-        # Формируем ссылку для фронта
-        # confirm_url = f"{settings.FRONTEND_URL}/confirm-email/{confirmation.token}/"
-        # Если нет фронта, можно ссылку на API:
-        confirm_url = f"{settings.BASE_URL}/api/confirm-email/{confirmation.token}/"
+        # Ссылка для фронта (уходит в письмо пользователю)
+        confirm_url = f"{settings.FRONTEND_URL}/confirm-email/{confirmation.token}/"
+        # Прямая ссылка на API (только для консоли/разработки)
+        api_url = f"{settings.BASE_URL}{reverse('confirm-email', kwargs={'token': confirmation.token})}"
 
         # Отправляем письмо
         send_mail(
@@ -261,7 +292,8 @@ class RegisterView(generics.CreateAPIView):
             html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
         )
 
-        print(f"🔗 Ссылка для подтверждения: {confirm_url}")
+        print(f"🔗 Ссылка для фронта: {confirm_url}")
+        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
 
         return Response({
             'id': user.id,
@@ -294,6 +326,69 @@ class ConfirmEmailView(APIView):
         return Response({'detail': 'Email успешно подтверждён'}, status=200)
 
 
+class ResendConfirmationView(APIView):
+    """
+    Перевыпуск ссылки подтверждения email — на случай, если пользователь
+    не успел подтвердить за 24 часа (EmailConfirmation.is_expired()) и
+    больше не может залогиниться, чтобы запросить это иначе (is_active=False).
+
+    Защита от спама двухуровневая:
+    - IP-throttle (3/час, как и регистрация);
+    - cooldown между перевыпусками для одного и того же аккаунта
+      (RESEND_COOLDOWN_SECONDS), независимо от IP.
+
+    Ответ намеренно одинаковый независимо от того, существует ли email
+    и подтверждён ли он — чтобы нельзя было перебором узнать, кто
+    зарегистрирован.
+    """
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ResendConfirmationThrottle]
+
+    RESEND_COOLDOWN_SECONDS = 60
+    GENERIC_RESPONSE = {
+        'detail': 'Если аккаунт с таким email существует и ещё не подтверждён, '
+                  'письмо с ссылкой отправлено повторно.'
+    }
+
+    @extend_schema(request=ResendConfirmationSerializer, responses={200: OpenApiTypes.OBJECT, 429: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = ResendConfirmationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+
+        user = User.objects.filter(email=email).first()
+        if not user or user.is_active:
+            return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
+
+        confirmation, created = EmailConfirmation.objects.get_or_create(user=user)
+        if not created:
+            seconds_since = (timezone.now() - confirmation.created_at).total_seconds()
+            if seconds_since < self.RESEND_COOLDOWN_SECONDS:
+                wait = int(self.RESEND_COOLDOWN_SECONDS - seconds_since)
+                raise ValidationError({'detail': f'Подождите {wait} сек. перед повторной отправкой ссылки'})
+            confirmation.token = uuid.uuid4()
+            confirmation.created_at = timezone.now()
+            confirmation.confirmed = False
+            confirmation.save()
+
+        confirm_url = f"{settings.FRONTEND_URL}/confirm-email/{confirmation.token}/"
+        api_url = f"{settings.BASE_URL}{reverse('confirm-email', kwargs={'token': confirmation.token})}"
+
+        send_mail(
+            subject='Подтверждение регистрации',
+            message=f'Перейдите по ссылке для подтверждения email: {confirm_url}',
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[user.email],
+            fail_silently=True,
+            html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
+        )
+
+        print(f"🔗 Ссылка для фронта (перевыпуск): {confirm_url}")
+        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
+
+        return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
+
+
 class PasswordResetRequestView(APIView):
     """
     Запрос на сброс пароля: отправляет email со ссылкой.
@@ -311,11 +406,10 @@ class PasswordResetRequestView(APIView):
         uid = urlsafe_base64_encode(force_bytes(user.pk))
         token = default_token_generator.make_token(user)
 
-        # Вариант 1: ссылка на фронтенд (когда появится)
-        # reset_url = f"{settings.FRONTEND_URL}/reset-password/{uid}/{token}/"
-
-        # Вариант 2: ссылка на API (для разработки)
-        reset_url = f"{settings.BASE_URL}/api/password-reset/confirm/{uid}/{token}/"
+        # Ссылка для фронта (уходит в письмо пользователю)
+        reset_url = f"{settings.FRONTEND_URL}/reset-password/{uid}/{token}/"
+        # Прямая ссылка на API (только для консоли/разработки)
+        api_url = f"{settings.BASE_URL}{reverse('password-reset-confirm', kwargs={'uidb64': uid, 'token': token})}"
 
         send_mail(
             subject='Сброс пароля',
@@ -326,7 +420,8 @@ class PasswordResetRequestView(APIView):
             html_message=f'<p>Перейдите по ссылке для сброса пароля:</p><p><a href="{reset_url}">{reset_url}</a></p>'
         )
 
-        print(f"🔗 Ссылка для сброса пароля: {reset_url}")
+        print(f"🔗 Ссылка для фронта: {reset_url}")
+        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
 
         return Response({'detail': 'Ссылка для сброса отправлена на email'}, status=status.HTTP_200_OK)
 

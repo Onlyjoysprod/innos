@@ -8,7 +8,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, Sp
 
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
                             PasswordResetRequestView, PasswordResetConfirmView, CustomTokenObtainPairView,
-                            LogoutView)
+                            LogoutView, ResendConfirmationView)
 from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
 from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
 from services.views import ServiceViewSet
@@ -55,24 +55,33 @@ router.register(r'dashboard', DashboardViewSet, basename='dashboard')
 router.register(r'payments', PaymentViewSet, basename='payment')
 router.register(r'payment-providers', PaymentProviderViewSet, basename='payment-provider')
 
+# Версионированное API. Схема/докс/админка/вебхук провайдера намеренно
+# остаются вне /v1/ — это инфраструктурные пути, не часть версии бизнес-API
+# (вебхук настраивается один раз у провайдера и не должен меняться от
+# версии к версии; схема/докс показывают всё, что реально задеплоено).
+v1_patterns = [
+    path('', include(router.urls)),
+    path('token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('logout/', LogoutView.as_view(), name='logout'),
+    # Регистрация
+    path('register/', RegisterView.as_view(), name='register'),
+    path('confirm-email/<uuid:token>/', ConfirmEmailView.as_view(), name='confirm-email'),
+    path('resend-confirmation/', ResendConfirmationView.as_view(), name='resend-confirmation'),
+    # Восстановление пароля
+    path('password-reset/', PasswordResetRequestView.as_view(), name='password-reset'),
+    # GET-проверка токена (со ссылкой из письма)
+    path('password-reset/confirm/<str:uidb64>/<str:token>/', PasswordResetConfirmView.as_view(),
+         name='password-reset-confirm'),
+    # POST-установка нового пароля (без параметров в URL)
+    path('password-reset/confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm-post'),
+]
+
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('api/', include(router.urls)),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
-    path('api/token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
-    path('api/logout/', LogoutView.as_view(), name='logout'),
     path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
-    # Регистрация
-    path('api/register/', RegisterView.as_view(), name='register'),
-    path('api/confirm-email/<uuid:token>/', ConfirmEmailView.as_view(), name='confirm-email'),
-    # Восстановление пароля
-    path('api/password-reset/', PasswordResetRequestView.as_view(), name='password-reset'),
-    # GET-проверка токена (со ссылкой из письма)
-    path('api/password-reset/confirm/<str:uidb64>/<str:token>/', PasswordResetConfirmView.as_view(),
-         name='password-reset-confirm'),
-    # POST-установка нового пароля (без параметров в URL)
-    path('api/password-reset/confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm-post'),
+    path('api/v1/', include(v1_patterns)),
 ]

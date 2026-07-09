@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 import os
@@ -20,20 +21,32 @@ load_dotenv()
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-BASE_URL = 'http://localhost:8000'  # или значение из переменных окружения
-FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')  # или ваш адрес
-
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
-
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 
-ALLOWED_HOSTS = []
+# Адрес самого API (используется для абсолютных ссылок в консоли/письмах)
+# и адрес фронтенда (на него ведут ссылки в письмах пользователю: подтверждение
+# email, сброс пароля). На проде оба задаются реальными доменами через .env.
+BASE_URL = os.getenv('BASE_URL', 'http://localhost:8000')
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
+
+ALLOWED_HOSTS = [
+    host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if host.strip()
+]
+
+# Email — по умолчанию письма просто печатаются в консоль (для разработки).
+# На проде задать через .env: EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+# и указать реальные EMAIL_HOST/EMAIL_HOST_USER/EMAIL_HOST_PASSWORD.
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'False') == 'True'
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'webmaster@localhost')
 
 # Custom user model
 AUTH_USER_MODEL = 'accounts.User'
@@ -180,12 +193,20 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10485760  # 10 MB
 
 # CORS settings
-CORS_ALLOW_ALL_ORIGINS = True  # Для разработки (в продакшене заменить на список доменов)
+# На проде: CORS_ALLOW_ALL_ORIGINS=False + CORS_ALLOWED_ORIGINS=https://yourdomain.com,https://www.yourdomain.com
+CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True' if DEBUG else 'False') == 'True'
+CORS_ALLOWED_ORIGINS = [
+    origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()
+]
 
 # Django REST Framework settings
 REST_FRAMEWORK = {
+    # Общий дефолт на случай, если у view нет своего permission_classes.
+    # В дев-режиме (DEBUG=True) — AllowAny для удобства; на проде (DEBUG=False)
+    # безопасный дефолт — IsAuthenticated. Почти все viewsets в проекте и так
+    # задают свои permission_classes явно, это только запасной вариант.
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',  # Для разработки
+        'rest_framework.permissions.AllowAny' if DEBUG else 'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
@@ -203,6 +224,7 @@ REST_FRAMEWORK = {
         'anon': '30/min',  # Неавторизованные — 30 запросов в минуту
         'user': '300/min',  # Авторизованные — 300 запросов в минуту
         'register': '3/hour',
+        'resend_confirmation': '3/hour',
     },
 
     'DEFAULT_FILTER_BACKENDS': [
@@ -224,12 +246,12 @@ SPECTACULAR_SETTINGS = {
     'COMPONENT_SPLIT_REQUEST': True,
 }
 
-# Увеличиваем время жизни токенов для разработки
-from datetime import timedelta
-
+# Время жизни токенов. Дефолты — как было для разработки (длинные, для
+# удобства); на проде стоит задать через .env более короткий access-токен
+# (например, 15-60 минут).
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),    # Для разработки
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=30),   # Для разработки
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '1440'))),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '30'))),
 }
 
 # Бэкенд аутентификации с поддержкой axes

@@ -44,7 +44,6 @@ class User(AbstractUser):
     Кастомная модель пользователя (владелец отеля)
     """
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
-    avatar = models.URLField(blank=True, null=True, verbose_name='Аватар')
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата регистрации')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Дата обновления')
@@ -107,6 +106,11 @@ class User(AbstractUser):
 
     def has_active_subscription(self):
         return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())
+
+    @property
+    def avatar_url(self):
+        upload = self.uploads.filter(media_type='image').first()
+        return upload.file.url if upload and upload.file else None
 
 
 class Transaction(models.Model):

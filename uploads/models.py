@@ -19,6 +19,14 @@ class Upload(models.Model):
     ]
 
     # Связь с родительским объектом
+    user = models.ForeignKey(
+        'accounts.User',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='uploads',
+        verbose_name='Пользователь (аватар)'
+    )
     hotel = models.ForeignKey(
         'hotels.Hotel',
         on_delete=models.CASCADE,
@@ -89,6 +97,7 @@ class Upload(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
+                        Q(user__isnull=False) |
                         Q(hotel__isnull=False) |
                         Q(room__isnull=False) |
                         Q(apartment__isnull=False)
@@ -98,18 +107,19 @@ class Upload(models.Model):
         ]
 
     def __str__(self):
-        parent = self.hotel or self.room or self.apartment
+        parent = self.user or self.hotel or self.room or self.apartment
         return f"Загрузка для {parent}" if parent else f"Загрузка #{self.id}"
 
     def clean(self):
         """Проверка: загрузка должна быть привязана к чему-то одному"""
         count = sum([
+            bool(self.user_id),
             bool(self.hotel_id),
             bool(self.room_id),
             bool(self.apartment_id)
         ])
         if count == 0:
-            raise ValidationError('Загрузка должна быть привязана к отелю, номеру или апартаментам')
+            raise ValidationError('Загрузка должна быть привязана к пользователю, отелю, номеру или апартаментам')
         if count > 1:
             raise ValidationError('Загрузка может быть привязана только к одному объекту')
 
@@ -131,7 +141,13 @@ class Upload(models.Model):
         """
         Проверяет, разрешён ли тип медиа для родительского объекта.
         """
-        if self.hotel:
+        if self.user:
+            # Аватар: только изображения
+            if self.media_type != 'image':
+                raise ValidationError({
+                    'media_type': 'Для аватара разрешены только изображения'
+                })
+        elif self.hotel:
             # Отель: только изображения
             if self.media_type != 'image':
                 raise ValidationError({
@@ -153,9 +169,13 @@ class Upload(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        # Проверяем ограничение на количество загрузок (максимум 10)
+        # Проверяем ограничение на количество загрузок
         MAX_UPLOADS = 10
-        if self.hotel:
+        if self.user:
+            # У аватара — максимум 1 файл (новый заменяет старый на уровне view)
+            if not self.pk and self.user.uploads.exclude(id=self.id).count() >= 1:
+                raise ValidationError('У пользователя не может быть больше 1 аватара')
+        elif self.hotel:
             if self.hotel.uploads.count() >= MAX_UPLOADS:
                 raise ValidationError(f'У отеля не может быть больше {MAX_UPLOADS} файлов')
         elif self.room:
