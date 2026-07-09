@@ -20,7 +20,7 @@ class HotelSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['user', 'created_at', 'updated_at']
 
-    def get_main_image(self, obj):
+    def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()
         if main_media and main_media.file:
             return main_media.file.url
@@ -29,10 +29,10 @@ class HotelSerializer(serializers.ModelSerializer):
             return first_image.file.url
         return None
 
-    def get_media_count(self, obj):
+    def get_media_count(self, obj) -> int:
         return obj.uploads.count()
 
-    def get_media_url(self, obj):
+    def get_media_url(self, obj) -> str:
         return f"/api/hotels/{obj.id}/media/"
 
 
@@ -51,7 +51,7 @@ class RoomSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['created_at', 'updated_at']
 
-    def get_main_image(self, obj):
+    def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()
         if main_media and main_media.file:
             return main_media.file.url
@@ -60,10 +60,10 @@ class RoomSerializer(serializers.ModelSerializer):
             return first_image.file.url
         return None
 
-    def get_media_count(self, obj):
+    def get_media_count(self, obj) -> int:
         return obj.uploads.count()
 
-    def get_media_url(self, obj):
+    def get_media_url(self, obj) -> str:
         return f"/api/rooms/{obj.id}/media/"
 
 

@@ -11,6 +11,7 @@ from django.db.models import Q
 from .models import Hotel, Room, RoomPrice, RoomService
 from .serializers import HotelSerializer, RoomSerializer, RoomPriceSerializer, RoomServiceSerializer
 from .filters_api import HotelFilter, RoomFilter
+from core.permissions import HasActiveSubscription
 from accounts.models import Tariff
 from services.models import Service
 from bookings.models import Booking
@@ -21,7 +22,7 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
     upload_relation_field = 'hotel'
     queryset = Hotel.objects.none()
     serializer_class = HotelSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
     filterset_class = HotelFilter
 
@@ -60,7 +61,7 @@ class RoomViewSet(UploadMixin, viewsets.ModelViewSet):
     upload_relation_field = 'room'
     queryset = Room.objects.none()
     serializer_class = RoomSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
     filterset_class = RoomFilter
 
@@ -294,7 +295,7 @@ class RoomViewSet(UploadMixin, viewsets.ModelViewSet):
 class RoomPriceViewSet(viewsets.ModelViewSet):
     queryset = RoomPrice.objects.none()
     serializer_class = RoomPriceSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
 
     def get_queryset(self):
         if self.request.user.is_superuser:

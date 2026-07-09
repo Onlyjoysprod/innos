@@ -3,6 +3,7 @@
 from rest_framework import serializers
 from .models import Payment, PaymentProvider
 from bookings.models import Booking
+from accounts.models import Tariff
 
 
 class PaymentProviderSerializer(serializers.ModelSerializer):
@@ -15,13 +16,14 @@ class PaymentProviderSerializer(serializers.ModelSerializer):
 class PaymentSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
     booking = serializers.PrimaryKeyRelatedField(read_only=True)
+    tariff = serializers.PrimaryKeyRelatedField(read_only=True)
     provider = PaymentProviderSerializer(read_only=True)
     applied_commission = serializers.StringRelatedField(read_only=True)
 
     class Meta:
         model = Payment
         fields = [
-            'id', 'user', 'booking', 'provider', 'applied_commission',
+            'id', 'user', 'booking', 'tariff', 'provider', 'applied_commission',
             'amount', 'commission', 'amount_after_commission',
             'payment_type', 'status', 'external_id', 'external_status',
             'payment_url', 'payment_token', 'customer_email',
@@ -45,7 +47,14 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         allow_null=True,
         write_only=True
     )
-    amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=True)
+    tariff_id = serializers.PrimaryKeyRelatedField(
+        source='tariff',
+        queryset=Tariff.objects.filter(is_active=True),
+        required=False,
+        allow_null=True,
+        write_only=True
+    )
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False)
     payment_type = serializers.ChoiceField(choices=Payment.PAYMENT_TYPES, required=True)
     customer_email = serializers.EmailField(required=True)
     customer_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
@@ -55,13 +64,25 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = [
-            'booking_id', 'provider_id', 'amount', 'payment_type',
+            'booking_id', 'provider_id', 'tariff_id', 'amount', 'payment_type',
             'customer_email', 'customer_name', 'customer_phone', 'metadata'
         ]
 
     def validate(self, data):
         booking = data.get('booking')
+        tariff = data.get('tariff')
         payment_type = data.get('payment_type')
+
+        if payment_type == 'subscription':
+            if not tariff:
+                raise serializers.ValidationError(
+                    {"detail": "Для оплаты подписки необходимо указать tariff_id"}
+                )
+            if booking:
+                raise serializers.ValidationError(
+                    {"detail": "Нельзя одновременно указывать booking_id и tariff_id"}
+                )
+            return data
 
         if payment_type == 'balance' and booking:
             raise serializers.ValidationError(
@@ -71,11 +92,18 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"detail": "Для оплаты бронирования необходимо указать booking_id"}
             )
+        if payment_type != 'subscription' and not data.get('amount'):
+            raise serializers.ValidationError({"detail": "Необходимо указать amount"})
         return data
 
     def create(self, validated_data):
         request = self.context['request']
         validated_data['user'] = request.user
+
+        # Для оплаты подписки сумма всегда берётся из тарифа на сервере,
+        # чтобы клиент не мог подставить произвольную сумму
+        if validated_data.get('payment_type') == 'subscription':
+            validated_data['amount'] = validated_data['tariff'].price
 
         # Если провайдер не указан, берём дефолтный
         if not validated_data.get('provider'):

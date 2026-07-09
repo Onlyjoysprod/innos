@@ -50,6 +50,23 @@ class IsOwnerOrReadOnly(permissions.BasePermission):
         return IsOwner().has_object_permission(request, view, obj)
 
 
+class HasActiveSubscription(permissions.BasePermission):
+    """
+    Чтение доступно всегда. Запись запрещена, если подписка пользователя
+    не активна (истёк срок действия тарифа) — кроме оплаты подписки,
+    которая идёт через отдельный, не защищённый этим классом эндпоинт.
+    """
+    message = 'Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу.'
+
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        user = request.user
+        if not user or not user.is_authenticated or user.is_superuser:
+            return True
+        return user.has_active_subscription()
+
+
 class IsHotelOwner(permissions.BasePermission):
     """
     Проверяет, что отель принадлежит текущему пользователю.

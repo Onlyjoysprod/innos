@@ -2,6 +2,8 @@
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework import status
+from drf_spectacular.utils import extend_schema, OpenApiParameter
+from drf_spectacular.types import OpenApiTypes
 from .serializers import UploadSerializer
 from .models import Upload
 import os
@@ -120,39 +122,7 @@ class UploadMixin:
         serializer = UploadSerializer(created, many=True)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['post'], url_path='media')
-    def upload_media(self, request, pk=None):
-        """
-        Загрузить медиафайл для текущего объекта.
-        Ожидает multipart/form-data с полем 'file'.
-        Дополнительные параметры: media_type, alt_text, order, is_main.
-        """
-        obj = self.get_object()
-        if not self._is_owner(obj, request.user):
-            return Response({'detail': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
-
-        file = request.FILES.get('file')
-        if not file:
-            return Response({'detail': 'No file provided'}, status=status.HTTP_400_BAD_REQUEST)
-
-        data = {
-            'file': file,
-            'media_type': request.data.get('media_type', 'image'),
-            'alt_text': request.data.get('alt_text', ''),
-            'order': request.data.get('order', 0),
-            'is_main': request.data.get('is_main', False),
-        }
-
-        # Устанавливаем связь с родительским объектом
-        if self.upload_relation_field:
-            data[self.upload_relation_field] = obj.id
-
-        serializer = UploadSerializer(data=data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
+    @extend_schema(parameters=[OpenApiParameter('media_id', OpenApiTypes.INT, OpenApiParameter.PATH)])
     @action(detail=True, methods=['delete', 'patch'], url_path='media/(?P<media_id>[^/.]+)')
     def media_item(self, request, pk=None, media_id=None):
         obj = self.get_object()

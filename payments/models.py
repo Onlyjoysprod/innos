@@ -1,3 +1,4 @@
+from datetime import timedelta
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -150,6 +151,7 @@ class Payment(models.Model):
         ('balance', 'Пополнение баланса'),
         ('deposit', 'Предоплата за бронирование'),
         ('full', 'Полная оплата бронирования'),
+        ('subscription', 'Оплата подписки'),
     ]
 
     # Связи
@@ -166,6 +168,14 @@ class Payment(models.Model):
         blank=True,
         related_name='payments',
         verbose_name='Бронирование'
+    )
+    tariff = models.ForeignKey(
+        'accounts.Tariff',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='payments',
+        verbose_name='Оплаченный тариф'
     )
     provider = models.ForeignKey(
         PaymentProvider,
@@ -254,15 +264,6 @@ class Payment(models.Model):
         verbose_name='Телефон плательщика'
     )
 
-    applied_commission = models.ForeignKey(
-        PlatformCommission,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='payments',
-        verbose_name='Применённая комиссия'
-    )
-
     # Метаданные
     metadata = models.JSONField(
         default=dict,
@@ -308,7 +309,7 @@ class Payment(models.Model):
 
         # 2. Комиссия платформы (индивидуальная для пользователя)
         platform_commission = 0
-        if hasattr(self.user, 'platform_commission') and self.user.platform_commission.is_active:
+        if self.user.platform_commission_id and self.user.platform_commission.is_active:
             platform_commission = self.user.platform_commission.calculate_commission(self.amount)
             self.applied_commission = self.user.platform_commission
 
@@ -328,6 +329,21 @@ class Payment(models.Model):
             self._add_balance_to_user()
         elif self.payment_type in ['deposit', 'full']:
             self._process_booking_payment()
+        elif self.payment_type == 'subscription':
+            self._activate_subscription()
+
+    def _activate_subscription(self):
+        """Продлевает подписку пользователя на срок оплаченного тарифа"""
+        if not self.tariff:
+            return
+        user = self.user
+        now = timezone.now()
+        base = user.subscription_expires_at if (
+            user.subscription_expires_at and user.subscription_expires_at > now
+        ) else now
+        user.subscription_expires_at = base + timedelta(days=self.tariff.duration_days)
+        user.tariff = self.tariff
+        user.save()
 
     def _add_balance_to_user(self):
         """Пополнение баланса пользователя"""

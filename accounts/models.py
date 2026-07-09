@@ -1,11 +1,12 @@
 import uuid
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+from django.utils import timezone
 from datetime import timedelta
 
 
 class Tariff(models.Model):
-    """Тариф пользователя"""
+    """Тариф пользователя (отдельная строка на каждую пару план × длительность)"""
     name = models.CharField(max_length=100, verbose_name='Название тарифа')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
 
@@ -17,7 +18,14 @@ class Tariff(models.Model):
 
     # Дополнительные возможности
     is_active = models.BooleanField(default=True, verbose_name='Активен')
-    monthly_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Цена в месяц')
+    price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Цена тарифа')
+    duration_days = models.PositiveIntegerField(default=30, verbose_name='Длительность подписки (дней)')
+    is_trial = models.BooleanField(default=False, verbose_name='Пробный тариф')
+    is_for_all = models.BooleanField(
+        default=True,
+        verbose_name='Доступен для самостоятельного выбора',
+        help_text='Если выключено — тариф скрыт из публичного списка и назначается вручную администратором'
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -48,6 +56,12 @@ class User(AbstractUser):
         blank=True,
         verbose_name='Тариф',
         related_name='users'
+    )
+
+    subscription_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Дата окончания подписки'
     )
 
     # Поле баланса
@@ -84,6 +98,9 @@ class User(AbstractUser):
 
     def __str__(self):
         return self.username
+
+    def has_active_subscription(self):
+        return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())
 
 
 class Transaction(models.Model):

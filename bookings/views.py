@@ -13,14 +13,14 @@ from .serializers import (
     BookingGuestSerializer, BookingServiceSerializer
 )
 from .filters_api import BookingFilter
-from core.permissions import IsOwnerOrReadOnly
+from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
 from services.models import Service
 
 
 class GuestViewSet(viewsets.ModelViewSet):
     queryset = Guest.objects.none()
     serializer_class = GuestSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
 
     def get_queryset(self):
@@ -29,7 +29,8 @@ class GuestViewSet(viewsets.ModelViewSet):
             return Guest.objects.all()
 
         return Guest.objects.filter(
-            booking_guests__booking__room__hotel__user=user
+            Q(booking_guests__booking__room__hotel__user=user) |
+            Q(booking_guests__booking__apartment__user=user)
         ).distinct()
 
     def perform_create(self, serializer):
@@ -39,7 +40,7 @@ class GuestViewSet(viewsets.ModelViewSet):
 class BookingViewSet(viewsets.ModelViewSet):
     queryset = Booking.objects.none()
     serializer_class = BookingSerializer
-    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
     filterset_class = BookingFilter
 

@@ -45,8 +45,11 @@ class ApartmentInline(admin.TabularInline):
 
 @admin.register(Tariff)
 class TariffAdmin(admin.ModelAdmin):
-    list_display = ['name', 'max_hotels', 'max_apartments', 'max_rooms', 'max_services', 'monthly_price', 'is_active']
-    list_filter = ['is_active']
+    list_display = [
+        'name', 'max_hotels', 'max_apartments', 'max_rooms', 'max_services',
+        'price', 'duration_days', 'is_trial', 'is_for_all', 'is_active'
+    ]
+    list_filter = ['is_active', 'is_trial', 'is_for_all']
     search_fields = ['name']
     ordering = ['-created_at']
 
@@ -87,7 +90,7 @@ class TransactionAdmin(admin.ModelAdmin):
 class CustomUserAdmin(UserAdmin):
     list_display = [
         'id', 'username', 'email', 'phone', 'company_name',
-        'tariff', 'balance', 'get_platform_commission',
+        'tariff', 'subscription_expires_at', 'balance', 'get_platform_commission',
         'hotel_count', 'apartment_count', 'add_hotel_link',
         'add_apartment_link', 'is_active', 'created_at'
     ]
@@ -112,7 +115,7 @@ class CustomUserAdmin(UserAdmin):
             )
         }),
         ('Тариф и баланс', {
-            'fields': ('tariff', 'balance')
+            'fields': ('tariff', 'subscription_expires_at', 'balance')
         }),
         ('Комиссия платформы', {
             'fields': ('platform_commission',)

@@ -16,6 +16,7 @@ from .serializers import DashboardCalendarSerializer
 
 class DashboardViewSet(viewsets.GenericViewSet):
     permission_classes = [IsAuthenticated]
+    serializer_class = DashboardCalendarSerializer
 
     @action(detail=False, methods=['get'], url_path='calendar')
     def calendar(self, request):

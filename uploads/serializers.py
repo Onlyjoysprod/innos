@@ -25,13 +25,13 @@ class UploadSerializer(serializers.ModelSerializer):
             'apartment': {'required': False, 'allow_null': True, 'write_only': True},
         }
 
-    def get_file_url(self, obj):
+    def get_file_url(self, obj) -> str | None:
         """Получить URL файла"""
         if obj.file:
             return obj.file.url
         return None
 
-    def get_parent_type(self, obj):
+    def get_parent_type(self, obj) -> str | None:
         """Получить тип родительского объекта"""
         if obj.hotel:
             return 'hotel'
@@ -41,7 +41,7 @@ class UploadSerializer(serializers.ModelSerializer):
             return 'apartment'
         return None
 
-    def get_parent_id(self, obj):
+    def get_parent_id(self, obj) -> int | None:
         """Получить ID родительского объекта"""
         if obj.hotel:
             return obj.hotel.id

@@ -16,13 +16,17 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework_simplejwt.views import TokenObtainPairView
+from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
-    PasswordResetRequestSerializer, PasswordResetConfirmSerializer
+    PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
+    CustomTokenObtainPairSerializer,
 )
 import uuid
 
@@ -135,13 +139,44 @@ class UserViewSet(viewsets.ModelViewSet):
         return Response({"detail": "Пароль успешно изменён"})
 
 
+class CustomTokenObtainPairView(TokenObtainPairView):
+    """
+    Логин по JWT с поддержкой блокировки через django-axes
+    (сообщает количество оставшихся попыток / блокировку аккаунта).
+    """
+    serializer_class = CustomTokenObtainPairSerializer
+
+
 class TariffViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    API для просмотра тарифов (только чтение)
+    API для просмотра тарифов (только чтение) и оформления подписки.
     """
-    queryset = Tariff.objects.filter(is_active=True)
+    queryset = Tariff.objects.filter(is_active=True, is_for_all=True)
     serializer_class = TariffSerializer
     permission_classes = [IsAuthenticated]
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    def subscribe(self, request, pk=None):
+        """
+        Оформить/продлить подписку на данный тариф.
+        Доступно даже при замороженной подписке (иначе не расплатиться).
+        """
+        tariff = self.get_object()
+        if tariff.is_trial:
+            raise ValidationError({'detail': 'Пробный тариф назначается автоматически при регистрации'})
+
+        from payments.serializers import PaymentCreateSerializer, PaymentSerializer
+        serializer = PaymentCreateSerializer(
+            data={
+                'tariff_id': tariff.id,
+                'payment_type': 'subscription',
+                'customer_email': request.user.email,
+            },
+            context={'request': request}
+        )
+        serializer.is_valid(raise_exception=True)
+        payment = serializer.save()
+        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
 
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
@@ -157,6 +192,8 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
         - Суперпользователь → все транзакции
         - Обычный пользователь → только свои
         """
+        if getattr(self, 'swagger_fake_view', False):
+            return Transaction.objects.none()
         user = self.request.user
         if user.is_superuser:
             return Transaction.objects.all()
@@ -204,6 +241,7 @@ class RegisterView(generics.CreateAPIView):
 class ConfirmEmailView(APIView):
     permission_classes = [permissions.AllowAny]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT})
     def get(self, request, token):
         try:
             confirmation = EmailConfirmation.objects.get(token=token, confirmed=False)
@@ -229,6 +267,7 @@ class PasswordResetRequestView(APIView):
     """
     permission_classes = [permissions.AllowAny]
 
+    @extend_schema(request=PasswordResetRequestSerializer, responses={200: OpenApiTypes.OBJECT})
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -262,6 +301,7 @@ class PasswordResetRequestView(APIView):
 class PasswordResetConfirmView(APIView):
     permission_classes = [permissions.AllowAny]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def get(self, request, uidb64, token):
         """Проверка токена (GET-запрос по ссылке из письма)."""
         try:
@@ -284,6 +324,7 @@ class PasswordResetConfirmView(APIView):
             status=status.HTTP_200_OK
         )
 
+    @extend_schema(request=PasswordResetConfirmSerializer, responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):
         """
         Установка нового пароля.

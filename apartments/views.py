@@ -7,7 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
-from core.permissions import IsOwnerOrReadOnly
+from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
 from .models import Apartment, ApartmentPrice, ApartmentService
 from .serializers import ApartmentSerializer, ApartmentPriceSerializer, ApartmentServiceSerializer
 from .filters_api import ApartmentFilter
@@ -22,7 +22,7 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
     upload_relation_field = 'apartment'
     queryset = Apartment.objects.none()
     serializer_class = ApartmentSerializer
-    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
     filterset_class = ApartmentFilter
 
@@ -252,7 +252,7 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
 class ApartmentPriceViewSet(viewsets.ModelViewSet):
     queryset = ApartmentPrice.objects.none()
     serializer_class = ApartmentPriceSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
 
     def get_queryset(self):
         if self.request.user.is_superuser:

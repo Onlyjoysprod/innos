@@ -20,7 +20,7 @@ class GuestSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
-    def get_full_name(self, obj):
+    def get_full_name(self, obj) -> str:
         return obj.get_full_name()
 
 
@@ -99,14 +99,14 @@ class BookingSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
 
-    def get_main_guest(self, obj):
+    def get_main_guest(self, obj) -> dict | None:
         """Получить основного гостя"""
         main = obj.booking_guests.filter(is_main=True).first()
         if main:
             return GuestSerializer(main.guest).data
         return None
 
-    def get_room_data(self, obj):
+    def get_room_data(self, obj) -> dict | None:
         """Получить данные номера"""
         if obj.room:
             return {
@@ -119,7 +119,7 @@ class BookingSerializer(serializers.ModelSerializer):
             }
         return None
 
-    def get_apartment_data(self, obj):
+    def get_apartment_data(self, obj) -> dict | None:
         """Получить данные апартаментов"""
         if obj.apartment:
             return {

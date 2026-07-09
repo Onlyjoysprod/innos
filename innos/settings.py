@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     # Third-party
     'rest_framework',
     'rest_framework_simplejwt',
+    'drf_spectacular',
     'corsheaders',
     'axes',
     'django_filters',
@@ -210,6 +211,16 @@ REST_FRAMEWORK = {
     # Добавляем пагинацию
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'INNOS API',
+    'DESCRIPTION': 'API управления отелями, апартаментами и бронированиями для владельцев отелей.',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
 }
 
 # Увеличиваем время жизни токенов для разработки

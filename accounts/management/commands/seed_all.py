@@ -43,33 +43,82 @@ class Command(BaseCommand):
         """Создание тарифов"""
         tariffs_data = [
             {
-                'name': 'Бесплатный',
-                'description': 'Базовый тариф для начала работы',
+                'name': 'Пробный',
+                'description': 'Пробный период на 7 дней',
                 'max_hotels': 1,
                 'max_apartments': 1,
                 'max_rooms': 10,
                 'max_services': 20,
-                'monthly_price': 0,
+                'price': 0,
+                'duration_days': 7,
+                'is_trial': True,
+                'is_for_all': True,
                 'is_active': True,
             },
             {
-                'name': 'Базовый',
+                'name': 'Базовый 1 месяц',
                 'description': 'Для небольших отелей',
                 'max_hotels': 5,
                 'max_apartments': 3,
                 'max_rooms': 50,
                 'max_services': 100,
-                'monthly_price': 499,
+                'price': 499,
+                'duration_days': 30,
                 'is_active': True,
             },
             {
-                'name': 'Бизнес',
+                'name': 'Базовый 6 месяцев',
+                'description': 'Для небольших отелей (скидка за полугодовую оплату)',
+                'max_hotels': 5,
+                'max_apartments': 3,
+                'max_rooms': 50,
+                'max_services': 100,
+                'price': 2695,
+                'duration_days': 182,
+                'is_active': True,
+            },
+            {
+                'name': 'Базовый 12 месяцев',
+                'description': 'Для небольших отелей (скидка за годовую оплату)',
+                'max_hotels': 5,
+                'max_apartments': 3,
+                'max_rooms': 50,
+                'max_services': 100,
+                'price': 4790,
+                'duration_days': 365,
+                'is_active': True,
+            },
+            {
+                'name': 'Бизнес 1 месяц',
                 'description': 'Для крупных сетей отелей',
                 'max_hotels': 20,
                 'max_apartments': 10,
                 'max_rooms': 200,
                 'max_services': 500,
-                'monthly_price': 1499,
+                'price': 1499,
+                'duration_days': 30,
+                'is_active': True,
+            },
+            {
+                'name': 'Бизнес 6 месяцев',
+                'description': 'Для крупных сетей отелей (скидка за полугодовую оплату)',
+                'max_hotels': 20,
+                'max_apartments': 10,
+                'max_rooms': 200,
+                'max_services': 500,
+                'price': 8095,
+                'duration_days': 182,
+                'is_active': True,
+            },
+            {
+                'name': 'Бизнес 12 месяцев',
+                'description': 'Для крупных сетей отелей (скидка за годовую оплату)',
+                'max_hotels': 20,
+                'max_apartments': 10,
+                'max_rooms': 200,
+                'max_services': 500,
+                'price': 14390,
+                'duration_days': 365,
                 'is_active': True,
             },
         ]
@@ -517,8 +566,9 @@ class Command(BaseCommand):
 
         if created:
             user.set_password(password)
-            tariff = Tariff.objects.get(name='Бесплатный')
+            tariff = Tariff.objects.get(is_trial=True)
             user.tariff = tariff
+            user.subscription_expires_at = timezone.now() + timedelta(days=tariff.duration_days)
             user.company_name = 'Тестовая компания'
             user.phone = '+7 999 123-45-67'
             user.save()
@@ -684,8 +734,9 @@ class Command(BaseCommand):
 
         if created:
             user.set_password(password)
-            tariff = Tariff.objects.get(name='Бесплатный')
+            tariff = Tariff.objects.get(is_trial=True)
             user.tariff = tariff
+            user.subscription_expires_at = timezone.now() + timedelta(days=tariff.duration_days)
             user.company_name = 'Тестовая компания 2'
             user.phone = '+7 999 987-65-43'
             user.save()

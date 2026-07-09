@@ -1,7 +1,7 @@
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
-from core.permissions import IsOwnerOrReadOnly
+from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
 from .models import Service
 from .serializers import ServiceSerializer
 from accounts.models import Tariff
@@ -10,7 +10,7 @@ from accounts.models import Tariff
 class ServiceViewSet(viewsets.ModelViewSet):
     queryset = Service.objects.none()
     serializer_class = ServiceSerializer
-    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly]
+    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
 
     def get_queryset(self):
         if self.request.user.is_superuser:

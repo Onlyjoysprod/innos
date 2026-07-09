@@ -1,4 +1,7 @@
+from django.utils import timezone
+from datetime import timedelta
 from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
@@ -104,12 +107,22 @@ class RegisterSerializer(serializers.ModelSerializer):
         required=True,
         style={'input_type': 'password'}
     )
+    tariff_id = serializers.PrimaryKeyRelatedField(
+        source='tariff',
+        queryset=Tariff.objects.filter(is_active=True, is_for_all=True),
+        required=False,
+        allow_null=True,
+        write_only=True,
+        help_text='Выбранный тариф. Если не указан или указан пробный — назначается сразу. '
+                   'Если указан платный тариф — аккаунт создаётся без активной подписки, '
+                   'её нужно будет оплатить через /api/tariffs/{id}/subscribe/.'
+    )
 
     class Meta:
         model = User
         fields = [
             'username', 'email', 'first_name', 'last_name',
-            'password', 'password_confirm', 'phone', 'company_name'
+            'password', 'password_confirm', 'phone', 'company_name', 'tariff_id'
         ]
         extra_kwargs = {
             'username': {'required': True},
@@ -126,12 +139,22 @@ class RegisterSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data.pop('password_confirm')
         password = validated_data.pop('password')
+        chosen_tariff = validated_data.pop('tariff', None)
         user = User(**validated_data)
         user.set_password(password)
 
-        default_tariff = Tariff.objects.filter(is_active=True).first()
-        if default_tariff:
-            user.tariff = default_tariff
+        if chosen_tariff and not chosen_tariff.is_trial:
+            # Платный тариф выбран, но не оплачен — аккаунт создаётся замороженным,
+            # подписка активируется после оплаты через /api/tariffs/{id}/subscribe/
+            user.tariff = None
+            user.subscription_expires_at = None
+        else:
+            trial_tariff = chosen_tariff if (chosen_tariff and chosen_tariff.is_trial) else (
+                Tariff.objects.filter(is_active=True, is_trial=True).first()
+            )
+            if trial_tariff:
+                user.tariff = trial_tariff
+                user.subscription_expires_at = timezone.now() + timedelta(days=trial_tariff.duration_days)
 
         user.is_active = False
         user.save()
