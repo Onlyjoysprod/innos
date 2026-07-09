@@ -27,14 +27,10 @@ class GuestViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Guest.objects.all()
-
-        return Guest.objects.filter(
-            Q(booking_guests__booking__room__hotel__user=user) |
-            Q(booking_guests__booking__apartment__user=user)
-        ).distinct()
+        return Guest.objects.filter(created_by=user)
 
     def perform_create(self, serializer):
-        serializer.save()
+        serializer.save(created_by=self.request.user)
 
 
 class BookingViewSet(viewsets.ModelViewSet):
@@ -82,11 +78,12 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Необходимо указать guest_id'
             })
 
+        guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(created_by=request.user)
         try:
-            guest = Guest.objects.get(id=guest_id)
+            guest = guest_qs.get(id=guest_id)
         except Guest.DoesNotExist:
             raise ValidationError({
-                'detail': 'Гость не найден'
+                'detail': 'Гость не найден или не принадлежит вам'
             })
 
         if BookingGuest.objects.filter(booking=booking, guest=guest).exists():

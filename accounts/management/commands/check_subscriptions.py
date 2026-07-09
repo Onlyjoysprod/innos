@@ -4,18 +4,28 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from accounts.models import User
+from rest_framework.exceptions import ValidationError
 
 
 class Command(BaseCommand):
     """
-    Проверяет истекающие и только что истёкшие подписки пользователей.
+    Проверяет истекающие и только что истёкшие подписки пользователей,
+    и создаёт платёж на продление для тех, у кого включено автопродление.
     Не отвечает за саму блокировку (она вычисляется на лету через
     User.has_active_subscription() и core.permissions.HasActiveSubscription) —
-    только за уведомления. Рассчитан на ежедневный запуск через внешний cron:
+    только за уведомления и запуск автопродления. Рассчитан на ежедневный
+    запуск через внешний cron:
 
         0 3 * * * /path/to/venv/bin/python manage.py check_subscriptions
+
+    Автопродление создаёт Payment(payment_type='subscription') так же, как
+    ручной вызов /api/tariffs/{id}/subscribe/ — реально спишет деньги только
+    после подтверждения от платёжного провайдера (сейчас это заглушка
+    TestPaymentHandler + вебхук). Настоящее списание "по сохранённой карте"
+    без участия пользователя появится только вместе с реальным эквайрингом —
+    это уже вопрос конкретного провайдера, а не этой команды.
     """
-    help = 'Уведомляет о скоро истекающих и только что истёкших подписках'
+    help = 'Уведомляет об истекающих подписках и запускает автопродление'
 
     WARNING_DAYS_BEFORE = 3
 
@@ -32,11 +42,26 @@ class Command(BaseCommand):
             subscription_expires_at__gt=now - timedelta(days=1),
         )
 
+        renewed, failed = 0, 0
         for user in expiring_soon:
             self.stdout.write(
                 f'⏰ Подписка пользователя {user.username} истекает {user.subscription_expires_at}'
             )
             # TODO: send_mail(...) когда будет настроен production email-backend
+
+            if user.auto_renew and user.tariff_id:
+                from payments.services import create_subscription_payment
+                try:
+                    create_subscription_payment(user, user.tariff)
+                    renewed += 1
+                    self.stdout.write(self.style.SUCCESS(
+                        f'  🔁 Создан платёж на автопродление тарифа "{user.tariff.name}" для {user.username}'
+                    ))
+                except ValidationError as e:
+                    failed += 1
+                    self.stdout.write(self.style.ERROR(
+                        f'  ⚠️ Не удалось создать автопродление для {user.username}: {e.detail}'
+                    ))
 
         for user in just_expired:
             self.stdout.write(self.style.WARNING(
@@ -45,5 +70,6 @@ class Command(BaseCommand):
             # TODO: send_mail(...) когда будет настроен production email-backend
 
         self.stdout.write(self.style.SUCCESS(
-            f'Проверено: {expiring_soon.count()} скоро истекают, {just_expired.count()} только что истекли'
+            f'Проверено: {expiring_soon.count()} скоро истекают, {just_expired.count()} только что истекли, '
+            f'{renewed} автопродлений создано, {failed} не удалось'
         ))

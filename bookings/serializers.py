@@ -99,6 +99,16 @@ class BookingSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get('request')
+        # Гостя можно привязать к брони, только если он "ваш" (создан вами) —
+        # иначе можно было бы подставить чужой guest_id, зная его id.
+        # (request.user.is_authenticated исключает анонимного пользователя,
+        # в т.ч. фейковый запрос при генерации OpenAPI-схемы.)
+        if request and request.user.is_authenticated and not request.user.is_superuser:
+            self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=request.user)
+
     def get_main_guest(self, obj) -> dict | None:
         """Получить основного гостя"""
         main = obj.booking_guests.filter(is_main=True).first()

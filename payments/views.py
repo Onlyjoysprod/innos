@@ -49,6 +49,20 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
         return Response(PaymentSerializer(payment).data)
 
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        """
+        Отменить незавершённый платёж (created/pending), например чтобы
+        оформить подписку на другой тариф вместо зависшего платежа.
+        """
+        payment = self.get_object()
+        if payment.status not in ['created', 'pending']:
+            raise ValidationError({'detail': 'Отменить можно только платёж в статусе created или pending'})
+
+        payment.status = 'canceled'
+        payment.save()
+        return Response(PaymentSerializer(payment).data)
+
 
 class PaymentProviderViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]

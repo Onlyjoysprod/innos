@@ -63,6 +63,12 @@ class User(AbstractUser):
         blank=True,
         verbose_name='Дата окончания подписки'
     )
+    auto_renew = models.BooleanField(
+        default=False,
+        verbose_name='Автопродление подписки',
+        help_text='Если включено — при приближении срока окончания подписки '
+                   'автоматически создаётся платёж на продление текущего тарифа'
+    )
 
     # Поле баланса
     balance = models.DecimalField(

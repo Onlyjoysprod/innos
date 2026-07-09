@@ -17,6 +17,8 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle
@@ -147,6 +149,29 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
 
 
+class LogoutView(APIView):
+    """
+    Выход из системы: отзывает (blacklist) переданный refresh-токен,
+    чтобы им нельзя было воспользоваться повторно для получения новых
+    access-токенов. Access-токен, выданный ранее, остаётся действителен
+    до истечения своего времени жизни (до суток) — это стандартное
+    ограничение JWT-подхода без хранения состояния на каждый access-токен.
+    """
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={205: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
+    def post(self, request):
+        refresh_token = request.data.get('refresh')
+        if not refresh_token:
+            raise ValidationError({'detail': 'Необходимо передать refresh token'})
+        try:
+            token = RefreshToken(refresh_token)
+            token.blacklist()
+        except TokenError:
+            raise ValidationError({'detail': 'Невалидный или уже отозванный refresh token'})
+        return Response({'detail': 'Вы вышли из системы'}, status=status.HTTP_205_RESET_CONTENT)
+
+
 class TariffViewSet(viewsets.ReadOnlyModelViewSet):
     """
     API для просмотра тарифов (только чтение) и оформления подписки.
@@ -160,23 +185,31 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
         """
         Оформить/продлить подписку на данный тариф.
         Доступно даже при замороженной подписке (иначе не расплатиться).
+
+        Если у пользователя уже есть неоплаченный платёж за этот же тариф
+        (например, потерял ссылку на оплату) — просто возвращает его же
+        (200), новый не создаётся. Если неоплаченный платёж есть, но за
+        другой тариф — отклоняет с указанием, что сначала нужно отменить
+        его через POST /api/payments/{id}/cancel/.
+
+        Также отклоняется, если:
+        - тариф пробный (назначается только при регистрации);
+        - текущее количество отелей/апартаментов/номеров/услуг превышает
+          лимиты выбранного тарифа (сменить тариф на меньший нельзя, пока
+          не приведёте количество объектов в соответствие).
         """
         tariff = self.get_object()
         if tariff.is_trial:
             raise ValidationError({'detail': 'Пробный тариф назначается автоматически при регистрации'})
 
-        from payments.serializers import PaymentCreateSerializer, PaymentSerializer
-        serializer = PaymentCreateSerializer(
-            data={
-                'tariff_id': tariff.id,
-                'payment_type': 'subscription',
-                'customer_email': request.user.email,
-            },
-            context={'request': request}
-        )
-        serializer.is_valid(raise_exception=True)
-        payment = serializer.save()
-        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+        from payments.serializers import PaymentSerializer
+        from payments.services import create_subscription_payment, get_pending_subscription_payment
+
+        already_pending = get_pending_subscription_payment(request.user)
+        payment = create_subscription_payment(request.user, tariff)
+        is_existing = already_pending is not None and already_pending.id == payment.id
+        response_status = status.HTTP_200_OK if is_existing else status.HTTP_201_CREATED
+        return Response(PaymentSerializer(payment).data, status=response_status)
 
 
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):

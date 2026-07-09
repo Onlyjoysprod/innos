@@ -6,6 +6,14 @@ User = get_user_model()
 
 
 class Guest(models.Model):
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='guests',
+        verbose_name='Добавлен пользователем'
+    )
     first_name = models.CharField(max_length=100, verbose_name='Имя')
     last_name = models.CharField(max_length=100, verbose_name='Фамилия')
     email = models.EmailField(verbose_name='Email')

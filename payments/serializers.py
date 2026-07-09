@@ -98,12 +98,15 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         request = self.context['request']
-        validated_data['user'] = request.user
+        user = request.user
 
-        # Для оплаты подписки сумма всегда берётся из тарифа на сервере,
-        # чтобы клиент не мог подставить произвольную сумму
+        # Оплата подписки идёт через общую функцию (те же проверки на
+        # дубли и лимиты тарифа, что и в /api/tariffs/{id}/subscribe/)
         if validated_data.get('payment_type') == 'subscription':
-            validated_data['amount'] = validated_data['tariff'].price
+            from .services import create_subscription_payment
+            return create_subscription_payment(user, validated_data['tariff'], validated_data.get('provider'))
+
+        validated_data['user'] = user
 
         # Если провайдер не указан, берём дефолтный
         if not validated_data.get('provider'):

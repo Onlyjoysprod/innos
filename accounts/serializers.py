@@ -10,17 +10,26 @@ from .utils import get_user_attempts, reset_attempts
 
 
 class UserSerializer(serializers.ModelSerializer):
+    is_subscription_active = serializers.SerializerMethodField()
+
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'phone', 'company_name', 'tariff', 'balance', 'created_at']
-        read_only_fields = ['id', 'balance', 'created_at']
+        fields = [
+            'id', 'username', 'email', 'phone', 'company_name', 'tariff',
+            'subscription_expires_at', 'is_subscription_active', 'auto_renew',
+            'balance', 'created_at'
+        ]
+        read_only_fields = ['id', 'balance', 'created_at', 'subscription_expires_at']
+
+    def get_is_subscription_active(self, obj) -> bool:
+        return obj.has_active_subscription()
 
 
 class UserProfileUpdateSerializer(serializers.ModelSerializer):
     """Сериализатор для обновления профиля (только разрешённые поля)"""
     class Meta:
         model = User
-        fields = ['first_name', 'last_name', 'email', 'phone', 'company_name']
+        fields = ['first_name', 'last_name', 'email', 'phone', 'company_name', 'auto_renew']
         extra_kwargs = {
             'email': {'required': False},
         }
