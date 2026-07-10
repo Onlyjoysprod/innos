@@ -7,21 +7,15 @@ from .models import Booking
 
 def get_price_for_date(bookable, date):
     """
-    Получить цену для объекта (номер или апартаменты) на конкретную дату
+    Получить цену бронируемой единицы на конкретную дату
     """
-    # Проверяем гибкие цены
-    if hasattr(bookable, 'prices'):
-        price_obj = bookable.prices.filter(
-            start_date__lte=date,
-            end_date__gte=date,
-            is_active=True
-        ).first()
-        if price_obj:
-            return price_obj.price
-
-    # Если нет спец. цены, используем базовую (если есть)
-    if hasattr(bookable, 'base_price'):
-        return bookable.base_price
+    price_obj = bookable.prices.filter(
+        start_date__lte=date,
+        end_date__gte=date,
+        is_active=True
+    ).first()
+    if price_obj:
+        return price_obj.price
 
     return Decimal('0')
 
@@ -40,23 +34,14 @@ def calculate_price_for_period(bookable, check_in, check_out):
 
 def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):
     """
-    Проверить доступность объекта на даты
+    Проверить доступность единицы на даты
     """
-    # Определяем тип объекта и фильтр
-    if hasattr(bookable, 'hotel'):  # Номер
-        bookings = Booking.objects.filter(
-            room=bookable,
-            status__in=['pending', 'confirmed'],
-            check_in__lt=check_out,
-            check_out__gt=check_in
-        )
-    else:  # Апартаменты
-        bookings = Booking.objects.filter(
-            apartment=bookable,
-            status__in=['pending', 'confirmed'],
-            check_in__lt=check_out,
-            check_out__gt=check_in
-        )
+    bookings = Booking.objects.filter(
+        unit=bookable,
+        status__in=['pending', 'confirmed'],
+        check_in__lt=check_out,
+        check_out__gt=check_in
+    )
 
     if exclude_booking:
         bookings = bookings.exclude(id=exclude_booking.id)

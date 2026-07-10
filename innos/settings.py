@@ -74,7 +74,7 @@ INSTALLED_APPS = [
     'core',
     'accounts',
     'hotels',
-    'apartments',
+    'units',
     'bookings',
     'payments',
     'services',

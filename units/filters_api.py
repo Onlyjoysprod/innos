@@ -1,0 +1,59 @@
+# units/filters_api.py
+
+from django_filters import rest_framework as filters
+from django.db.models import Q, OuterRef, Subquery, Exists
+from .models import Unit, UnitPrice
+from bookings.models import Booking
+
+
+class UnitFilter(filters.FilterSet):
+    """Фильтр для бронируемых единиц (API)"""
+    hotel_id = filters.NumberFilter(field_name='hotel__id')
+    owner_id = filters.NumberFilter(method='filter_owner', label='Владелец')
+    category_id = filters.NumberFilter(field_name='category__id')
+    capacity = filters.NumberFilter(field_name='capacity', lookup_expr='gte')
+    is_active = filters.BooleanFilter(field_name='is_active')
+    search = filters.CharFilter(method='filter_search', label='Поиск')
+
+    min_price = filters.NumberFilter(method='filter_min_price', label='Минимальная цена')
+    max_price = filters.NumberFilter(method='filter_max_price', label='Максимальная цена')
+
+    start_date = filters.DateFilter(method='filter_available', label='Дата заезда')
+    end_date = filters.DateFilter(method='filter_available', label='Дата выезда')
+
+    class Meta:
+        model = Unit
+        fields = ['hotel_id', 'owner_id', 'category_id', 'min_price', 'max_price', 'capacity', 'is_active']
+
+    def filter_owner(self, queryset, name, value):
+        """Владелец — либо через отель, либо напрямую (самостоятельная единица)"""
+        return queryset.filter(Q(hotel__user_id=value) | Q(owner_id=value))
+
+    def filter_search(self, queryset, name, value):
+        return queryset.filter(Q(name__icontains=value) | Q(description__icontains=value))
+
+    def filter_min_price(self, queryset, name, value):
+        unit_ids = UnitPrice.objects.filter(
+            unit=OuterRef('pk'), is_active=True, price__gte=value
+        ).values('unit_id').distinct()
+        return queryset.filter(id__in=Subquery(unit_ids))
+
+    def filter_max_price(self, queryset, name, value):
+        unit_ids = UnitPrice.objects.filter(
+            unit=OuterRef('pk'), is_active=True, price__lte=value
+        ).values('unit_id').distinct()
+        return queryset.filter(id__in=Subquery(unit_ids))
+
+    def filter_available(self, queryset, name, value):
+        start_date = self.data.get('start_date')
+        end_date = self.data.get('end_date')
+        if not start_date or not end_date:
+            return queryset
+
+        overlapping_bookings = Booking.objects.filter(
+            unit=OuterRef('pk'),
+            status__in=['pending', 'confirmed', 'completed'],
+            check_in__lt=end_date,
+            check_out__gt=start_date
+        )
+        return queryset.filter(~Exists(overlapping_bookings))

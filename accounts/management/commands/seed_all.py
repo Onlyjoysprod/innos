@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand
 from accounts.models import Tariff, User, Transaction
-from hotels.models import Hotel, Room, RoomPrice, RoomService
-from apartments.models import Apartment, ApartmentPrice, ApartmentService
+from hotels.models import Hotel
+from units.models import Unit, UnitCategory, UnitPrice, UnitService
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
 from payments.models import PaymentProvider, Payment, PlatformCommission
@@ -46,8 +46,7 @@ class Command(BaseCommand):
                 'name': 'Пробный',
                 'description': 'Пробный период на 7 дней',
                 'max_hotels': 1,
-                'max_apartments': 1,
-                'max_rooms': 10,
+                'max_units': 10,
                 'max_services': 20,
                 'price': 0,
                 'duration_days': 7,
@@ -59,8 +58,7 @@ class Command(BaseCommand):
                 'name': 'Базовый 1 месяц',
                 'description': 'Для небольших отелей',
                 'max_hotels': 5,
-                'max_apartments': 3,
-                'max_rooms': 50,
+                'max_units': 50,
                 'max_services': 100,
                 'price': 499,
                 'duration_days': 30,
@@ -70,8 +68,7 @@ class Command(BaseCommand):
                 'name': 'Базовый 6 месяцев',
                 'description': 'Для небольших отелей (скидка за полугодовую оплату)',
                 'max_hotels': 5,
-                'max_apartments': 3,
-                'max_rooms': 50,
+                'max_units': 50,
                 'max_services': 100,
                 'price': 2695,
                 'duration_days': 182,
@@ -81,8 +78,7 @@ class Command(BaseCommand):
                 'name': 'Базовый 12 месяцев',
                 'description': 'Для небольших отелей (скидка за годовую оплату)',
                 'max_hotels': 5,
-                'max_apartments': 3,
-                'max_rooms': 50,
+                'max_units': 50,
                 'max_services': 100,
                 'price': 4790,
                 'duration_days': 365,
@@ -92,8 +88,7 @@ class Command(BaseCommand):
                 'name': 'Бизнес 1 месяц',
                 'description': 'Для крупных сетей отелей',
                 'max_hotels': 20,
-                'max_apartments': 10,
-                'max_rooms': 200,
+                'max_units': 200,
                 'max_services': 500,
                 'price': 1499,
                 'duration_days': 30,
@@ -103,8 +98,7 @@ class Command(BaseCommand):
                 'name': 'Бизнес 6 месяцев',
                 'description': 'Для крупных сетей отелей (скидка за полугодовую оплату)',
                 'max_hotels': 20,
-                'max_apartments': 10,
-                'max_rooms': 200,
+                'max_units': 200,
                 'max_services': 500,
                 'price': 8095,
                 'duration_days': 182,
@@ -114,8 +108,7 @@ class Command(BaseCommand):
                 'name': 'Бизнес 12 месяцев',
                 'description': 'Для крупных сетей отелей (скидка за годовую оплату)',
                 'max_hotels': 20,
-                'max_apartments': 10,
-                'max_rooms': 200,
+                'max_units': 200,
                 'max_services': 500,
                 'price': 14390,
                 'duration_days': 365,
@@ -258,7 +251,7 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} platform commissions created'))
 
-    def create_hotel_data(self, user, hotel_name, city, rooms_data, services_data, guests_data, booking_data):
+    def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data):
         """
         Вспомогательный метод для создания отеля с данными
         """
@@ -277,34 +270,46 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(f'  ✅ Hotel created: {hotel.name}'))
 
-        # Создаём номера
-        rooms = []
-        for room_data in rooms_data:
-            room = Room.objects.create(
-                hotel=hotel,
-                name=room_data['name'],
-                description=room_data['description'],
-                capacity=room_data['capacity'],
-                is_available=room_data.get('is_available', True)
-            )
-            rooms.append(room)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Room created: {room.name}'))
+        # Категория для демонстрации общих фото/видео на несколько
+        # одинаковых номеров (use_shared_media) — сюда попадёт первый номер
+        # из units_data, остальные остаются вне категории.
+        category = UnitCategory.objects.create(
+            hotel=hotel,
+            name='Стандартные номера',
+            description='Номера с одинаковой отделкой и фотографиями',
+            use_shared_media=True,
+        )
+        self.stdout.write(self.style.SUCCESS(f'  ✅ UnitCategory created: {category.name}'))
 
-            # Добавляем гибкие цены для номеров
-            if 'prices' in room_data:
-                for price_data in room_data['prices']:
-                    RoomPrice.objects.create(
-                        room=room,
+        # Создаём единицы (номера)
+        units = []
+        for i, unit_data in enumerate(units_data):
+            unit = Unit.objects.create(
+                hotel=hotel,
+                category=category if i == 0 else None,
+                name=unit_data['name'],
+                description=unit_data['description'],
+                capacity=unit_data['capacity'],
+                is_active=unit_data.get('is_available', True)
+            )
+            units.append(unit)
+            self.stdout.write(self.style.SUCCESS(f'  ✅ Unit created: {unit.name}'))
+
+            # Добавляем гибкие цены
+            if 'prices' in unit_data:
+                for price_data in unit_data['prices']:
+                    UnitPrice.objects.create(
+                        unit=unit,
                         start_date=price_data['start_date'],
                         end_date=price_data['end_date'],
                         price=price_data['price'],
                         is_active=True
                     )
                     self.stdout.write(self.style.SUCCESS(
-                        f'  ✅ RoomPrice created: {room.name} ({price_data["price"]} ₽)'
+                        f'  ✅ UnitPrice created: {unit.name} ({price_data["price"]} ₽)'
                     ))
 
-        # Создаём услуги (без привязки к отелю, будут привязаны к номерам через RoomService)
+        # Создаём услуги (без привязки к отелю, будут привязаны к единицам через UnitService)
         services = []
         for service_data in services_data:
             service = Service.objects.create(
@@ -317,15 +322,15 @@ class Command(BaseCommand):
             services.append(service)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
 
-        # Привязываем услуги к номерам через RoomService
-        for room in rooms:
+        # Привязываем услуги к единицам через UnitService
+        for unit in units:
             for service in services:
-                RoomService.objects.create(
-                    room=room,
+                UnitService.objects.create(
+                    unit=unit,
                     service=service,
                     is_available=True
                 )
-        self.stdout.write(self.style.SUCCESS('  ✅ Room services linked successfully!'))
+        self.stdout.write(self.style.SUCCESS('  ✅ Unit services linked successfully!'))
 
         # Создаём гостей
         guests = []
@@ -343,7 +348,7 @@ class Command(BaseCommand):
 
         # Создаём бронирование
         booking = Booking.objects.create(
-            room=rooms[booking_data['room_index']],
+            unit=units[booking_data['unit_index']],
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
@@ -377,37 +382,43 @@ class Command(BaseCommand):
 
         return hotel
 
-    def create_apartment_data(self, user, apartment_name, city, base_price, capacity, services_data, guests_data,
-                              booking_data):
+    def create_standalone_unit_data(self, user, unit_name, city, base_price, capacity, services_data, guests_data,
+                                     booking_data):
         """
-        Вспомогательный метод для создания апартаментов с данными
+        Вспомогательный метод для создания самостоятельной единицы (без отеля) с данными
         """
-        # Создаём апартаменты
-        apartment = Apartment.objects.create(
-            user=user,
-            name=apartment_name,
+        # Создаём единицу без отеля — с собственными полями вместо наследуемых от отеля
+        unit = Unit.objects.create(
+            owner=user,
+            hotel=None,
+            name=unit_name,
             description=f'Уютные апартаменты в {city}',
             address=f'ул. {city}, д. 5',
             city=city,
             country='Россия',
             capacity=capacity,
+            timezone='Europe/Moscow',
+            currency='RUB',
+            language='ru',
+            check_in_time='14:00:00',
+            check_out_time='12:00:00',
             is_active=True
         )
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Apartment created: {apartment.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  ✅ Standalone unit created: {unit.name}'))
 
         # Добавляем сезонную цену
-        ApartmentPrice.objects.create(
-            apartment=apartment,
+        UnitPrice.objects.create(
+            unit=unit,
             start_date=date(2026, 6, 1),
             end_date=date(2026, 8, 31),
             price=base_price * 1.5,
             is_active=True
         )
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ ApartmentPrice created: {apartment.name} (летний сезон)'
+            f'  ✅ UnitPrice created: {unit.name} (летний сезон)'
         ))
 
-        # Создаём услуги (без привязки, будут привязаны к апартаментам через ApartmentService)
+        # Создаём услуги (без привязки, будут привязаны к единице через UnitService)
         services = []
         for service_data in services_data:
             service = Service.objects.create(
@@ -420,14 +431,14 @@ class Command(BaseCommand):
             services.append(service)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
 
-        # Привязываем услуги к апартаментам через ApartmentService
+        # Привязываем услуги к единице через UnitService
         for service in services:
-            ApartmentService.objects.create(
-                apartment=apartment,
+            UnitService.objects.create(
+                unit=unit,
                 service=service,
                 is_available=True
             )
-        self.stdout.write(self.style.SUCCESS('  ✅ Apartment services linked successfully!'))
+        self.stdout.write(self.style.SUCCESS('  ✅ Unit services linked successfully!'))
 
         # Создаём гостей
         guests = []
@@ -443,9 +454,9 @@ class Command(BaseCommand):
             guests.append(guest)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Guest created: {guest}'))
 
-        # Создаём бронирование для апартаментов
+        # Создаём бронирование
         booking = Booking.objects.create(
-            apartment=apartment,
+            unit=unit,
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
@@ -473,10 +484,10 @@ class Command(BaseCommand):
 
         booking.save()
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ Booking for apartment created: {booking} (total: {booking.total_price} ₽)'
+            f'  ✅ Booking for standalone unit created: {booking} (total: {booking.total_price} ₽)'
         ))
 
-        return apartment
+        return unit
 
     def seed_test_payments(self):
         """Создание тестовых платежей"""
@@ -594,7 +605,7 @@ class Command(BaseCommand):
             hotel_data = {
                 'hotel_name': 'Гранд Отель',
                 'city': 'Москва',
-                'rooms_data': [
+                'units_data': [
                     {
                         'name': 'Президентский люкс',
                         'description': 'Роскошный номер с панорамным видом на Кремль',
@@ -653,7 +664,7 @@ class Command(BaseCommand):
                     },
                 ],
                 'booking_data': {
-                    'room_index': 0,
+                    'unit_index': 0,
                     'check_in': date(2026, 7, 15),
                     'check_out': date(2026, 7, 18),
                     'guests_count': 2,
@@ -665,8 +676,8 @@ class Command(BaseCommand):
             self.create_hotel_data(user, **hotel_data)
 
             # Создаём апартаменты
-            apartment_data = {
-                'apartment_name': 'Апартаменты на Тверской',
+            standalone_unit_data = {
+                'unit_name': 'Апартаменты на Тверской',
                 'city': 'Москва',
                 'base_price': 10000,
                 'capacity': 4,
@@ -713,7 +724,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_apartment_data(user, **apartment_data)
+            self.create_standalone_unit_data(user, **standalone_unit_data)
 
         else:
             self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))
@@ -754,7 +765,7 @@ class Command(BaseCommand):
             hotel_data = {
                 'hotel_name': 'Солнечный берег',
                 'city': 'Сочи',
-                'rooms_data': [
+                'units_data': [
                     {
                         'name': 'Сьют с видом на море',
                         'description': 'Роскошный номер с видом на Чёрное море',
@@ -820,7 +831,7 @@ class Command(BaseCommand):
                     },
                 ],
                 'booking_data': {
-                    'room_index': 0,
+                    'unit_index': 0,
                     'check_in': date(2026, 8, 1),
                     'check_out': date(2026, 8, 5),
                     'guests_count': 3,
@@ -832,8 +843,8 @@ class Command(BaseCommand):
             self.create_hotel_data(user, **hotel_data)
 
             # Создаём апартаменты
-            apartment_data = {
-                'apartment_name': 'Апартаменты у моря',
+            standalone_unit_data = {
+                'unit_name': 'Апартаменты у моря',
                 'city': 'Сочи',
                 'base_price': 8000,
                 'capacity': 3,
@@ -873,7 +884,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_apartment_data(user, **apartment_data)
+            self.create_standalone_unit_data(user, **standalone_unit_data)
 
         else:
             self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))

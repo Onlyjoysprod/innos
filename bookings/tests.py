@@ -2,7 +2,8 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, create_active_user
-from hotels.models import Hotel, Room
+from hotels.models import Hotel
+from units.models import Unit
 from bookings.models import Guest
 
 
@@ -41,7 +42,7 @@ class GuestOwnershipTests(APITestCase):
     def test_guest_still_visible_after_booking_deleted(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H', address='A', city='C', country='C')
-        room = Room.objects.create(hotel=hotel, name='R', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
             'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al@test.local', 'phone': '+1'
@@ -49,7 +50,7 @@ class GuestOwnershipTests(APITestCase):
         guest_id = guest_resp.data['id']
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'room': room.id, 'guest_ids': [guest_id],
+            'unit': unit.id, 'guest_ids': [guest_id],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
@@ -70,10 +71,10 @@ class GuestOwnershipTests(APITestCase):
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_b))
         hotel = Hotel.objects.create(user=self.user_b, name='H2', address='A', city='C', country='C')
-        room = Room.objects.create(hotel=hotel, name='R2', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R2', capacity=2)
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'room': room.id, 'guest_ids': [foreign_guest_id],
+            'unit': unit.id, 'guest_ids': [foreign_guest_id],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 400)
@@ -81,12 +82,12 @@ class GuestOwnershipTests(APITestCase):
     def test_add_guest_action_rejects_foreign_guest(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H3', address='A', city='C', country='C')
-        room = Room.objects.create(hotel=hotel, name='R3', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
         own_guest = self.client.post('/api/v1/guests/', data={
             'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
         }, format='json').data
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'room': room.id, 'guest_ids': [own_guest['id']],
+            'unit': unit.id, 'guest_ids': [own_guest['id']],
             'check_in': '2026-10-01', 'check_out': '2026-10-05', 'guests_count': 1,
         }, format='json')
         booking_id = booking_resp.data['id']

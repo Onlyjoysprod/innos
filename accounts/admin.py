@@ -6,7 +6,6 @@ from django.urls import reverse
 from django.utils.html import format_html
 from .models import User, Tariff, Transaction
 from hotels.models import Hotel
-from apartments.models import Apartment
 from payments.models import PlatformCommission
 
 
@@ -33,20 +32,10 @@ class HotelInline(admin.TabularInline):
     ordering = ['-created_at']
 
 
-class ApartmentInline(admin.TabularInline):
-    """Апартаменты внутри пользователя"""
-    model = Apartment
-    extra = 0
-    fields = ['name', 'city', 'country', 'capacity', 'is_active', 'created_at']
-    readonly_fields = ['created_at']
-    show_change_link = True
-    ordering = ['-created_at']
-
-
 @admin.register(Tariff)
 class TariffAdmin(admin.ModelAdmin):
     list_display = [
-        'name', 'max_hotels', 'max_apartments', 'max_rooms', 'max_services',
+        'name', 'max_hotels', 'max_units', 'max_services',
         'price', 'duration_days', 'is_trial', 'is_for_all', 'is_active'
     ]
     list_filter = ['is_active', 'is_trial', 'is_for_all']
@@ -91,8 +80,7 @@ class CustomUserAdmin(UserAdmin):
     list_display = [
         'id', 'username', 'email', 'phone', 'company_name',
         'tariff', 'subscription_expires_at', 'balance', 'get_platform_commission',
-        'hotel_count', 'apartment_count', 'add_hotel_link',
-        'add_apartment_link', 'is_active', 'created_at'
+        'hotel_count', 'add_hotel_link', 'is_active', 'created_at'
     ]
 
     list_filter = ['is_active', 'tariff', 'date_joined']
@@ -104,7 +92,6 @@ class CustomUserAdmin(UserAdmin):
     inlines = [
         TransactionInline,
         HotelInline,
-        ApartmentInline,
     ]
 
     fieldsets = (
@@ -113,6 +100,10 @@ class CustomUserAdmin(UserAdmin):
                 'username', 'first_name', 'last_name',
                 'email', 'phone', 'company_name'
             )
+        }),
+        ('Юридические данные', {
+            'fields': ('legal_name', 'inn', 'ogrn', 'legal_address'),
+            'classes': ('collapse',)
         }),
         ('Тариф и баланс', {
             'fields': ('tariff', 'subscription_expires_at', 'balance')
@@ -134,11 +125,6 @@ class CustomUserAdmin(UserAdmin):
 
     hotel_count.short_description = 'Отелей'
 
-    def apartment_count(self, obj):
-        return obj.apartments.count()
-
-    apartment_count.short_description = 'Апартаментов'
-
     def get_platform_commission(self, obj):
         """Показать комиссию платформы для пользователя"""
         if obj.platform_commission:
@@ -156,13 +142,3 @@ class CustomUserAdmin(UserAdmin):
         )
 
     add_hotel_link.short_description = 'Добавить отель'
-
-    def add_apartment_link(self, obj):
-        """Кнопка для создания апартаментов от имени этого пользователя"""
-        url = reverse('admin:apartments_apartment_add') + f'?user_id={obj.id}'
-        return format_html(
-            '<a class="button" href="{}" style="background: #79aec8; color: white; padding: 2px 8px; border-radius: 4px; text-decoration: none;">➕ Апартаменты</a>',
-            url
-        )
-
-    add_apartment_link.short_description = 'Добавить апартаменты'

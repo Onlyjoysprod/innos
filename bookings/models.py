@@ -1,6 +1,5 @@
 from django.db import models
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
 
 User = get_user_model()
 
@@ -49,21 +48,11 @@ class Booking(models.Model):
         ('completed', 'Завершено'),
     ]
 
-    room = models.ForeignKey(
-        'hotels.Room',
+    unit = models.ForeignKey(
+        'units.Unit',
         on_delete=models.CASCADE,
-        null=True,
-        blank=True,
         related_name='bookings',
-        verbose_name='Номер отеля'
-    )
-    apartment = models.ForeignKey(
-        'apartments.Apartment',
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name='bookings',
-        verbose_name='Апартаменты'
+        verbose_name='Бронируемая единица'
     )
     guest = models.ForeignKey(
         Guest,
@@ -89,29 +78,13 @@ class Booking(models.Model):
         ordering = ['-created_at']
         constraints = [
             models.CheckConstraint(
-                condition=(
-                        models.Q(room__isnull=False) | models.Q(apartment__isnull=False)
-                ),
-                name='booking_has_room_or_apartment'
-            ),
-            models.CheckConstraint(
                 condition=models.Q(check_out__gt=models.F('check_in')),
                 name='check_out_after_check_in'
             )
         ]
 
     def __str__(self):
-        if self.room:
-            return f"Бронь #{self.id} - {self.room.name}"
-        elif self.apartment:
-            return f"Бронь #{self.id} - {self.apartment.name}"
-        return f"Бронь #{self.id}"
-
-    def clean(self):
-        if self.room and self.apartment:
-            raise ValidationError('Нельзя указать и номер, и апартаменты одновременно')
-        if not self.room and not self.apartment:
-            raise ValidationError('Необходимо указать номер или апартаменты')
+        return f"Бронь #{self.id} - {self.unit.name}"
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -120,14 +93,11 @@ class Booking(models.Model):
         super().save(*args, **kwargs)
 
     def get_bookable_object(self):
-        return self.room or self.apartment
+        return self.unit
 
     def calculate_total_price(self):
         from .utils import calculate_price_for_period
-        bookable = self.get_bookable_object()
-        if bookable:
-            return calculate_price_for_period(bookable, self.check_in, self.check_out)
-        return 0
+        return calculate_price_for_period(self.unit, self.check_in, self.check_out)
 
 
 class BookingGuest(models.Model):

@@ -1,0 +1,177 @@
+from django.core.files.base import File
+from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from accounts.testing_utils import make_trial_tariff, make_tariff, create_active_user, make_test_image
+from hotels.models import Hotel
+from units.models import Unit, UnitCategory
+from uploads.models import Upload
+
+
+def auth_header(user):
+    return f'Bearer {RefreshToken.for_user(user).access_token}'
+
+
+def _image(name='test.png'):
+    return File(make_test_image(name), name=name)
+
+
+class UnitModelValidationTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('unit_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.user, name='H', address='A', city='C', country='C',
+            timezone='Europe/Moscow', currency='RUB'
+        )
+
+    def test_cannot_create_without_hotel_or_owner(self):
+        with self.assertRaises(Exception):
+            Unit.objects.create(name='X', capacity=1)
+
+    def test_cannot_create_with_both_hotel_and_owner(self):
+        with self.assertRaises(Exception):
+            Unit.objects.create(hotel=self.hotel, owner=self.user, name='X', capacity=1)
+
+    def test_hotel_linked_unit_rejects_override_fields(self):
+        """Единица отеля не должна дублировать поля вроде timezone — они всегда берутся у отеля."""
+        with self.assertRaises(Exception):
+            Unit.objects.create(hotel=self.hotel, name='X', capacity=1, timezone='Europe/Moscow')
+
+    def test_standalone_unit_requires_owner_and_accepts_overrides(self):
+        unit = Unit.objects.create(
+            owner=self.user, name='Standalone', capacity=2,
+            city='Sochi', address='Beach', country='RU',
+            timezone='Europe/Moscow', currency='RUB'
+        )
+        self.assertEqual(unit.get_effective('timezone'), 'Europe/Moscow')
+
+    def test_effective_inherits_from_hotel_for_hotel_linked_unit(self):
+        unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2)
+        self.assertEqual(unit.get_effective('timezone'), self.hotel.timezone)
+        self.assertEqual(unit.get_effective('currency'), self.hotel.currency)
+
+    def test_user_property_resolves_owner_both_ways(self):
+        hotel_unit = Unit.objects.create(hotel=self.hotel, name='Room2', capacity=2)
+        standalone = Unit.objects.create(
+            owner=self.user, name='Standalone2', capacity=2, city='C', address='A', country='C'
+        )
+        self.assertEqual(hotel_unit.user, self.user)
+        self.assertEqual(standalone.user, self.user)
+
+    def test_category_must_belong_to_same_hotel(self):
+        other_hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
+        category = UnitCategory.objects.create(hotel=other_hotel, name='Cat')
+        with self.assertRaises(Exception):
+            Unit.objects.create(hotel=self.hotel, category=category, name='X', capacity=1)
+
+    def test_category_not_allowed_for_standalone_unit(self):
+        category = UnitCategory.objects.create(hotel=self.hotel, name='Cat')
+        with self.assertRaises(Exception):
+            Unit.objects.create(
+                owner=self.user, category=category, name='X', capacity=1,
+                city='C', address='A', country='C'
+            )
+
+
+class SharedMediaTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('media_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.category = UnitCategory.objects.create(hotel=self.hotel, name='Standard', use_shared_media=True)
+        self.unit1 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U1', capacity=2)
+        self.unit2 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U2', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_units_use_category_media_when_shared(self):
+        Upload.objects.create(category=self.category, file=_image('c.png'), media_type='image')
+        self.assertEqual(self.unit1.get_effective_uploads().count(), 1)
+        self.assertEqual(self.unit2.get_effective_uploads().count(), 1)
+
+    def test_units_use_own_media_when_not_shared(self):
+        self.category.use_shared_media = False
+        self.category.save()
+        Upload.objects.create(unit=self.unit1, file=_image('u1.png'), media_type='image')
+        self.assertEqual(self.unit1.get_effective_uploads().count(), 1)
+        self.assertEqual(self.unit2.get_effective_uploads().count(), 0)
+
+    def test_media_endpoint_on_unit_reflects_shared_category_upload(self):
+        resp = self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/media/',
+            data={'file': [_image()], 'metadata': '[{}]'},
+            format='multipart',
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+        get_resp = self.client.get(f'/api/v1/units/{self.unit1.id}/media/')
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(len(get_resp.data), 1)
+
+
+class TariffUnitLimitTests(APITestCase):
+    """Единый лимит max_units считает вместе номера отелей и самостоятельные единицы."""
+
+    def setUp(self):
+        self.tariff = make_tariff('__unit_limit_test__', max_hotels=5, max_units=2)
+        self.user = create_active_user('limited_user', tariff=self.tariff)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_limit_counts_hotel_and_standalone_units_together(self):
+        r1 = self.client.post('/api/v1/units/', data={
+            'hotel': self.hotel.id, 'name': 'U1', 'capacity': 2,
+        }, format='json')
+        self.assertEqual(r1.status_code, 201, r1.data)
+
+        r2 = self.client.post('/api/v1/units/', data={
+            'name': 'Standalone', 'capacity': 2, 'city': 'C', 'address': 'A', 'country': 'C',
+        }, format='json')
+        self.assertEqual(r2.status_code, 201, r2.data)
+
+        r3 = self.client.post('/api/v1/units/', data={
+            'hotel': self.hotel.id, 'name': 'U3', 'capacity': 2,
+        }, format='json')
+        self.assertEqual(r3.status_code, 400)
+        self.assertIn('detail', r3.data)
+
+
+class BookingOnUnitTests(APITestCase):
+    """Регресс-проверка: IsOwner должен доставать владельца через unit.user и для самостоятельных единиц."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('booker', tariff=self.trial)
+        self.other = create_active_user('other_booker', tariff=self.trial)
+        self.standalone_unit = Unit.objects.create(
+            owner=self.user, name='Standalone', capacity=2, city='C', address='A', country='C'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _create_booking(self, email='guest@test.local'):
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+        }, format='json')
+        guest_id = guest_resp.data['id']
+        booking_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.standalone_unit.id, 'guest_ids': [guest_id],
+            'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
+        }, format='json')
+        return booking_resp
+
+    def test_can_book_own_standalone_unit_and_edit_it(self):
+        booking_resp = self._create_booking()
+        self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
+
+        patch_resp = self.client.patch(
+            f'/api/v1/bookings/{booking_resp.data["id"]}/', data={'comment': 'updated'}, format='json'
+        )
+        self.assertEqual(patch_resp.status_code, 200, patch_resp.data)
+
+    def test_other_user_cannot_edit_booking_of_standalone_unit(self):
+        booking_resp = self._create_booking(email='guest2@test.local')
+        booking_id = booking_resp.data['id']
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.other))
+        resp = self.client.patch(f'/api/v1/bookings/{booking_id}/', data={'comment': 'hack'}, format='json')
+        self.assertIn(resp.status_code, (403, 404))

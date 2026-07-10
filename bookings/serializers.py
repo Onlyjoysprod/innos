@@ -2,8 +2,6 @@
 
 from rest_framework import serializers
 from .models import Guest, Booking, BookingGuest, BookingService
-from hotels.models import Room
-from apartments.models import Apartment
 from services.models import Service
 
 
@@ -75,8 +73,7 @@ class BookingSerializer(serializers.ModelSerializer):
         help_text="Список ID гостей. Первый будет основным."
     )
 
-    room_data = serializers.SerializerMethodField()
-    apartment_data = serializers.SerializerMethodField()
+    unit_data = serializers.SerializerMethodField()
     booking_guests = BookingGuestSerializer(many=True, read_only=True)
     booking_services = BookingServiceSerializer(many=True, read_only=True)
 
@@ -86,7 +83,7 @@ class BookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = [
-            'id', 'room', 'room_data', 'apartment', 'apartment_data',
+            'id', 'unit', 'unit_data',
             'guest_ids',
             'check_in', 'check_out', 'guests_count',
             'total_price', 'status', 'comment',
@@ -104,10 +101,17 @@ class BookingSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         # Гостя можно привязать к брони, только если он "ваш" (создан вами) —
         # иначе можно было бы подставить чужой guest_id, зная его id.
+        # То же самое для unit — иначе можно было бы забронировать чужую
+        # единицу, просто зная её id.
         # (request.user.is_authenticated исключает анонимного пользователя,
         # в т.ч. фейковый запрос при генерации OpenAPI-схемы.)
         if request and request.user.is_authenticated and not request.user.is_superuser:
+            from django.db.models import Q
+            from units.models import Unit
             self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=request.user)
+            self.fields['unit'].queryset = Unit.objects.filter(
+                Q(hotel__user=request.user) | Q(owner=request.user)
+            )
 
     def get_main_guest(self, obj) -> dict | None:
         """Получить основного гостя"""
@@ -116,49 +120,30 @@ class BookingSerializer(serializers.ModelSerializer):
             return GuestSerializer(main.guest).data
         return None
 
-    def get_room_data(self, obj) -> dict | None:
-        """Получить данные номера"""
-        if obj.room:
-            return {
-                'id': obj.room.id,
-                'name': obj.room.name,
-                'hotel': {
-                    'id': obj.room.hotel.id,
-                    'name': obj.room.hotel.name,
-                }
-            }
-        return None
-
-    def get_apartment_data(self, obj) -> dict | None:
-        """Получить данные апартаментов"""
-        if obj.apartment:
-            return {
-                'id': obj.apartment.id,
-                'name': obj.apartment.name,
-                'city': obj.apartment.city,
-            }
-        return None
+    def get_unit_data(self, obj) -> dict | None:
+        """Получить данные бронируемой единицы"""
+        if not obj.unit:
+            return None
+        return {
+            'id': obj.unit.id,
+            'name': obj.unit.name,
+            'hotel': {
+                'id': obj.unit.hotel.id,
+                'name': obj.unit.hotel.name,
+            } if obj.unit.hotel_id else None,
+            'city': obj.unit.get_effective('city'),
+        }
 
     def validate(self, data):
         """Проверка перед созданием/обновлением бронирования"""
-        room = data.get('room')
-        apartment = data.get('apartment')
+        unit = data.get('unit')
         guest_ids = data.get('guest_ids', [])
         check_in = data.get('check_in')
         check_out = data.get('check_out')
 
-        # Проверка: указан либо номер, либо апартаменты
-        if not room and not apartment:
-            raise serializers.ValidationError(
-                'Необходимо указать номер или апартаменты'
-            )
-        if room and apartment:
-            raise serializers.ValidationError(
-                'Нельзя указать и номер, и апартаменты одновременно'
-            )
-
-        # Проверка: указаны гости
-        if not guest_ids:
+        # Проверка: указаны гости (только при создании — partial update может
+        # не трогать состав гостей вовсе, например PATCH одного comment)
+        if self.instance is None and not guest_ids:
             raise serializers.ValidationError(
                 'Необходимо указать хотя бы одного гостя (guest_ids)'
             )
@@ -175,18 +160,12 @@ class BookingSerializer(serializers.ModelSerializer):
                 'Количество гостей должно быть не менее 1'
             )
 
-        # Проверка: доступность номера/апартаментов
-        if room:
+        # Проверка: доступность единицы
+        if unit:
             from .utils import is_available_for_dates
-            if not is_available_for_dates(room, check_in, check_out, self.instance):
+            if not is_available_for_dates(unit, check_in, check_out, self.instance):
                 raise serializers.ValidationError(
-                    f'Номер "{room.name}" занят на выбранные даты'
-                )
-        elif apartment:
-            from .utils import is_available_for_dates
-            if not is_available_for_dates(apartment, check_in, check_out, self.instance):
-                raise serializers.ValidationError(
-                    f'Апартаменты "{apartment.name}" заняты на выбранные даты'
+                    f'"{unit.name}" занята на выбранные даты'
                 )
 
         return data
@@ -199,10 +178,10 @@ class BookingSerializer(serializers.ModelSerializer):
         guest_ids = validated_data.pop('guest_ids', [])
 
         # Рассчитываем цену
-        bookable = validated_data.get('room') or validated_data.get('apartment')
-        if bookable:
+        unit = validated_data.get('unit')
+        if unit:
             total_price = calculate_price_for_period(
-                bookable,
+                unit,
                 validated_data['check_in'],
                 validated_data['check_out']
             )

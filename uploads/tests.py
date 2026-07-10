@@ -8,8 +8,8 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, create_active_user, make_test_image
-from hotels.models import Hotel, Room
-from apartments.models import Apartment
+from hotels.models import Hotel
+from units.models import Unit
 from uploads.models import Upload
 
 MEDIA_ROOT = tempfile.mkdtemp(prefix='innos_uploads_tests_')
@@ -21,7 +21,7 @@ def auth_header(user):
 
 @override_settings(MEDIA_ROOT=MEDIA_ROOT)
 class UploadsTestCase(APITestCase):
-    """Общий сетап: два независимых владельца с отелями/номерами/апартаментами."""
+    """Общий сетап: два независимых владельца с отелями и единицами (отельными и самостоятельными)."""
 
     @classmethod
     def tearDownClass(cls):
@@ -34,12 +34,16 @@ class UploadsTestCase(APITestCase):
         self.other = create_active_user('other_owner', tariff=self.trial)
 
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.room = Room.objects.create(hotel=self.hotel, name='R', capacity=2)
-        self.apartment = Apartment.objects.create(user=self.user, name='Ap', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.standalone_unit = Unit.objects.create(
+            owner=self.user, name='Ap', capacity=2, city='C', address='A', country='C'
+        )
 
         self.other_hotel = Hotel.objects.create(user=self.other, name='OH', address='A', city='C', country='C')
-        self.other_room = Room.objects.create(hotel=self.other_hotel, name='OR', capacity=2)
-        self.other_apartment = Apartment.objects.create(user=self.other, name='OAp', address='A', city='C', country='C')
+        self.other_unit = Unit.objects.create(hotel=self.other_hotel, name='OR', capacity=2)
+        self.other_standalone_unit = Unit.objects.create(
+            owner=self.other, name='OAp', capacity=2, city='C', address='A', country='C'
+        )
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
@@ -51,7 +55,7 @@ class UploadsTestCase(APITestCase):
 
 
 class OwnershipRestrictionTests(UploadsTestCase):
-    """Критический баг: FK на hotel/room/apartment/user были никак не ограничены владельцем."""
+    """Критический баг: FK на hotel/unit/category/user были никак не ограничены владельцем."""
 
     def test_cannot_attach_upload_to_foreign_hotel(self):
         resp = self.client.post('/api/v1/uploads/', data={
@@ -61,19 +65,19 @@ class OwnershipRestrictionTests(UploadsTestCase):
         self.assertIn('hotel', resp.data)
         self.assertEqual(Upload.objects.filter(hotel=self.other_hotel).count(), 0)
 
-    def test_cannot_attach_upload_to_foreign_room(self):
+    def test_cannot_attach_upload_to_foreign_hotel_linked_unit(self):
         resp = self.client.post('/api/v1/uploads/', data={
-            'file': self._image(), 'media_type': 'image', 'room': self.other_room.id,
+            'file': self._image(), 'media_type': 'image', 'unit': self.other_unit.id,
         }, format='multipart')
         self.assertEqual(resp.status_code, 400, resp.data)
-        self.assertIn('room', resp.data)
+        self.assertIn('unit', resp.data)
 
-    def test_cannot_attach_upload_to_foreign_apartment(self):
+    def test_cannot_attach_upload_to_foreign_standalone_unit(self):
         resp = self.client.post('/api/v1/uploads/', data={
-            'file': self._image(), 'media_type': 'image', 'apartment': self.other_apartment.id,
+            'file': self._image(), 'media_type': 'image', 'unit': self.other_standalone_unit.id,
         }, format='multipart')
         self.assertEqual(resp.status_code, 400, resp.data)
-        self.assertIn('apartment', resp.data)
+        self.assertIn('unit', resp.data)
 
     def test_cannot_set_avatar_for_another_user(self):
         resp = self.client.post('/api/v1/uploads/', data={
@@ -105,7 +109,7 @@ class OwnershipRestrictionTests(UploadsTestCase):
 
 
 class PerObjectLimitTests(UploadsTestCase):
-    """Лимит считается отдельно на каждый отель/номер/апартаменты, не суммарно на пользователя."""
+    """Лимит считается отдельно на каждый отель/единицу, не суммарно на пользователя."""
 
     def test_limit_is_per_hotel_not_per_user(self):
         second_hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
@@ -120,22 +124,22 @@ class PerObjectLimitTests(UploadsTestCase):
         upload = Upload.objects.create(hotel=second_hotel, file=self._image(), media_type='image')
         self.assertIsNotNone(upload.pk)
 
-    def test_room_limit_independent_of_other_room(self):
-        other_room_same_hotel = Room.objects.create(hotel=self.hotel, name='R2', capacity=2)
+    def test_unit_limit_independent_of_other_unit(self):
+        other_unit_same_hotel = Unit.objects.create(hotel=self.hotel, name='R2', capacity=2)
         for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
-            Upload.objects.create(room=self.room, file=self._image(), media_type='image')
+            Upload.objects.create(unit=self.unit, file=self._image(), media_type='image')
 
         with self.assertRaises(Exception):
-            Upload.objects.create(room=self.room, file=self._image(), media_type='image')
+            Upload.objects.create(unit=self.unit, file=self._image(), media_type='image')
 
-        upload = Upload.objects.create(room=other_room_same_hotel, file=self._image(), media_type='image')
+        upload = Upload.objects.create(unit=other_unit_same_hotel, file=self._image(), media_type='image')
         self.assertIsNotNone(upload.pk)
 
-    def test_apartment_limit(self):
+    def test_standalone_unit_limit(self):
         for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
-            Upload.objects.create(apartment=self.apartment, file=self._image(), media_type='image')
+            Upload.objects.create(unit=self.standalone_unit, file=self._image(), media_type='image')
         with self.assertRaises(Exception):
-            Upload.objects.create(apartment=self.apartment, file=self._image(), media_type='image')
+            Upload.objects.create(unit=self.standalone_unit, file=self._image(), media_type='image')
 
     def test_avatar_limit_is_one(self):
         Upload.objects.create(user=self.user, file=self._image(), media_type='image')
@@ -151,6 +155,29 @@ class PerObjectLimitTests(UploadsTestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.data)
         self.assertEqual(self.hotel.uploads.count(), 0)
+
+
+class LogoTests(UploadsTestCase):
+    def test_logo_on_hotel_accepted_and_exposed_via_logo_url(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'hotel': self.hotel.id, 'is_logo': 'true',
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.hotel.refresh_from_db()
+        self.assertIsNotNone(self.hotel.logo_url)
+
+    def test_second_logo_on_same_hotel_rejected(self):
+        Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image', is_logo=True)
+        with self.assertRaises(Exception):
+            Upload.objects.create(hotel=self.hotel, file=self._image('l2.png'), media_type='image', is_logo=True)
+
+    def test_logo_rejected_for_hotel_linked_unit(self):
+        with self.assertRaises(Exception):
+            Upload.objects.create(unit=self.unit, file=self._image(), media_type='image', is_logo=True)
+
+    def test_logo_accepted_for_standalone_unit(self):
+        upload = Upload.objects.create(unit=self.standalone_unit, file=self._image(), media_type='image', is_logo=True)
+        self.assertIsNotNone(upload.pk)
 
 
 class ValidationTests(UploadsTestCase):
@@ -187,6 +214,14 @@ class ValidationTests(UploadsTestCase):
             'file': video, 'media_type': 'video', 'hotel': self.hotel.id,
         }, format='multipart')
         self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_video_allowed_for_unit(self):
+        video = io.BytesIO(b'0' * 100)
+        video.name = 'v.mp4'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': video, 'media_type': 'video', 'unit': self.unit.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
 
     def test_valid_image_accepted_for_hotel(self):
         resp = self.client.post('/api/v1/uploads/', data={

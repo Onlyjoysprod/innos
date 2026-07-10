@@ -36,21 +36,21 @@ class Upload(models.Model):
         related_name='uploads',
         verbose_name='Отель'
     )
-    room = models.ForeignKey(
-        'hotels.Room',
+    unit = models.ForeignKey(
+        'units.Unit',
         on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name='uploads',
-        verbose_name='Номер'
+        verbose_name='Бронируемая единица'
     )
-    apartment = models.ForeignKey(
-        'apartments.Apartment',
+    category = models.ForeignKey(
+        'units.UnitCategory',
         on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name='uploads',
-        verbose_name='Апартаменты'
+        verbose_name='Категория единиц'
     )
 
     # Основные поля
@@ -78,6 +78,11 @@ class Upload(models.Model):
         default=False,
         verbose_name='Основное изображение'
     )
+    is_logo = models.BooleanField(
+        default=False,
+        verbose_name='Логотип',
+        help_text='Только для отеля или самостоятельной единицы — максимум один на объект'
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -102,9 +107,10 @@ class Upload(models.Model):
 
     # Лимиты количества — единый источник правды (используется моделью,
     # миксином загрузки и тестами), считаются отдельно для каждого
-    # отеля/номера/апартаментов (не суммарно на пользователя).
+    # отеля/единицы/категории (не суммарно на пользователя).
     MAX_UPLOADS_PER_OBJECT = 10
     MAX_AVATAR_PER_USER = 1
+    MAX_LOGO_PER_OBJECT = 1
 
     class Meta:
         db_table = 'uploads'
@@ -116,15 +122,15 @@ class Upload(models.Model):
                 condition=(
                         Q(user__isnull=False) |
                         Q(hotel__isnull=False) |
-                        Q(room__isnull=False) |
-                        Q(apartment__isnull=False)
+                        Q(unit__isnull=False) |
+                        Q(category__isnull=False)
                 ),
                 name='upload_has_parent'
             ),
         ]
 
     def __str__(self):
-        parent = self.user or self.hotel or self.room or self.apartment
+        parent = self.user or self.hotel or self.unit or self.category
         return f"Загрузка для {parent}" if parent else f"Загрузка #{self.id}"
 
     def clean(self):
@@ -132,13 +138,15 @@ class Upload(models.Model):
         count = sum([
             bool(self.user_id),
             bool(self.hotel_id),
-            bool(self.room_id),
-            bool(self.apartment_id)
+            bool(self.unit_id),
+            bool(self.category_id)
         ])
         if count == 0:
-            raise ValidationError('Загрузка должна быть привязана к пользователю, отелю, номеру или апартаментам')
+            raise ValidationError('Загрузка должна быть привязана к пользователю, отелю, единице или категории')
         if count > 1:
             raise ValidationError('Загрузка может быть привязана только к одному объекту')
+
+        self._validate_logo()
 
         # Проверяем расширение файла
         if self.file:
@@ -194,14 +202,36 @@ class Upload(models.Model):
             existing = self.hotel.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
                 raise ValidationError(f'У отеля не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
-        elif self.room_id:
-            existing = self.room.uploads.exclude(pk=self.pk).count()
+        elif self.unit_id:
+            existing = self.unit.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
-                raise ValidationError(f'У номера не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
-        elif self.apartment_id:
-            existing = self.apartment.uploads.exclude(pk=self.pk).count()
+                raise ValidationError(f'У единицы не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+        elif self.category_id:
+            existing = self.category.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
-                raise ValidationError(f'У апартаментов не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+                raise ValidationError(f'У категории не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+
+    def _validate_logo(self):
+        """
+        Логотип имеет смысл только для отеля целиком или для самостоятельной
+        единицы (у неё нет отеля, которому мог бы принадлежать логотип) —
+        не для категории и не для единицы, привязанной к отелю.
+        """
+        if not self.is_logo:
+            return
+        if self.user_id:
+            raise ValidationError({'is_logo': 'Логотип нельзя привязать к пользователю — это поле для аватара'})
+        if self.category_id:
+            raise ValidationError({'is_logo': 'Логотип нельзя привязать к категории'})
+        if self.unit_id and self.unit.hotel_id:
+            raise ValidationError({
+                'is_logo': 'Логотип нельзя привязать к единице отеля — он задаётся на самом отеле'
+            })
+
+        owner_qs = self.hotel.uploads if self.hotel_id else self.unit.uploads
+        existing = owner_qs.filter(is_logo=True).exclude(pk=self.pk).count()
+        if existing >= self.MAX_LOGO_PER_OBJECT:
+            raise ValidationError({'is_logo': f'Может быть только {self.MAX_LOGO_PER_OBJECT} логотип на объект'})
 
     def _validate_media_type_for_parent(self):
         """
@@ -219,22 +249,22 @@ class Upload(models.Model):
                 raise ValidationError({
                     'media_type': 'Для отелей разрешены только изображения'
                 })
-        elif self.room:
-            # Номер: изображения и видео
-            if self.media_type not in ['image', 'video']:
-                raise ValidationError({
-                    'media_type': 'Для номеров разрешены изображения и видео'
-                })
-        elif self.apartment:
-            # Апартаменты: изображения, видео, документы
+        elif self.unit:
+            # Бронируемая единица: изображения, видео, документы
             if self.media_type not in ['image', 'video', 'document']:
                 raise ValidationError({
-                    'media_type': 'Для апартаментов разрешены изображения, видео и документы'
+                    'media_type': 'Для бронируемых единиц разрешены изображения, видео и документы'
+                })
+        elif self.category:
+            # Категория единиц: изображения и видео
+            if self.media_type not in ['image', 'video']:
+                raise ValidationError({
+                    'media_type': 'Для категорий разрешены изображения и видео'
                 })
 
     def save(self, *args, **kwargs):
         is_new = self.pk is None
-        parent = self.user or self.hotel or self.room or self.apartment
+        parent = self.user or self.hotel or self.unit or self.category
 
         with transaction.atomic():
             if is_new and parent is not None:
@@ -249,14 +279,14 @@ class Upload(models.Model):
             if self.is_main and self.media_type == 'image':
                 if self.hotel:
                     self.hotel.uploads.filter(media_type='image').exclude(id=self.id).update(is_main=False)
-                elif self.room:
-                    self.room.uploads.filter(media_type='image').exclude(id=self.id).update(is_main=False)
-                elif self.apartment:
-                    self.apartment.uploads.filter(media_type='image').exclude(id=self.id).update(is_main=False)
+                elif self.unit:
+                    self.unit.uploads.filter(media_type='image').exclude(id=self.id).update(is_main=False)
+                elif self.category:
+                    self.category.uploads.filter(media_type='image').exclude(id=self.id).update(is_main=False)
 
             super().save(*args, **kwargs)
 
     # Удаление файла с диска (и пустых папок) выполняется в pre_delete-сигнале
     # (uploads/signals.py) — он, в отличие от переопределения delete() на
     # модели, срабатывает и при bulk-удалении (Upload.objects.filter(...).delete()),
-    # и при каскадном удалении родителя (Hotel/Room/Apartment/User).
+    # и при каскадном удалении родителя (Hotel/Unit/UnitCategory/User).

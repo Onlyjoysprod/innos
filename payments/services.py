@@ -22,8 +22,9 @@ def get_tariff_limit_violations(user, tariff):
     в лимиты указанного тарифа. Возвращает dict {ресурс: сообщение} —
     пустой, если тариф подходит.
     """
-    from hotels.models import Hotel, Room
-    from apartments.models import Apartment
+    from django.db.models import Q
+    from hotels.models import Hotel
+    from units.models import Unit
     from services.models import Service
 
     violations = {}
@@ -35,18 +36,11 @@ def get_tariff_limit_violations(user, tariff):
             f'поддерживает максимум {tariff.max_hotels}'
         )
 
-    apartment_count = Apartment.objects.filter(user=user).count()
-    if apartment_count > tariff.max_apartments:
-        violations['apartments'] = (
-            f'У вас {apartment_count} апартаментов, тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_apartments}'
-        )
-
-    room_count = Room.objects.filter(hotel__user=user).count()
-    if room_count > tariff.max_rooms:
-        violations['rooms'] = (
-            f'У вас {room_count} номеров, тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_rooms}'
+    unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
+    if unit_count > tariff.max_units:
+        violations['units'] = (
+            f'У вас {unit_count} бронируемых единиц, тариф "{tariff.name}" '
+            f'поддерживает максимум {tariff.max_units}'
         )
 
     service_count = Service.objects.filter(user=user).count()

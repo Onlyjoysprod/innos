@@ -10,8 +10,8 @@ from django.db.models import Prefetch, Q, Sum, Count
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 
-from hotels.models import Hotel, Room
-from apartments.models import Apartment
+from hotels.models import Hotel
+from units.models import Unit
 from services.models import Service
 from bookings.models import Booking
 from bookings.serializers import BookingSerializer
@@ -30,13 +30,13 @@ class DashboardViewSet(viewsets.GenericViewSet):
         Параметры:
             start_date (обязательно) - YYYY-MM-DD
             end_date   (обязательно) - YYYY-MM-DD
-            hotel_id   (опционально) - фильтр по отелю (только для номеров)
-            type       (опционально) - 'hotel' или 'apartment'
+            hotel_id   (опционально) - фильтр по отелю (только для единиц отелей)
+            type       (опционально) - 'hotel' или 'standalone'
         """
         start_date_str = request.query_params.get('start_date')
         end_date_str = request.query_params.get('end_date')
         hotel_id = request.query_params.get('hotel_id')
-        obj_type = request.query_params.get('type')  # 'hotel' или 'apartment'
+        obj_type = request.query_params.get('type')  # 'hotel' или 'standalone'
 
         if not start_date_str or not end_date_str:
             raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
@@ -53,86 +53,81 @@ class DashboardViewSet(viewsets.GenericViewSet):
         user = request.user
         result = {}
 
-        # ---------- Отели и номера ----------
+        # ---------- Отели и их единицы ----------
         if obj_type is None or obj_type == 'hotel':
             hotels_qs = Hotel.objects.filter(user=user)
             if hotel_id:
                 hotels_qs = hotels_qs.filter(id=hotel_id)
 
-            # Предварительно загружаем номера (только активные)
+            # Предварительно загружаем единицы (только активные)
             hotels_qs = hotels_qs.prefetch_related(
-                Prefetch('rooms', queryset=Room.objects.filter(is_available=True))
+                Prefetch('units', queryset=Unit.objects.filter(is_active=True))
             )
 
-            # Получаем все ID номеров для этих отелей
-            room_ids = Room.objects.filter(hotel__in=hotels_qs, is_available=True).values_list('id', flat=True)
+            unit_ids = Unit.objects.filter(hotel__in=hotels_qs, is_active=True).values_list('id', flat=True)
 
-            # Получаем все бронирования для этих номеров за период
-            bookings_room = Booking.objects.filter(
-                room_id__in=room_ids,
+            bookings_unit = Booking.objects.filter(
+                unit_id__in=unit_ids,
                 status__in=['pending', 'confirmed', 'completed'],
                 check_in__lt=end_date,
                 check_out__gt=start_date
             )
 
-            # Группируем бронирования по room_id
-            bookings_by_room = {}
-            for b in bookings_room:
-                bookings_by_room.setdefault(b.room_id, []).append(b)
+            bookings_by_unit = {}
+            for b in bookings_unit:
+                bookings_by_unit.setdefault(b.unit_id, []).append(b)
 
-            # Формируем данные по отелям и номерам
             hotel_data = []
             for hotel in hotels_qs:
-                rooms_data = []
-                for room in hotel.rooms.all():
+                units_data = []
+                for unit in hotel.units.all():
                     availability = self._compute_availability(
-                        bookings_by_room.get(room.id, []),
+                        bookings_by_unit.get(unit.id, []),
                         start_date,
                         end_date
                     )
-                    rooms_data.append({
-                        'id': room.id,
-                        'name': room.name,
+                    units_data.append({
+                        'id': unit.id,
+                        'name': unit.name,
                         'availability': availability
                     })
                 hotel_data.append({
                     'id': hotel.id,
                     'name': hotel.name,
-                    'rooms': rooms_data
+                    'units': units_data
                 })
             result['hotels'] = hotel_data
 
-        # ---------- Апартаменты ----------
-        if obj_type is None or obj_type == 'apartment':
-            apartments_qs = Apartment.objects.filter(user=user)
-            # Если передан hotel_id, для апартаментов он игнорируется (или можно вернуть пустой список)
+        # ---------- Самостоятельные единицы (без отеля) ----------
+        if obj_type is None or obj_type == 'standalone':
+            standalone_qs = Unit.objects.filter(owner=user, hotel__isnull=True)
 
-            apartment_ids = apartments_qs.values_list('id', flat=True)
+            standalone_ids = standalone_qs.values_list('id', flat=True)
 
-            bookings_apart = Booking.objects.filter(
-                apartment_id__in=apartment_ids,
+            bookings_standalone = Booking.objects.filter(
+                unit_id__in=standalone_ids,
                 status__in=['pending', 'confirmed', 'completed'],
                 check_in__lt=end_date,
                 check_out__gt=start_date
             )
 
-            bookings_by_apartment = {}
-            for b in bookings_apart:
-                bookings_by_apartment.setdefault(b.apartment_id, []).append(b)
+            bookings_by_standalone = {}
+            for b in bookings_standalone:
+                bookings_by_standalone.setdefault(b.unit_id, []).append(b)
 
-            apartment_data = []
-            for apt in apartments_qs:
+            standalone_data = []
+            for unit in standalone_qs:
                 availability = self._compute_availability(
-                    bookings_by_apartment.get(apt.id, []),
+                    bookings_by_standalone.get(unit.id, []),
                     start_date,
                     end_date
                 )
-                apartment_data.append({
-                    'id': apt.id,
-                    'name': apt.name,
+                standalone_data.append({
+                    'id': unit.id,
+                    'name': unit.name,
                     'availability': availability
                 })
-            result['apartments'] = apartment_data
+            result['standalone_units'] = standalone_data
 
         # Сериализуем ответ (опционально, но красиво)
         serializer = DashboardCalendarSerializer(data=result)
@@ -150,12 +145,11 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         counts = {
             'hotels': Hotel.objects.filter(user=user).count(),
-            'apartments': Apartment.objects.filter(user=user).count(),
-            'rooms': Room.objects.filter(hotel__user=user).count(),
+            'units': Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count(),
             'services': Service.objects.filter(user=user).count(),
         }
 
-        bookings_qs = Booking.objects.filter(Q(room__hotel__user=user) | Q(apartment__user=user))
+        bookings_qs = Booking.objects.filter(Q(unit__hotel__user=user) | Q(unit__owner=user))
         counts_by_status = {
             row['status']: row['count']
             for row in bookings_qs.values('status').annotate(count=Count('id'))
@@ -219,7 +213,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         horizon = today + timedelta(days=days)
 
         bookings_qs = Booking.objects.filter(
-            Q(room__hotel__user=user) | Q(apartment__user=user),
+            Q(unit__hotel__user=user) | Q(unit__owner=user),
             status__in=['pending', 'confirmed'],
         )
         check_ins = bookings_qs.filter(check_in__gte=today, check_in__lte=horizon).order_by('check_in')

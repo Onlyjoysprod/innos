@@ -1,65 +1,62 @@
-# apartments/views.py
+# units/views.py
 
 from datetime import datetime, timedelta
-from rest_framework import viewsets, status
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
+from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
-from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
-from .models import Apartment, ApartmentPrice, ApartmentService
-from .serializers import ApartmentSerializer, ApartmentPriceSerializer, ApartmentServiceSerializer
-from .filters_api import ApartmentFilter
-from accounts.models import Tariff
-from services.models import Service
-from uploads.serializers import UploadSerializer
+from rest_framework import viewsets, status
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
 from bookings.models import Booking
+from core.permissions import HasActiveSubscription
+from services.models import Service
 from uploads.mixins import UploadMixin
+from .filters_api import UnitFilter
+from .models import Unit, UnitCategory, UnitPrice, UnitService
+from .serializers import UnitCategorySerializer, UnitPriceSerializer, UnitSerializer, UnitServiceSerializer
 
 
-class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
-    upload_relation_field = 'apartment'
-    queryset = Apartment.objects.none()
-    serializer_class = ApartmentSerializer
-    permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
+class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
+    upload_relation_field = 'unit'
+    queryset = Unit.objects.none()
+    serializer_class = UnitSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend]
-    filterset_class = ApartmentFilter
+    filterset_class = UnitFilter
 
     def get_queryset(self):
-        if self.request.user.is_superuser:
-            return Apartment.objects.all()
-        return Apartment.objects.filter(user=self.request.user)
+        user = self.request.user
+        if user.is_superuser:
+            return Unit.objects.all()
+        return Unit.objects.filter(Q(hotel__user=user) | Q(owner=user))
 
     def perform_create(self, serializer):
         user = self.request.user
+        hotel = serializer.validated_data.get('hotel')
         tariff = user.tariff
 
-        if not tariff:
-            raise ValidationError({
-                'detail': 'У вас нет активного тарифа. Обратитесь к администратору.'
-            })
+        if hotel and hotel.user != user:
+            raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
 
-        apartment_count = Apartment.objects.filter(user=user).count()
-        if apartment_count >= tariff.max_apartments:
-            raise ValidationError({
-                'detail': f'Вы достигли лимита апартаментов по вашему тарифу "{tariff.name}". Максимум: {tariff.max_apartments} апартаментов.'
-            })
+        if tariff:
+            unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
+            if unit_count >= tariff.max_units:
+                raise ValidationError({
+                    'detail': f'Вы достигли лимита бронируемых единиц по вашему тарифу "{tariff.name}". '
+                              f'Максимум: {tariff.max_units}.'
+                })
 
-        serializer.save(user=user)
-
-    # @action(detail=True, methods=['get'])
-    # def media(self, request, pk=None):
-    #     """Получить все медиа апартаментов"""
-    #     apartment = self.get_object()
-    #     media = apartment.uploads.all()
-    #     serializer = UploadSerializer(media, many=True)
-    #     return Response(serializer.data)
+        if hotel:
+            serializer.save()
+        else:
+            serializer.save(owner=user)
 
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):
-        """Добавить услугу(и) к апартаментам"""
-        apartment = self.get_object()
+        """Добавить услугу(и) к единице"""
+        unit = self.get_object()
         service_ids = request.data.get('service_ids', [])
         is_available = request.data.get('is_available', True)
 
@@ -83,34 +80,34 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
         new_services = []
 
         for service in services:
-            if ApartmentService.objects.filter(apartment=apartment, service=service).exists():
+            if UnitService.objects.filter(unit=unit, service=service).exists():
                 existing_services.append(service.id)
             else:
                 new_services.append(service)
 
         if existing_services:
             return Response({
-                'detail': f'Услуги с ID {existing_services} уже добавлены к этим апартаментам',
+                'detail': f'Услуги с ID {existing_services} уже добавлены к этой единице',
                 'already_exists': existing_services,
                 'duplicate_ids': existing_services
             }, status=status.HTTP_409_CONFLICT)
 
         created = []
         for service in new_services:
-            apartment_service = ApartmentService.objects.create(
-                apartment=apartment,
+            unit_service = UnitService.objects.create(
+                unit=unit,
                 service=service,
                 is_available=is_available
             )
-            created.append(apartment_service)
+            created.append(unit_service)
 
-        serializer = ApartmentServiceSerializer(created, many=True)
+        serializer = UnitServiceSerializer(created, many=True)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['delete'])
     def remove_service(self, request, pk=None):
-        """Удалить услугу(и) из апартаментов"""
-        apartment = self.get_object()
+        """Удалить услугу(и) из единицы"""
+        unit = self.get_object()
         service_ids = request.data.get('service_ids', [])
 
         if isinstance(service_ids, int):
@@ -126,30 +123,28 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
 
         for service_id in service_ids:
             try:
-                apartment_service = ApartmentService.objects.get(apartment=apartment, service_id=service_id)
-                existing.append(apartment_service)
-            except ApartmentService.DoesNotExist:
+                unit_service = UnitService.objects.get(unit=unit, service_id=service_id)
+                existing.append(unit_service)
+            except UnitService.DoesNotExist:
                 not_found.append(service_id)
 
         if not_found:
             return Response({
-                'detail': f'Услуги с ID {not_found} не найдены в этих апартаментах',
+                'detail': f'Услуги с ID {not_found} не найдены в этой единице',
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
         deleted = []
-        for apartment_service in existing:
-            apartment_service.delete()
-            deleted.append(apartment_service.service.id)
+        for unit_service in existing:
+            unit_service.delete()
+            deleted.append(unit_service.service.id)
 
-        return Response({
-            'deleted': deleted
-        }, status=status.HTTP_200_OK)
+        return Response({'deleted': deleted}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['patch'])
     def update_service(self, request, pk=None):
-        """Обновить доступность услуги(г) в апартаментах"""
-        apartment = self.get_object()
+        """Обновить доступность услуги(г) в единице"""
+        unit = self.get_object()
         service_ids = request.data.get('service_ids', [])
         is_available = request.data.get('is_available')
 
@@ -168,48 +163,46 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
 
         for service_id in service_ids:
             try:
-                apartment_service = ApartmentService.objects.get(apartment=apartment, service_id=service_id)
-                existing.append(apartment_service)
-            except ApartmentService.DoesNotExist:
+                unit_service = UnitService.objects.get(unit=unit, service_id=service_id)
+                existing.append(unit_service)
+            except UnitService.DoesNotExist:
                 not_found.append(service_id)
 
         if not_found:
             return Response({
-                'detail': f'Услуги с ID {not_found} не найдены в этих апартаментах',
+                'detail': f'Услуги с ID {not_found} не найдены в этой единице',
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
         updated = []
-        for apartment_service in existing:
-            apartment_service.is_available = is_available
-            apartment_service.save()
+        for unit_service in existing:
+            unit_service.is_available = is_available
+            unit_service.save()
             updated.append({
-                'id': apartment_service.id,
-                'service': apartment_service.service.id,
-                'service_name': apartment_service.service.name,
-                'is_available': apartment_service.is_available
+                'id': unit_service.id,
+                'service': unit_service.service.id,
+                'service_name': unit_service.service.name,
+                'is_available': unit_service.is_available
             })
 
-        return Response({
-            'updated': updated
-        }, status=status.HTTP_200_OK)
+        return Response({'updated': updated}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['get'])
     def services(self, request, pk=None):
-        """Получить все услуги апартаментов"""
-        apartment = self.get_object()
-        services = apartment.apartment_services.all()
-        serializer = ApartmentServiceSerializer(services, many=True)
+        """Получить все услуги единицы"""
+        unit = self.get_object()
+        services = unit.unit_services.all()
+        serializer = UnitServiceSerializer(services, many=True)
         return Response(serializer.data)
 
     @action(detail=True, methods=['get'])
     def availability(self, request, pk=None):
         """
-        Получить доступность апартаментов на заданный период.
+        Получить доступность единицы на заданный период.
         Параметры: start_date, end_date (YYYY-MM-DD)
         Возвращает: { "2026-07-01": true, "2026-07-02": false, ... }
         """
-        apartment = self.get_object()
+        unit = self.get_object()
         start_date_str = request.query_params.get('start_date')
         end_date_str = request.query_params.get('end_date')
 
@@ -226,7 +219,7 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
             raise ValidationError({'detail': 'end_date должен быть >= start_date'})
 
         bookings = Booking.objects.filter(
-            apartment=apartment,
+            unit=unit,
             status__in=['pending', 'confirmed', 'completed'],
             check_in__lt=end_date,
             check_out__gt=start_date
@@ -249,12 +242,32 @@ class ApartmentViewSet(UploadMixin, viewsets.ModelViewSet):
         return Response(result)
 
 
-class ApartmentPriceViewSet(viewsets.ModelViewSet):
-    queryset = ApartmentPrice.objects.none()
-    serializer_class = ApartmentPriceSerializer
+class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
+    upload_relation_field = 'category'
+    queryset = UnitCategory.objects.none()
+    serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
 
     def get_queryset(self):
-        if self.request.user.is_superuser:
-            return ApartmentPrice.objects.all()
-        return ApartmentPrice.objects.filter(apartment__user=self.request.user)
+        user = self.request.user
+        if user.is_superuser:
+            return UnitCategory.objects.all()
+        return UnitCategory.objects.filter(hotel__user=user)
+
+    def perform_create(self, serializer):
+        hotel = serializer.validated_data.get('hotel')
+        if hotel.user != self.request.user:
+            raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
+        serializer.save()
+
+
+class UnitPriceViewSet(viewsets.ModelViewSet):
+    queryset = UnitPrice.objects.none()
+    serializer_class = UnitPriceSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.is_superuser:
+            return UnitPrice.objects.all()
+        return UnitPrice.objects.filter(Q(unit__hotel__user=user) | Q(unit__owner=user))

@@ -26,8 +26,9 @@ class UploadViewSet(viewsets.ModelViewSet):
         return Upload.objects.filter(
             models.Q(user=user) |
             models.Q(hotel__user=user) |
-            models.Q(room__hotel__user=user) |
-            models.Q(apartment__user=user)
+            models.Q(unit__hotel__user=user) |
+            models.Q(unit__owner=user) |
+            models.Q(category__hotel__user=user)
         ).distinct()
 
     @action(detail=False, methods=['get'])
@@ -46,13 +47,13 @@ class UploadViewSet(viewsets.ModelViewSet):
         filter_map = {
             'user': {'user_id': object_id},
             'hotel': {'hotel_id': object_id},
-            'room': {'room_id': object_id},
-            'apartment': {'apartment_id': object_id},
+            'unit': {'unit_id': object_id},
+            'category': {'category_id': object_id},
         }
 
         if object_type not in filter_map:
             raise ValidationError(
-                {'detail': f'Недопустимый object_type: {object_type}. Доступны: user, hotel, room, apartment'})
+                {'detail': f'Недопустимый object_type: {object_type}. Доступны: user, hotel, unit, category'})
 
         queryset = self.get_queryset().filter(**filter_map[object_type])
         page = self.paginate_queryset(queryset)

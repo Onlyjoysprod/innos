@@ -32,8 +32,6 @@ class UploadMixin:
             return obj.user == user
         if hasattr(obj, 'hotel') and hasattr(obj.hotel, 'user'):
             return obj.hotel.user == user
-        if hasattr(obj, 'apartment') and hasattr(obj.apartment, 'user'):
-            return obj.apartment.user == user
         return False
 
     @action(detail=True, methods=['get', 'post'], url_path='media')
@@ -41,7 +39,11 @@ class UploadMixin:
         obj = self.get_object()
 
         if request.method == 'GET':
-            media = obj.uploads.all()
+            # Unit подменяет медиа категории вместо своих, если у категории
+            # включён режим общих фото/видео — остальные родители media
+            # такого метода не имеют, тогда просто отдаём свои uploads.
+            get_effective = getattr(obj, 'get_effective_uploads', None)
+            media = get_effective() if get_effective else obj.uploads.all()
             serializer = UploadSerializer(media, many=True)
             return Response(serializer.data)
 

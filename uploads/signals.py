@@ -34,7 +34,7 @@ def delete_upload_file_on_delete(sender, instance, **kwargs):
     Это единственная точка очистки файлов (модель Upload больше не
     переопределяет delete()): pre_delete срабатывает как при обычном
     instance.delete(), так и при bulk-удалении (queryset.delete()) и при
-    каскадном удалении родителя (Hotel/Room/Apartment/User) — а обычный
+    каскадном удалении родителя (Hotel/Unit/UnitCategory/User) — а обычный
     delete() модели в этих случаях Django не вызывает.
     """
     if not instance.file:

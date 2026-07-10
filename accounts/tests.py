@@ -132,9 +132,9 @@ class TariffSubscribeTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()
         self.tariff_a = make_tariff('__test_plan_a__', duration_days=30, price=499,
-                                     max_hotels=1, max_apartments=1, max_rooms=5, max_services=5)
+                                     max_hotels=1, max_units=5, max_services=5)
         self.tariff_b = make_tariff('__test_plan_b__', duration_days=30, price=999,
-                                     max_hotels=10, max_apartments=10, max_rooms=100, max_services=100)
+                                     max_hotels=10, max_units=100, max_services=100)
         PaymentProvider.objects.get_or_create(
             slug='__test_provider__',
             defaults=dict(name='Test Provider', config={}, is_active=True, is_default=True,

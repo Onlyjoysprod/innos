@@ -1,9 +1,10 @@
 # uploads/serializers.py
 
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from rest_framework import serializers
-from hotels.models import Hotel, Room
-from apartments.models import Apartment
+from hotels.models import Hotel
+from units.models import Unit, UnitCategory
 from .models import Upload
 
 User = get_user_model()
@@ -19,21 +20,21 @@ class UploadSerializer(serializers.ModelSerializer):
         model = Upload
         fields = [
             'id', 'file', 'file_url', 'media_type', 'alt_text',
-            'order', 'is_main', 'parent_type', 'parent_id',
-            'user', 'hotel', 'room', 'apartment',
+            'order', 'is_main', 'is_logo', 'parent_type', 'parent_id',
+            'user', 'hotel', 'unit', 'category',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
         extra_kwargs = {
             'user': {'required': False, 'allow_null': True, 'write_only': True},
             'hotel': {'required': False, 'allow_null': True, 'write_only': True},
-            'room': {'required': False, 'allow_null': True, 'write_only': True},
-            'apartment': {'required': False, 'allow_null': True, 'write_only': True},
+            'unit': {'required': False, 'allow_null': True, 'write_only': True},
+            'category': {'required': False, 'allow_null': True, 'write_only': True},
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Без этого пользователь мог бы передать hotel/room/apartment/user
+        # Без этого пользователь мог бы передать hotel/unit/category/user
         # чужого владельца и привязать (или переподвесить существующую)
         # загрузку на чужой объект — DRF по умолчанию не ограничивает
         # queryset PK-полей владельцем. Суперпользователю ограничение не нужно.
@@ -42,8 +43,8 @@ class UploadSerializer(serializers.ModelSerializer):
         if not (user and user.is_authenticated) or user.is_superuser:
             return
         self.fields['hotel'].queryset = Hotel.objects.filter(user=user)
-        self.fields['room'].queryset = Room.objects.filter(hotel__user=user)
-        self.fields['apartment'].queryset = Apartment.objects.filter(user=user)
+        self.fields['unit'].queryset = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user))
+        self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=user)
         self.fields['user'].queryset = User.objects.filter(pk=user.pk)
 
     def get_file_url(self, obj) -> str | None:
@@ -58,10 +59,10 @@ class UploadSerializer(serializers.ModelSerializer):
             return 'user'
         elif obj.hotel:
             return 'hotel'
-        elif obj.room:
-            return 'room'
-        elif obj.apartment:
-            return 'apartment'
+        elif obj.unit:
+            return 'unit'
+        elif obj.category:
+            return 'category'
         return None
 
     def get_parent_id(self, obj) -> int | None:
@@ -70,8 +71,8 @@ class UploadSerializer(serializers.ModelSerializer):
             return obj.user.id
         elif obj.hotel:
             return obj.hotel.id
-        elif obj.room:
-            return obj.room.id
-        elif obj.apartment:
-            return obj.apartment.id
+        elif obj.unit:
+            return obj.unit.id
+        elif obj.category:
+            return obj.category.id
         return None

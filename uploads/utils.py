@@ -19,14 +19,17 @@ def get_upload_path(instance, filename):
         user_id = instance.hotel.user_id
         object_type = 'hotels'
         object_id = instance.hotel_id
-    elif instance.room_id:
-        user_id = instance.room.hotel.user_id
-        object_type = 'rooms'
-        object_id = instance.room_id
-    elif instance.apartment_id:
-        user_id = instance.apartment.user_id
-        object_type = 'apartments'
-        object_id = instance.apartment_id
+    elif instance.unit_id:
+        # Unit.user — свойство (не поле), т.к. владелец достижим либо через
+        # hotel, либо напрямую (owner) — нет единого user_id для shortcut'а.
+        owner = instance.unit.user
+        user_id = owner.id if owner else 0
+        object_type = 'units'
+        object_id = instance.unit_id
+    elif instance.category_id:
+        user_id = instance.category.hotel.user_id
+        object_type = 'unit_categories'
+        object_id = instance.category_id
     else:
         user_id = 0
         object_type = 'unknown'

@@ -33,7 +33,7 @@ def make_tariff(name, **kwargs):
     defaults = dict(
         is_active=True, is_for_all=True, is_trial=False,
         duration_days=30, price=0,
-        max_hotels=5, max_apartments=5, max_rooms=50, max_services=50,
+        max_hotels=5, max_units=50, max_services=50,
     )
     defaults.update(kwargs)
     tariff, _ = Tariff.objects.get_or_create(name=name, defaults=defaults)

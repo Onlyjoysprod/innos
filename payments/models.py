@@ -2,6 +2,7 @@ from datetime import timedelta
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from core.constants import CURRENCY_CHOICES
 
 User = get_user_model()
 
@@ -199,6 +200,10 @@ class Payment(models.Model):
         max_digits=10,
         decimal_places=2,
         verbose_name='Сумма платежа'
+    )
+    currency = models.CharField(
+        max_length=3, choices=CURRENCY_CHOICES, default='RUB', verbose_name='Валюта',
+        help_text='Для оплаты бронирования — валюта объекта размещения; для подписки/баланса — валюта платформы (RUB)'
     )
     commission = models.DecimalField(
         max_digits=10,

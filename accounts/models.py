@@ -1,8 +1,14 @@
 import uuid
+from django.core.validators import RegexValidator
 from django.db import models
 from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
 from datetime import timedelta
+
+inn_validator = RegexValidator(
+    regex=r'^\d{10}(\d{2})?$',
+    message='ИНН должен содержать 10 цифр (юр. лицо) или 12 цифр (ИП)'
+)
 
 
 class Tariff(models.Model):
@@ -12,8 +18,11 @@ class Tariff(models.Model):
 
     # Ограничения
     max_hotels = models.PositiveIntegerField(default=1, verbose_name='Максимум отелей')
-    max_apartments = models.PositiveIntegerField(default=1, verbose_name='Максимум апартаментов')  # 👈 Новое поле
-    max_rooms = models.PositiveIntegerField(default=10, verbose_name='Максимум номеров')
+    max_units = models.PositiveIntegerField(
+        default=10,
+        verbose_name='Максимум бронируемых единиц',
+        help_text='Считает вместе номера отелей и самостоятельные единицы'
+    )
     max_services = models.PositiveIntegerField(default=20, verbose_name='Максимум услуг')
 
     # Дополнительные возможности
@@ -36,7 +45,7 @@ class Tariff(models.Model):
         verbose_name_plural = 'Тарифы'
 
     def __str__(self):
-        return f"{self.name} (отелей: {self.max_hotels}, апартаментов: {self.max_apartments}, номеров: {self.max_rooms})"
+        return f"{self.name} (отелей: {self.max_hotels}, единиц: {self.max_units})"
 
 
 class User(AbstractUser):
@@ -45,6 +54,19 @@ class User(AbstractUser):
     """
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
+
+    # Юридические/фискальные данные — нужны для чеков 54-ФЗ и реального эквайринга
+    legal_name = models.CharField(
+        max_length=500, blank=True, null=True,
+        verbose_name='Юридическое название',
+        help_text='Полное официальное наименование юр. лица/ИП (в отличие от торгового "Название компании")'
+    )
+    inn = models.CharField(
+        max_length=12, blank=True, null=True, validators=[inn_validator], verbose_name='ИНН'
+    )
+    ogrn = models.CharField(max_length=15, blank=True, null=True, verbose_name='ОГРН/ОГРНИП')
+    legal_address = models.CharField(max_length=500, blank=True, null=True, verbose_name='Юридический адрес')
+
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата регистрации')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Дата обновления')
 

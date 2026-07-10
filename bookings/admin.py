@@ -1,9 +1,10 @@
 from django.contrib import admin
 from django.utils.html import format_html
 from django.db import models
+from django.db.models import Q
 from .models import Guest, Booking, BookingGuest, BookingService
-from hotels.models import Room
-from apartments.models import Apartment
+from .filters import BookingOwnerFilter, BookingUnitFilter
+from units.models import Unit
 from services.models import Service
 
 
@@ -50,12 +51,10 @@ class BookingAdmin(admin.ModelAdmin):
     ]
     list_filter = [
         'status', 'check_in', 'check_out', 'created_at',
-        'room__hotel__user',
-        'apartment__user',
+        BookingOwnerFilter, BookingUnitFilter,
     ]
     search_fields = [
-        'room__name', 'room__hotel__name',
-        'apartment__name',
+        'unit__name', 'unit__hotel__name',
         'guest__first_name', 'guest__last_name', 'guest__email',
         'comment'
     ]
@@ -63,11 +62,11 @@ class BookingAdmin(admin.ModelAdmin):
     readonly_fields = ['total_price', 'created_at', 'updated_at']
     ordering = ['-created_at']
     inlines = [BookingGuestInline, BookingServiceInline]
-    autocomplete_fields = ['guest', 'room', 'apartment']
+    autocomplete_fields = ['guest', 'unit']
 
     fieldsets = (
         ('Бронирование', {
-            'fields': ('room', 'apartment', 'guest', 'check_in', 'check_out', 'guests_count')
+            'fields': ('unit', 'guest', 'check_in', 'check_out', 'guests_count')
         }),
         ('Финансы', {
             'fields': ('total_price',)
@@ -82,20 +81,14 @@ class BookingAdmin(admin.ModelAdmin):
     )
 
     def get_bookable(self, obj):
-        if obj.room:
-            return f"Отель: {obj.room.hotel.name} → {obj.room.name}"
-        elif obj.apartment:
-            return f"Апартаменты: {obj.apartment.name}"
-        return "-"
+        if obj.unit.hotel_id:
+            return f"Отель: {obj.unit.hotel.name} → {obj.unit.name}"
+        return f"Самостоятельная единица: {obj.unit.name}"
 
     get_bookable.short_description = 'Объект'
 
     def get_owner(self, obj):
-        if obj.room:
-            return obj.room.hotel.user.username
-        elif obj.apartment:
-            return obj.apartment.user.username
-        return "-"
+        return obj.unit.user.username if obj.unit.user else "-"
 
     get_owner.short_description = 'Владелец'
 
@@ -133,12 +126,8 @@ class BookingAdmin(admin.ModelAdmin):
     cancel_bookings.short_description = 'Отменить выбранные бронирования'
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
-        if db_field.name == "room":
+        if db_field.name == "unit":
             user_id = request.GET.get('user_id')
             if user_id:
-                kwargs["queryset"] = Room.objects.filter(hotel__user_id=user_id)
-        elif db_field.name == "apartment":
-            user_id = request.GET.get('user_id')
-            if user_id:
-                kwargs["queryset"] = Apartment.objects.filter(user_id=user_id)
+                kwargs["queryset"] = Unit.objects.filter(Q(hotel__user_id=user_id) | Q(owner_id=user_id))
         return super().formfield_for_foreignkey(db_field, request, **kwargs)

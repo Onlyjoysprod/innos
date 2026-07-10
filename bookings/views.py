@@ -46,22 +46,17 @@ class BookingViewSet(viewsets.ModelViewSet):
             return Booking.objects.all()
 
         return Booking.objects.filter(
-            Q(room__hotel__user=user) |
-            Q(apartment__user=user)
+            Q(unit__hotel__user=user) |
+            Q(unit__owner=user)
         ).distinct()
 
     def perform_create(self, serializer):
         """Создание бронирования"""
-        room = serializer.validated_data.get('room')
-        apartment = serializer.validated_data.get('apartment')
+        unit = serializer.validated_data.get('unit')
 
-        if room and room.hotel.user != self.request.user:
+        if unit and unit.user != self.request.user:
             raise ValidationError({
-                'detail': 'Вы не можете бронировать номер в этом отеле'
-            })
-        if apartment and apartment.user != self.request.user:
-            raise ValidationError({
-                'detail': 'Вы не можете бронировать эти апартаменты'
+                'detail': 'Вы не можете бронировать эту единицу'
             })
 
         serializer.save()

@@ -4,31 +4,24 @@ from rest_framework import serializers
 from bookings.serializers import BookingSerializer
 
 
-class RoomAvailabilitySerializer(serializers.Serializer):
-    """Сериализатор для номера с его доступностью."""
+class UnitAvailabilitySerializer(serializers.Serializer):
+    """Сериализатор для бронируемой единицы с её доступностью."""
     id = serializers.IntegerField()
     name = serializers.CharField()
     availability = serializers.DictField(child=serializers.BooleanField())
 
 
 class HotelCalendarSerializer(serializers.Serializer):
-    """Сериализатор для отеля с его номерами и доступностью."""
+    """Сериализатор для отеля с его единицами и доступностью."""
     id = serializers.IntegerField()
     name = serializers.CharField()
-    rooms = RoomAvailabilitySerializer(many=True)
-
-
-class ApartmentAvailabilitySerializer(serializers.Serializer):
-    """Сериализатор для апартаментов с доступностью."""
-    id = serializers.IntegerField()
-    name = serializers.CharField()
-    availability = serializers.DictField(child=serializers.BooleanField())
+    units = UnitAvailabilitySerializer(many=True)
 
 
 class DashboardCalendarSerializer(serializers.Serializer):
     """Главный сериализатор для ответа календаря."""
     hotels = HotelCalendarSerializer(many=True, required=False)
-    apartments = ApartmentAvailabilitySerializer(many=True, required=False)
+    standalone_units = UnitAvailabilitySerializer(many=True, required=False)
 
 
 class SubscriptionStatusSerializer(serializers.Serializer):
@@ -41,8 +34,7 @@ class SubscriptionStatusSerializer(serializers.Serializer):
 
 class ResourceCountsSerializer(serializers.Serializer):
     hotels = serializers.IntegerField()
-    apartments = serializers.IntegerField()
-    rooms = serializers.IntegerField()
+    units = serializers.IntegerField()
     services = serializers.IntegerField()
 
 

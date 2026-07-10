@@ -21,14 +21,12 @@ class Command(BaseCommand):
             'guests',
             # Services
             'services',
-            'room_services',
-            'apartment_services',
-            # Apartments
-            'apartment_prices',
-            'apartments',
+            'unit_services',
+            # Units
+            'unit_prices',
+            'units',
+            'unit_categories',
             # Hotels
-            'room_prices',
-            'rooms',
             'hotels',
             # Accounts
             'transactions',

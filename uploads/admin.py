@@ -17,8 +17,8 @@ class UploadOwnerFilter(admin.SimpleListFilter):
 
         owners = User.objects.filter(
             models.Q(hotels__uploads__isnull=False) |
-            models.Q(hotels__rooms__uploads__isnull=False) |
-            models.Q(apartments__uploads__isnull=False)
+            models.Q(hotels__units__uploads__isnull=False) |
+            models.Q(standalone_units__uploads__isnull=False)
         ).distinct()
 
         return [(owner.id, owner.username) for owner in owners]
@@ -27,8 +27,9 @@ class UploadOwnerFilter(admin.SimpleListFilter):
         if self.value():
             return queryset.filter(
                 models.Q(hotel__user_id=self.value()) |
-                models.Q(room__hotel__user_id=self.value()) |
-                models.Q(apartment__user_id=self.value())
+                models.Q(unit__hotel__user_id=self.value()) |
+                models.Q(unit__owner_id=self.value()) |
+                models.Q(category__hotel__user_id=self.value())
             )
         return queryset
 
@@ -43,9 +44,12 @@ class UploadInline(admin.TabularInline):
 
 @admin.register(Upload)
 class UploadAdmin(admin.ModelAdmin):
-    list_display = ['id', 'get_parent', 'get_owner', 'file_preview', 'media_type', 'order', 'is_main', 'created_at']
-    list_filter = ['media_type', 'is_main', 'created_at', UploadOwnerFilter]
-    search_fields = ['hotel__name', 'room__name', 'apartment__name', 'alt_text']
+    list_display = [
+        'id', 'get_parent', 'get_owner', 'file_preview', 'media_type', 'order',
+        'is_main', 'is_logo', 'created_at'
+    ]
+    list_filter = ['media_type', 'is_main', 'is_logo', 'created_at', UploadOwnerFilter]
+    search_fields = ['hotel__name', 'unit__name', 'category__name', 'alt_text']
     list_display_links = ['id']
     readonly_fields = ['created_at', 'updated_at']
     list_per_page = 20
@@ -54,10 +58,10 @@ class UploadAdmin(admin.ModelAdmin):
     def get_parent(self, obj):
         if obj.hotel:
             return f"Отель: {obj.hotel.name}"
-        elif obj.room:
-            return f"Номер: {obj.room.name}"
-        elif obj.apartment:
-            return f"Апартаменты: {obj.apartment.name}"
+        elif obj.unit:
+            return f"Единица: {obj.unit.name}"
+        elif obj.category:
+            return f"Категория: {obj.category.name}"
         return "-"
 
     get_parent.short_description = 'Привязан к'
@@ -65,10 +69,10 @@ class UploadAdmin(admin.ModelAdmin):
     def get_owner(self, obj):
         if obj.hotel:
             return obj.hotel.user.username
-        elif obj.room:
-            return obj.room.hotel.user.username
-        elif obj.apartment:
-            return obj.apartment.user.username
+        elif obj.unit:
+            return obj.unit.user.username if obj.unit.user else "-"
+        elif obj.category:
+            return obj.category.hotel.user.username
         return "-"
 
     get_owner.short_description = 'Владелец'

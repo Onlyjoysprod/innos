@@ -9,8 +9,8 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, Sp
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
                             PasswordResetRequestView, PasswordResetConfirmView, CustomTokenObtainPairView,
                             LogoutView, ResendConfirmationView)
-from hotels.views import HotelViewSet, RoomViewSet, RoomPriceViewSet
-from apartments.views import ApartmentViewSet, ApartmentPriceViewSet
+from hotels.views import HotelViewSet
+from units.views import UnitViewSet, UnitCategoryViewSet, UnitPriceViewSet
 from services.views import ServiceViewSet
 from bookings.views import GuestViewSet, BookingViewSet
 from uploads.views import UploadViewSet
@@ -28,12 +28,11 @@ router.register(r'transactions', TransactionViewSet, basename='transaction')
 
 # Hotels
 router.register(r'hotels', HotelViewSet)
-router.register(r'rooms', RoomViewSet)
-router.register(r'room-prices', RoomPriceViewSet)
 
-# Apartments
-router.register(r'apartments', ApartmentViewSet)
-router.register(r'apartment-prices', ApartmentPriceViewSet)
+# Units (номера отелей + самостоятельные единицы размещения)
+router.register(r'units', UnitViewSet)
+router.register(r'unit-categories', UnitCategoryViewSet)
+router.register(r'unit-prices', UnitPriceViewSet)
 
 # Services
 router.register(r'services', ServiceViewSet)
