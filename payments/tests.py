@@ -230,3 +230,70 @@ class MinBalanceTopUpTests(APITestCase):
             'payment_type': 'balance', 'amount': '500', 'customer_email': self.user.email,
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
+
+
+class RefundTests(APITestCase):
+    def setUp(self):
+        from accounts.testing_utils import create_manager_user
+        from hotels.models import Hotel
+        from units.models import Unit
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('refund_owner', tariff=self.trial)
+        self.manager = create_manager_user(self.owner, 'refund_manager')
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_refund_provider__',
+            defaults=dict(name='Refund Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+
+    def _payment(self, **kwargs):
+        defaults = dict(
+            user=self.owner, provider=self.provider, amount=1000, payment_type='full',
+            status='paid', customer_email='guest@test.local',
+        )
+        defaults.update(kwargs)
+        return Payment.objects.create(**defaults)
+
+    def test_owner_can_refund_paid_booking_payment(self):
+        payment = self._payment()
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refunded')
+
+    def test_cannot_refund_unpaid_payment(self):
+        payment = self._payment(status='pending')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_cannot_refund_subscription_payment(self):
+        payment = self._payment(payment_type='subscription', booking=None)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_manager_cannot_refund(self):
+        payment = self._payment()
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.manager))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_refund_does_not_touch_balance(self):
+        payment = self._payment()
+        before = self.owner.balance
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.owner.refresh_from_db()
+        self.assertEqual(self.owner.balance, before)

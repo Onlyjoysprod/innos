@@ -47,10 +47,10 @@ class GuestAdmin(admin.ModelAdmin):
 class BookingAdmin(admin.ModelAdmin):
     list_display = [
         'id', 'get_bookable', 'get_owner', 'guest', 'check_in', 'check_out',
-        'guests_count', 'total_price', 'colored_status', 'created_at'
+        'guests_count', 'total_price', 'is_manual', 'source', 'colored_status', 'created_at'
     ]
     list_filter = [
-        'status', 'check_in', 'check_out', 'created_at',
+        'status', 'source', 'is_manual', 'check_in', 'check_out', 'created_at',
         BookingOwnerFilter, BookingUnitFilter,
     ]
     search_fields = [
@@ -66,7 +66,7 @@ class BookingAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('Бронирование', {
-            'fields': ('unit', 'guest', 'check_in', 'check_out', 'guests_count')
+            'fields': ('unit', 'guest', 'check_in', 'check_out', 'guests_count', 'source', 'is_manual')
         }),
         ('Финансы', {
             'fields': ('total_price',)

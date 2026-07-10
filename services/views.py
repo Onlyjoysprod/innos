@@ -15,10 +15,10 @@ class ServiceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if self.request.user.is_superuser:
             return Service.objects.all()
-        return Service.objects.filter(user=self.request.user)
+        return Service.objects.filter(user=self.request.user.effective_owner)
 
     def perform_create(self, serializer):
-        user = self.request.user
+        user = self.request.user.effective_owner
         tariff = user.tariff
 
         if not tariff:

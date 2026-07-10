@@ -47,10 +47,33 @@ class BookingCountsSerializer(serializers.Serializer):
 
 
 class RevenueSerializer(serializers.Serializer):
-    """Выручка от гостей (оплаты броней), без учёта оплаты подписки платформе."""
+    """
+    Выручка владельца, без учёта оплаты подписки платформе.
+
+    total_paid/this_month_paid/pending_amount — деньги, реально прошедшие
+    через сервис (Payment, payment_type in deposit/full).
+
+    manual_bookings_total/manual_bookings_this_month — сумма броней,
+    созданных вручную (гость платит владельцу напрямую, мимо сервиса).
+    Это тоже доход владельца, просто сервис его не видел и не проводил —
+    поэтому фронт может показывать эти суммы отдельным полем (детализация
+    "откуда деньги") и/или включать в общий доход через total_combined.
+
+    total_combined/this_month_combined — сумма двух источников выше, для
+    переключателя "весь доход владельца" vs "доход через сервис".
+
+    commission_from_manual_bookings — зафиксированная (не списанная с
+    баланса) комиссия платформы по ручным броням, см.
+    payments.services.record_manual_booking_commission.
+    """
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
     this_month_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
     pending_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_total = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    total_combined = serializers.DecimalField(max_digits=12, decimal_places=2)
+    this_month_combined = serializers.DecimalField(max_digits=12, decimal_places=2)
+    commission_from_manual_bookings = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
 class DashboardStatsSerializer(serializers.Serializer):

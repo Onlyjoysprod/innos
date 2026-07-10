@@ -42,9 +42,12 @@ class UploadSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         if not (user and user.is_authenticated) or user.is_superuser:
             return
-        self.fields['hotel'].queryset = Hotel.objects.filter(user=user)
-        self.fields['unit'].queryset = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user))
-        self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=user)
+        # Отель/юнит/категория — общие объекты аккаунта (у менеджера видны
+        # через effective_owner); user (аватар) — личный, только свой логин.
+        owner = user.effective_owner
+        self.fields['hotel'].queryset = Hotel.objects.filter(user=owner)
+        self.fields['unit'].queryset = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
+        self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=owner)
         self.fields['user'].queryset = User.objects.filter(pk=user.pk)
 
     def get_file_url(self, obj) -> str | None:

@@ -30,6 +30,10 @@ class PaymentHandler:
         """Обрабатывает вебхук и возвращает обновлённые данные."""
         raise NotImplementedError
 
+    def refund_payment(self, payment):
+        """Запрашивает возврат у провайдера. Должен вернуть dict с ключом success (bool)."""
+        raise NotImplementedError
+
 
 class TestPaymentHandler(PaymentHandler):
     """
@@ -79,6 +83,10 @@ class TestPaymentHandler(PaymentHandler):
             'external_id': external_id,
             'status': status,
         }
+
+    def refund_payment(self, payment):
+        # Имитация: всегда успешно, как и остальные методы этого хендлера.
+        return {'success': True}
 
 
 class BalanceHandler(PaymentHandler):

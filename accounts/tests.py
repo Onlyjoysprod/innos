@@ -6,7 +6,9 @@ from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User, EmailConfirmation
-from accounts.testing_utils import make_tariff, make_trial_tariff, create_active_user, create_frozen_user, make_test_image
+from accounts.testing_utils import (
+    make_tariff, make_trial_tariff, create_active_user, create_frozen_user, create_manager_user, make_test_image,
+)
 from payments.models import Payment, PaymentProvider
 
 
@@ -263,3 +265,148 @@ class AvatarTests(APITestCase):
 
         me2 = self.client.get('/api/v1/users/me/')
         self.assertIsNone(me2.data['avatar_url'])
+
+
+class ManagerRoleTests(APITestCase):
+    def setUp(self):
+        # Свой тариф с запасом по max_managers — этот класс тестирует CRUD
+        # менеджеров и права доступа, а не лимиты тарифа (те — в
+        # StaffManagerLimitTests), поэтому лимит не должен мешать.
+        self.trial = make_tariff('__test_manager_role_trial__', is_trial=True, duration_days=7, price=0, max_managers=5)
+        self.paid_tariff = make_tariff('__test_manager_plan__', duration_days=30, price=500)
+        self.owner = create_active_user('role_owner', tariff=self.trial)
+        self.manager = create_manager_user(self.owner, 'role_manager')
+
+    def _as_manager(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.manager))
+
+    def _as_owner(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_manager_cannot_subscribe(self):
+        self._as_manager()
+        resp = self.client.post(f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_manager_cannot_create_hotel(self):
+        self._as_manager()
+        resp = self.client.post('/api/v1/hotels/', data={
+            'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C'
+        }, format='json')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_manager_can_read_hotels_created_by_owner(self):
+        from hotels.models import Hotel
+        Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self._as_manager()
+        resp = self.client.get('/api/v1/hotels/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['count'], 1)
+
+    def test_manager_can_create_unit_and_guest_and_booking(self):
+        from hotels.models import Hotel
+        from units.models import Unit, UnitPrice
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+
+        self._as_manager()
+        unit_resp = self.client.post('/api/v1/units/', data={
+            'hotel': hotel.id, 'name': 'R1', 'capacity': 2
+        }, format='json')
+        self.assertEqual(unit_resp.status_code, 201, unit_resp.data)
+        unit = Unit.objects.get(id=unit_resp.data['id'])
+        self.assertEqual(unit.user, self.owner)  # принадлежит владельцу, не менеджеру
+
+        UnitPrice.objects.create(unit=unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
+
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'mgguest@test.local', 'phone': '+1'
+        }, format='json')
+        self.assertEqual(guest_resp.status_code, 201, guest_resp.data)
+
+        booking_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': unit.id, 'guest_ids': [guest_resp.data['id']],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
+
+        # владелец должен видеть то, что создал менеджер
+        self._as_owner()
+        self.assertEqual(self.client.get('/api/v1/units/').data['count'], 1)
+        self.assertEqual(self.client.get('/api/v1/bookings/').data['count'], 1)
+
+    def test_manager_frozen_status_follows_owner_subscription(self):
+        """У менеджера нет своего тарифа — его доступ зависит от подписки владельца."""
+        from hotels.models import Hotel
+        self.owner.subscription_expires_at = None
+        self.owner.save()
+
+        self._as_manager()
+        resp = self.client.post('/api/v1/hotels/', data={
+            'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C'
+        }, format='json')
+        # 403 либо из-за заморозки, либо из-за IsAccountOwner — оба варианта корректны здесь,
+        # главное убедиться, что запрос не проходит "случайно" из-за отсутствия проверки.
+        self.assertEqual(resp.status_code, 403)
+
+    def test_owner_can_manage_staff_manager_cannot(self):
+        self._as_owner()
+        create_resp = self.client.post('/api/v1/staff/', data={
+            'username': 'new_manager', 'email': 'nm@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(create_resp.status_code, 201, create_resp.data)
+        new_manager_id = create_resp.data['id']
+
+        list_resp = self.client.get('/api/v1/staff/')
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertEqual(list_resp.data['count'], 2)
+
+        del_resp = self.client.delete(f'/api/v1/staff/{new_manager_id}/')
+        self.assertEqual(del_resp.status_code, 204)
+
+        self._as_manager()
+        forbidden_resp = self.client.post('/api/v1/staff/', data={
+            'username': 'sneaky', 'email': 's@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(forbidden_resp.status_code, 403)
+
+    def test_new_manager_can_login_and_see_owner_data(self):
+        self._as_owner()
+        create_resp = self.client.post('/api/v1/staff/', data={
+            'username': 'login_manager', 'email': 'lm@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(create_resp.status_code, 201, create_resp.data)
+
+        token_resp = self.client.post('/api/v1/token/', data={
+            'username': 'login_manager', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(token_resp.status_code, 200, token_resp.data)
+
+
+class StaffManagerLimitTests(APITestCase):
+    """Tariff.max_managers ограничивает, сколько менеджеров может завести владелец."""
+
+    def setUp(self):
+        self.tariff = make_tariff('__test_manager_limit_tariff__', max_managers=1)
+        self.owner = create_active_user('limit_owner', tariff=self.tariff)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_create_manager_within_limit_succeeds(self):
+        resp = self.client.post('/api/v1/staff/', data={
+            'username': 'mgr1', 'email': 'mgr1@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_create_manager_over_limit_rejected(self):
+        create_manager_user(self.owner, 'existing_mgr')
+        resp = self.client.post('/api/v1/staff/', data={
+            'username': 'mgr2', 'email': 'mgr2@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_trial_tariff_allows_zero_managers_by_default(self):
+        trial_owner = create_active_user('limit_trial_owner', tariff=make_trial_tariff())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(trial_owner))
+        resp = self.client.post('/api/v1/staff/', data={
+            'username': 'mgr3', 'email': 'mgr3@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)

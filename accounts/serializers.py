@@ -16,11 +16,11 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            'id', 'username', 'email', 'phone', 'company_name', 'tariff',
+            'id', 'username', 'email', 'phone', 'company_name', 'role', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
-            'avatar_url', 'balance', 'created_at'
+            'avatar_url', 'balance', 'public_key', 'created_at'
         ]
-        read_only_fields = ['id', 'balance', 'created_at', 'subscription_expires_at']
+        read_only_fields = ['id', 'role', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
 
     def get_is_subscription_active(self, obj) -> bool:
         return obj.has_active_subscription()
@@ -37,6 +37,25 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'email': {'required': False},
         }
+
+
+class StaffCreateSerializer(serializers.ModelSerializer):
+    """Создание менеджера владельцем — без самостоятельной регистрации/подтверждения email."""
+    password = serializers.CharField(
+        write_only=True, required=True, validators=[validate_password], style={'input_type': 'password'}
+    )
+
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'email', 'password']
+
+    def create(self, validated_data):
+        password = validated_data.pop('password')
+        owner = self.context['request'].user
+        manager = User(account_owner=owner, role='manager', is_active=True, **validated_data)
+        manager.set_password(password)
+        manager.save()
+        return manager
 
 
 class ChangePasswordSerializer(serializers.Serializer):

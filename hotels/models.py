@@ -74,7 +74,17 @@ class Hotel(models.Model):
         super().delete(*args, **kwargs)
 
     def _delete_media_folder(self):
-        """Удаляет папку с изображениями отеля"""
+        """
+        Удаляет папку с изображениями отеля разом — это ускоряющая
+        оптимизация только для локального диска, не источник истины: при
+        каскадном удалении каждый Upload и так корректно почистит свой файл
+        через pre_delete-сигнал (uploads/signals.py). На нелокальном
+        хранилище (S3 и т.п.) "директорий" в этом смысле не существует —
+        просто пропускаем, сигнал по каждому файлу отработает сам.
+        """
+        from django.core.files.storage import default_storage, FileSystemStorage
+        if not isinstance(default_storage, FileSystemStorage):
+            return
         try:
             folder_path = os.path.join('media', 'users', str(self.user_id), 'hotels', str(self.id))
             if os.path.exists(folder_path):

@@ -6,8 +6,11 @@ from .models import PaymentProvider, Payment, PlatformCommission
 
 @admin.register(PlatformCommission)
 class PlatformCommissionAdmin(admin.ModelAdmin):
-    list_display = ['name', 'commission_percent', 'commission_fixed', 'is_active', 'is_default', 'created_at']
-    list_filter = ['is_active', 'is_default', 'created_at']
+    list_display = [
+        'name', 'commission_percent', 'commission_fixed',
+        'apply_to_manual_bookings', 'is_active', 'is_default', 'created_at'
+    ]
+    list_filter = ['is_active', 'is_default', 'apply_to_manual_bookings', 'created_at']
     search_fields = ['name', 'description']
     list_display_links = ['name']
     readonly_fields = ['created_at', 'updated_at']
@@ -17,7 +20,7 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
             'fields': ('name', 'description')
         }),
         ('Комиссия', {
-            'fields': ('commission_percent', 'commission_fixed')
+            'fields': ('commission_percent', 'commission_fixed', 'apply_to_manual_bookings')
         }),
         ('Статус', {
             'fields': ('is_active', 'is_default')

@@ -5,13 +5,17 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
+from core.permissions import IsAccountOwner
 from .models import Payment, PaymentProvider
 from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
 from .filters_api import PaymentFilter
 
 
 class PaymentViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated]
+    # Менеджер видит платежи (для операционки — знать, оплачена ли бронь),
+    # но создавать/повторять/отменять/возвращать платежи не может —
+    # IsAccountOwner пропускает только чтение для не-владельца.
+    permission_classes = [permissions.IsAuthenticated, IsAccountOwner]
     filter_backends = [DjangoFilterBackend]
     filterset_class = PaymentFilter
 
@@ -26,7 +30,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Payment.objects.all()
-        return Payment.objects.filter(user=user)
+        return Payment.objects.filter(user=user.effective_owner)
     
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -65,6 +69,24 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
         payment.status = 'canceled'
         payment.save()
+        return Response(PaymentSerializer(payment).data)
+
+    @action(detail=True, methods=['post'])
+    def refund(self, request, pk=None):
+        """
+        Вернуть деньги гостю за оплаченную бронь. Пока поддерживается только
+        для оплаты бронирования (deposit/full) — возврат оплаты подписки
+        семантически сложнее (нужно ли отзывать уже выданные дни доступа?)
+        и не входил в исходный запрос, поэтому явно отклоняется, а не
+        обрабатывается молча неправильно.
+        """
+        payment = self.get_object()
+        if payment.status != 'paid':
+            raise ValidationError({'detail': 'Вернуть можно только оплаченный платёж'})
+        if payment.payment_type not in ['deposit', 'full']:
+            raise ValidationError({'detail': 'Возврат пока поддерживается только для оплаты бронирования'})
+
+        payment.process_refund()
         return Response(PaymentSerializer(payment).data)
 
 

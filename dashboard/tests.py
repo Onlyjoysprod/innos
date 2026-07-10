@@ -54,3 +54,46 @@ class DashboardStatsTests(APITestCase):
         resp = self.client.get('/api/v1/dashboard/upcoming/?days=7')
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.data['check_ins']), 1)
+
+    def test_revenue_separates_manual_bookings_from_service_payments(self):
+        from payments.models import Payment, PaymentProvider
+
+        hotel = Hotel.objects.create(user=self.user, name='H3', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='A', last_name='B', email='rev@test.local', phone='+1'
+        )
+        manual_booking = Booking.objects.create(
+            unit=unit, check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+            is_manual=True, total_price=2000,
+        )
+        BookingGuest.objects.create(booking=manual_booking, guest=guest, is_main=True)
+
+        provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_dashboard_provider__',
+            defaults=dict(name='Dashboard Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+        # Оплата через сервис (обычная бронь, отдельная от ручной).
+        from django.utils import timezone
+        Payment.objects.create(
+            user=self.user, provider=provider, amount=3000,
+            payment_type='full', status='paid', customer_email='rev@test.local',
+            paid_at=timezone.now(),
+        )
+        # Зафиксированная комиссия по ручной брони — не проходит через сервис,
+        # не должна попадать в total_paid.
+        Payment.objects.create(
+            user=self.user, booking=manual_booking, amount=2000, commission=200,
+            amount_after_commission=1800, payment_type='manual', status='paid',
+            customer_email='rev@test.local',
+        )
+
+        resp = self.client.get('/api/v1/dashboard/stats/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(float(resp.data['revenue']['total_paid']), 3000.0)
+        self.assertEqual(float(resp.data['revenue']['manual_bookings_total']), 2000.0)
+        self.assertEqual(float(resp.data['revenue']['manual_bookings_this_month']), 2000.0)
+        self.assertEqual(float(resp.data['revenue']['total_combined']), 5000.0)
+        self.assertEqual(float(resp.data['revenue']['this_month_combined']), 5000.0)
+        self.assertEqual(float(resp.data['revenue']['commission_from_manual_bookings']), 200.0)

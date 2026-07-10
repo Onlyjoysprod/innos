@@ -80,6 +80,8 @@ INSTALLED_APPS = [
     'services',
     'uploads',
     'dashboard',
+    'channels',
+    'widget',
 ]
 
 MIDDLEWARE = [
@@ -225,6 +227,7 @@ REST_FRAMEWORK = {
         'user': '300/min',  # Авторизованные — 300 запросов в минуту
         'register': '3/hour',
         'resend_confirmation': '3/hour',
+        'widget_booking': '10/hour',
     },
 
     'DEFAULT_FILTER_BACKENDS': [

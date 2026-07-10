@@ -161,3 +161,88 @@ class PriceCoverageTests(APITestCase):
             Booking.objects.create(
                 unit=self.unit, guest=guest, check_in='2026-08-01', check_out='2026-08-05', guests_count=1
             )
+
+
+class ManualBookingTests(APITestCase):
+    """Ручная бронь — цена своя, оплата мимо сервиса, опционально комиссия платформы."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('manual_booking_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _guest(self, email):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+        }, format='json')
+        return resp.data['id']
+
+    def test_manual_booking_without_price_coverage_succeeds_with_explicit_total_price(self):
+        # Нет ни одной UnitPrice — обычная бронь была бы отклонена, ручная — нет.
+        guest_id = self._guest('manual1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'total_price': '12345.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['total_price'], '12345.00')
+
+    def test_manual_booking_without_total_price_rejected(self):
+        guest_id = self._guest('manual2@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_manual_booking_charges_commission_when_enabled(self):
+        from payments.models import PlatformCommission
+        commission = PlatformCommission.objects.create(
+            name='__test_manual_commission__', commission_percent=10, commission_fixed=0,
+            is_active=True, apply_to_manual_bookings=True,
+        )
+        self.user.platform_commission = commission
+        self.user.save()
+
+        guest_id = self._guest('manual3@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'total_price': '1000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+        from payments.models import Payment
+        payment = Payment.objects.filter(user=self.user, payment_type='manual').first()
+        self.assertIsNotNone(payment)
+        self.assertEqual(payment.amount, 1000)
+        self.assertEqual(payment.commission, 100)  # 10% от 1000
+        self.assertEqual(payment.amount_after_commission, 900)
+        self.assertEqual(payment.applied_commission_id, commission.id)
+
+        # Комиссия только зафиксирована для будущей сверки — баланс не трогаем.
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.balance, 0)
+
+    def test_manual_booking_no_commission_when_checkbox_disabled(self):
+        from payments.models import PlatformCommission
+        commission = PlatformCommission.objects.create(
+            name='__test_manual_no_commission__', commission_percent=10, commission_fixed=0,
+            is_active=True, apply_to_manual_bookings=False,
+        )
+        self.user.platform_commission = commission
+        self.user.save()
+
+        guest_id = self._guest('manual4@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'total_price': '1000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+        from payments.models import Payment
+        self.assertFalse(Payment.objects.filter(user=self.user, payment_type='manual').exists())

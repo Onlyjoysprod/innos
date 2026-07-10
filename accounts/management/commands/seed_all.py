@@ -5,6 +5,7 @@ from units.models import Unit, UnitCategory, UnitPrice, UnitService
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
 from payments.models import PaymentProvider, Payment, PlatformCommission
+from channels.models import SalesChannel
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from datetime import date, timedelta
@@ -23,6 +24,9 @@ class Command(BaseCommand):
 
         # 2. Создаём платёжных провайдеров
         self.seed_payment_providers()
+
+        # 2.1. Создаём справочник каналов продаж
+        self.seed_sales_channels()
 
         # 3. Создаём суперпользователя (если его нет)
         self.seed_superuser()
@@ -48,6 +52,7 @@ class Command(BaseCommand):
                 'max_hotels': 1,
                 'max_units': 10,
                 'max_services': 20,
+                'max_managers': 0,
                 'price': 0,
                 'duration_days': 7,
                 'is_trial': True,
@@ -60,6 +65,7 @@ class Command(BaseCommand):
                 'max_hotels': 5,
                 'max_units': 50,
                 'max_services': 100,
+                'max_managers': 3,
                 'price': 499,
                 'duration_days': 30,
                 'is_active': True,
@@ -70,6 +76,7 @@ class Command(BaseCommand):
                 'max_hotels': 5,
                 'max_units': 50,
                 'max_services': 100,
+                'max_managers': 3,
                 'price': 2695,
                 'duration_days': 182,
                 'is_active': True,
@@ -80,6 +87,7 @@ class Command(BaseCommand):
                 'max_hotels': 5,
                 'max_units': 50,
                 'max_services': 100,
+                'max_managers': 3,
                 'price': 4790,
                 'duration_days': 365,
                 'is_active': True,
@@ -90,6 +98,7 @@ class Command(BaseCommand):
                 'max_hotels': 20,
                 'max_units': 200,
                 'max_services': 500,
+                'max_managers': 10,
                 'price': 1499,
                 'duration_days': 30,
                 'is_active': True,
@@ -100,6 +109,7 @@ class Command(BaseCommand):
                 'max_hotels': 20,
                 'max_units': 200,
                 'max_services': 500,
+                'max_managers': 10,
                 'price': 8095,
                 'duration_days': 182,
                 'is_active': True,
@@ -110,6 +120,7 @@ class Command(BaseCommand):
                 'max_hotels': 20,
                 'max_units': 200,
                 'max_services': 500,
+                'max_managers': 10,
                 'price': 14390,
                 'duration_days': 365,
                 'is_active': True,
@@ -197,6 +208,23 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f'  ⚠️ PaymentProvider already exists: {provider.name}'))
 
         self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} payment providers created'))
+
+    def seed_sales_channels(self):
+        """Справочник каналов продаж (скелет — реальных интеграций пока нет)"""
+        channels_data = [
+            {'name': 'Яндекс.Путешествия', 'slug': 'yandex-travel', 'is_active': False, 'handler_class': ''},
+            {'name': 'Тестовый канал', 'slug': 'test-channel', 'is_active': True,
+             'handler_class': 'channels.handlers.TestChannelHandler'},
+        ]
+        created_count = 0
+        for data in channels_data:
+            channel, created = SalesChannel.objects.get_or_create(slug=data['slug'], defaults=data)
+            if created:
+                created_count += 1
+                self.stdout.write(self.style.SUCCESS(f'  ✅ SalesChannel created: {channel.name}'))
+            else:
+                self.stdout.write(self.style.WARNING(f'  ⚠️ SalesChannel already exists: {channel.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} sales channels created'))
 
     def seed_superuser(self):
         """Создание суперпользователя"""

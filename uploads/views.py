@@ -22,13 +22,17 @@ class UploadViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return Upload.objects.all()
 
-        # Только медиа, принадлежащие пользователю или его объектам
+        # Аватар — личный, привязан к конкретному логину (request.user), а
+        # не к аккаунту целиком; отель/юнит/категория — общие объекты
+        # аккаунта, видны через effective_owner (свои у менеджера объекты
+        # отсутствуют).
+        owner = user.effective_owner
         return Upload.objects.filter(
             models.Q(user=user) |
-            models.Q(hotel__user=user) |
-            models.Q(unit__hotel__user=user) |
-            models.Q(unit__owner=user) |
-            models.Q(category__hotel__user=user)
+            models.Q(hotel__user=owner) |
+            models.Q(unit__hotel__user=owner) |
+            models.Q(unit__owner=owner) |
+            models.Q(category__hotel__user=owner)
         ).distinct()
 
     @action(detail=False, methods=['get'])

@@ -8,7 +8,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, Sp
 
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
                             PasswordResetRequestView, PasswordResetConfirmView, CustomTokenObtainPairView,
-                            LogoutView, ResendConfirmationView)
+                            LogoutView, ResendConfirmationView, StaffViewSet)
 from hotels.views import HotelViewSet
 from units.views import UnitViewSet, UnitCategoryViewSet, UnitPriceViewSet
 from services.views import ServiceViewSet
@@ -18,11 +18,14 @@ from core.views import PingViewSet
 from dashboard.views import DashboardViewSet
 from payments.views import PaymentViewSet, PaymentProviderViewSet
 from payments.webhooks import payment_webhook
+from channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
+from channels.webhooks import channel_webhook
 
 router = DefaultRouter()
 
 # Accounts
 router.register(r'users', UserViewSet)
+router.register(r'staff', StaffViewSet, basename='staff')
 router.register(r'tariffs', TariffViewSet)
 router.register(r'transactions', TransactionViewSet, basename='transaction')
 
@@ -54,6 +57,11 @@ router.register(r'dashboard', DashboardViewSet, basename='dashboard')
 router.register(r'payments', PaymentViewSet, basename='payment')
 router.register(r'payment-providers', PaymentProviderViewSet, basename='payment-provider')
 
+# Каналы продаж
+router.register(r'sales-channels', SalesChannelViewSet, basename='sales-channel')
+router.register(r'channel-connections', ChannelConnectionViewSet, basename='channel-connection')
+router.register(r'unit-channel-mappings', UnitChannelMappingViewSet, basename='unit-channel-mapping')
+
 # Версионированное API. Схема/докс/админка/вебхук провайдера намеренно
 # остаются вне /v1/ — это инфраструктурные пути, не часть версии бизнес-API
 # (вебхук настраивается один раз у провайдера и не должен меняться от
@@ -82,5 +90,7 @@ urlpatterns = [
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
     path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
+    path('api/channels/webhook/<slug:channel_slug>/<str:public_key>/', channel_webhook, name='channel-webhook'),
+    path('api/widget/', include('widget.urls')),
     path('api/v1/', include(v1_patterns)),
 ]

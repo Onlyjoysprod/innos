@@ -3,7 +3,9 @@
 Общая логика создания платежей, переиспользуемая:
 - в PaymentCreateSerializer (POST /api/payments/)
 - в TariffViewSet.subscribe (POST /api/tariffs/{id}/subscribe/)
-- в будущем автопродлении (accounts/management/commands/check_subscriptions.py)
+- в автопродлении (accounts/management/commands/check_subscriptions.py)
+- в публичном виджете бронирования (widget/views.py) — гость оплачивает
+  бронь без авторизации, но плательщик в Payment всё равно владелец
 """
 from rest_framework.exceptions import ValidationError
 
@@ -54,6 +56,13 @@ def get_tariff_limit_violations(user, tariff):
         violations['services'] = (
             f'У вас {service_count} услуг, тариф "{tariff.name}" '
             f'поддерживает максимум {tariff.max_services}'
+        )
+
+    manager_count = user.staff_members.filter(role='manager').count()
+    if manager_count > tariff.max_managers:
+        violations['managers'] = (
+            f'У вас {manager_count} менеджер(ов), тариф "{tariff.name}" '
+            f'поддерживает максимум {tariff.max_managers}'
         )
 
     return violations
@@ -132,5 +141,99 @@ def create_subscription_payment(user, tariff, provider=None):
     else:
         payment.status = 'pending'
         payment.save()
+
+    return payment
+
+
+def record_manual_booking_commission(booking):
+    """
+    Ручная бронь — гость платит владельцу напрямую, деньги мимо сервиса не
+    проходят. Если у владельца включена комиссия платформы и в ней отмечено
+    "применять к ручным броням" — фиксируем комиссию отдельным Payment
+    (payment_type='manual') по ставке, действующей на момент создания брони
+    (Payment.calculate_commission() сам заполнит commission/amount_after_commission
+    и applied_commission — то же самое, что и для обычных платежей).
+
+    Баланс здесь не трогаем: эти деньги к нам не поступали, поэтому списывать
+    с них комиссию немедленно нечего — она лишь фиксируется для последующей
+    периодической сверки с владельцем (взаиморасчёт — отдельная задача).
+    """
+    from django.utils import timezone
+    from .models import Payment
+
+    owner = booking.unit.user
+    commission = owner.platform_commission
+    if not commission or not commission.is_active or not commission.apply_to_manual_bookings:
+        return None
+
+    booking_guest = booking.booking_guests.filter(is_main=True).select_related('guest').first() or \
+        booking.booking_guests.select_related('guest').first()
+    guest = booking_guest.guest if booking_guest else None
+
+    payment = Payment(
+        user=owner,
+        booking=booking,
+        amount=booking.total_price,
+        payment_type='manual',
+        status='paid',
+        customer_email=guest.email if guest else '',
+        customer_name=guest.get_full_name() if guest else '',
+        customer_phone=guest.phone if guest else '',
+        paid_at=timezone.now(),
+    )
+    payment.calculate_commission()
+    payment.save()
+    return payment
+
+
+def create_widget_booking_payment(booking, payment_type='full', provider=None):
+    """
+    Создаёт платёж за бронь, оформленную гостем через публичный виджет
+    (без авторизации). Плательщик в Payment.user — владелец объекта
+    размещения (booking.unit.user), как и во всех остальных платежах за
+    брони, оформленных владельцем/менеджером напрямую; customer_* поля —
+    контакты гостя. Идемпотентно: повторный вызов для той же брони и того
+    же типа платежа возвращает уже существующий незавершённый платёж.
+    """
+    from .models import Payment, PaymentProvider
+    from .handlers import get_handler
+
+    existing = Payment.objects.filter(
+        booking=booking, payment_type=payment_type, status__in=['created', 'pending']
+    ).first()
+    if existing:
+        return existing
+
+    if not provider:
+        provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
+        if not provider:
+            raise ValidationError({'detail': 'Нет активного провайдера по умолчанию'})
+
+    booking_guest = booking.booking_guests.filter(is_main=True).select_related('guest').first() or \
+        booking.booking_guests.select_related('guest').first()
+    guest = booking_guest.guest if booking_guest else None
+
+    payment = Payment.objects.create(
+        user=booking.unit.user,
+        booking=booking,
+        provider=provider,
+        amount=booking.total_price,
+        payment_type=payment_type,
+        customer_email=guest.email if guest else '',
+        customer_name=guest.get_full_name() if guest else '',
+        customer_phone=guest.phone if guest else '',
+        status='created',
+    )
+    payment.calculate_commission()
+    payment.save()
+
+    handler = get_handler(provider)
+    result = handler.create_payment(payment)
+
+    payment.external_id = result['external_id']
+    payment.payment_url = result['payment_url']
+    payment.external_status = result['external_status']
+    payment.status = 'pending'
+    payment.save()
 
     return payment

@@ -14,12 +14,18 @@ class IsOwner(permissions.BasePermission):
         if request.user.is_superuser:
             return True
 
+        # Менеджер работает с данными своего владельца, а не со своими —
+        # obj.user/obj.hotel.user/obj.unit.user всегда указывает на
+        # владельца, поэтому сравниваем с effective_owner, а не с самим
+        # request.user напрямую.
+        owner = request.user.effective_owner
+
         if hasattr(obj, 'user'):
-            return obj.user == request.user
+            return obj.user == owner
         if hasattr(obj, 'hotel') and hasattr(obj.hotel, 'user'):
-            return obj.hotel.user == request.user
+            return obj.hotel.user == owner
         if hasattr(obj, 'unit') and hasattr(obj.unit, 'user'):
-            return obj.unit.user == request.user
+            return obj.unit.user == owner
 
         return False
 
@@ -33,6 +39,24 @@ class IsOwnerOrReadOnly(permissions.BasePermission):
         if request.method in permissions.SAFE_METHODS:
             return True
         return IsOwner().has_object_permission(request, view, obj)
+
+
+class IsAccountOwner(permissions.BasePermission):
+    """
+    Запись доступна только владельцу аккаунта, не менеджеру — для
+    биллинга (тарифы/платежи/возвраты), создания/удаления отелей и
+    управления самими сотрудниками. Чтение (GET) не ограничивает — это
+    даёт использовать один и тот же класс и там, где нужно закрыть только
+    write (HotelViewSet), и в чисто POST-действиях (subscribe/refund/staff),
+    где эта оговорка ничего не меняет.
+    """
+    message = 'Это действие доступно только владельцу аккаунта.'
+
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        user = request.user
+        return bool(user and user.is_authenticated and (user.is_superuser or user.role == 'owner'))
 
 
 class HasActiveSubscription(permissions.BasePermission):
@@ -49,4 +73,5 @@ class HasActiveSubscription(permissions.BasePermission):
         user = request.user
         if not user or not user.is_authenticated or user.is_superuser:
             return True
-        return user.has_active_subscription()
+        # У менеджера нет своего тарифа/подписки — смотрим на владельца.
+        return user.effective_owner.has_active_subscription()

@@ -86,15 +86,21 @@ class BookingSerializer(serializers.ModelSerializer):
             'id', 'unit', 'unit_data',
             'guest_ids',
             'check_in', 'check_out', 'guests_count',
-            'total_price', 'status', 'comment',
+            'is_manual', 'total_price', 'status', 'comment',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'total_price', 'main_guest', 'guest_data',
+            'id', 'main_guest', 'guest_data',
             'created_at', 'updated_at'
         ]
+        extra_kwargs = {
+            # total_price обычно считается автоматически по UnitPrice — но
+            # для ручных броней (is_manual=True) его можно и нужно указать
+            # явно, т.к. цена в этом случае не обязана совпадать с прайсом.
+            'total_price': {'required': False},
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -102,15 +108,17 @@ class BookingSerializer(serializers.ModelSerializer):
         # Гостя можно привязать к брони, только если он "ваш" (создан вами) —
         # иначе можно было бы подставить чужой guest_id, зная его id.
         # То же самое для unit — иначе можно было бы забронировать чужую
-        # единицу, просто зная её id.
+        # единицу, просто зная её id. Менеджер работает с данными владельца,
+        # поэтому сравниваем через effective_owner, а не request.user напрямую.
         # (request.user.is_authenticated исключает анонимного пользователя,
         # в т.ч. фейковый запрос при генерации OpenAPI-схемы.)
         if request and request.user.is_authenticated and not request.user.is_superuser:
             from django.db.models import Q
             from units.models import Unit
-            self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=request.user)
+            owner = request.user.effective_owner
+            self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
-                Q(hotel__user=request.user) | Q(owner=request.user)
+                Q(hotel__user=owner) | Q(owner=owner)
             )
 
     def get_main_guest(self, obj) -> dict | None:
@@ -160,7 +168,10 @@ class BookingSerializer(serializers.ModelSerializer):
                 'Количество гостей должно быть не менее 1'
             )
 
-        # Проверка: доступность единицы
+        is_manual = data.get('is_manual', getattr(self.instance, 'is_manual', False))
+
+        # Проверка: доступность единицы (актуально всегда, в т.ч. для ручных
+        # броней — физически номер нельзя сдать дважды на одни даты)
         if unit and check_in and check_out and check_out > check_in:
             from .utils import is_available_for_dates, find_unpriced_dates
 
@@ -171,14 +182,21 @@ class BookingSerializer(serializers.ModelSerializer):
 
             # Бронь без цены на какой-то из дней недопустима — единица
             # должна явно продаваться (иметь активный UnitPrice) на весь
-            # запрошенный период, иначе оплата будет 0₽ за эти дни.
-            unpriced = find_unpriced_dates(unit, check_in, check_out)
-            if unpriced:
-                preview = ', '.join(d.isoformat() for d in unpriced[:5])
-                suffix = '...' if len(unpriced) > 5 else ''
-                raise serializers.ValidationError(
-                    f'"{unit.name}" не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
-                )
+            # запрошенный период, иначе оплата будет 0₽ за эти дни. Для
+            # ручных броней не действует — там цена своя, вне прайс-листа.
+            if not is_manual:
+                unpriced = find_unpriced_dates(unit, check_in, check_out)
+                if unpriced:
+                    preview = ', '.join(d.isoformat() for d in unpriced[:5])
+                    suffix = '...' if len(unpriced) > 5 else ''
+                    raise serializers.ValidationError(
+                        f'"{unit.name}" не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
+                    )
+
+        if is_manual and self.instance is None and not data.get('total_price'):
+            raise serializers.ValidationError(
+                {'total_price': 'Для ручной брони нужно указать итоговую цену явно'}
+            )
 
         return data
 
@@ -189,15 +207,15 @@ class BookingSerializer(serializers.ModelSerializer):
         # Извлекаем guest_ids
         guest_ids = validated_data.pop('guest_ids', [])
 
-        # Рассчитываем цену
+        # Рассчитываем цену — только если не задана явно (ручная бронь может
+        # прийти со своей ценой, не совпадающей с прайс-листом по UnitPrice)
         unit = validated_data.get('unit')
-        if unit:
-            total_price = calculate_price_for_period(
+        if unit and not validated_data.get('total_price'):
+            validated_data['total_price'] = calculate_price_for_period(
                 unit,
                 validated_data['check_in'],
                 validated_data['check_out']
             )
-            validated_data['total_price'] = total_price
 
         # Создаём бронирование
         booking = super().create(validated_data)

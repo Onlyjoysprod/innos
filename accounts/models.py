@@ -25,6 +25,11 @@ class Tariff(models.Model):
         help_text='Считает вместе номера отелей и самостоятельные единицы'
     )
     max_services = models.PositiveIntegerField(default=20, verbose_name='Максимум услуг')
+    max_managers = models.PositiveIntegerField(
+        default=0,
+        verbose_name='Максимум менеджеров',
+        help_text='Сколько сотрудников-менеджеров может завести владелец на этом тарифе'
+    )
 
     # Дополнительные возможности
     is_active = models.BooleanField(default=True, verbose_name='Активен')
@@ -51,10 +56,26 @@ class Tariff(models.Model):
 
 class User(AbstractUser):
     """
-    Кастомная модель пользователя (владелец отеля)
+    Кастомная модель пользователя (владелец отеля либо его сотрудник-менеджер)
     """
+    ROLE_CHOICES = [
+        ('owner', 'Владелец'),
+        ('manager', 'Менеджер'),
+    ]
+
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
+
+    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='owner', verbose_name='Роль')
+    account_owner = models.ForeignKey(
+        'self',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='staff_members',
+        verbose_name='Владелец аккаунта (для сотрудника)',
+        help_text='Заполняется только у менеджеров — чей это аккаунт по факту'
+    )
 
     # Юридические/фискальные данные — нужны для чеков 54-ФЗ и реального эквайринга
     legal_name = models.CharField(
@@ -131,6 +152,22 @@ class User(AbstractUser):
         return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())
 
     @property
+    def effective_owner(self):
+        """
+        Чей это аккаунт по факту: сам владелец, либо владелец аккаунта,
+        если это менеджер. Менеджер не имеет собственного тарифа/баланса/
+        подписки — вся работа с данными и проверка подписки должны идти
+        через это свойство, а не напрямую через self.
+        """
+        return self.account_owner or self
+
+    def generate_public_key(self):
+        """Генерирует (перевыпускает) публичный ключ для виджета бронирования."""
+        self.public_key = uuid.uuid4().hex
+        self.save(update_fields=['public_key'])
+        return self.public_key
+
+    @property
     def avatar_url(self):
         upload = self.uploads.filter(media_type='image').first()
         return upload.file.url if upload and upload.file else None
@@ -145,6 +182,7 @@ class Transaction(models.Model):
         ('withdrawal', 'Списание'),
         ('subscription', 'Оплата тарифа'),
         ('refund', 'Возврат'),
+        ('commission', 'Комиссия платформы'),
     ]
 
     user = models.ForeignKey(
@@ -203,7 +241,7 @@ class Transaction(models.Model):
                 user = User.objects.select_for_update().get(pk=self.user_id)
                 if self.transaction_type in ['deposit', 'refund']:
                     user.balance += self.amount
-                elif self.transaction_type in ['withdrawal', 'subscription']:
+                elif self.transaction_type in ['withdrawal', 'subscription', 'commission']:
                     user.balance -= self.amount
                 user.save(update_fields=['balance'])
                 self.user = user

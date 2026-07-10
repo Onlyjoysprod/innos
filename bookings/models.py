@@ -48,6 +48,20 @@ class Booking(models.Model):
         ('canceled', 'Отменено'),
         ('completed', 'Завершено'),
     ]
+    SOURCE_CHOICES = [
+        ('owner', 'Владелец/менеджер'),
+        ('widget', 'Публичный виджет'),
+        ('channel', 'Внешний канал продаж'),
+    ]
+
+    source = models.CharField(
+        max_length=10, choices=SOURCE_CHOICES, default='owner', verbose_name='Источник брони'
+    )
+    is_manual = models.BooleanField(
+        default=False,
+        verbose_name='Создано вручную (без оплаты через сервис)',
+        help_text='Гость платит владельцу напрямую, мимо сервиса — например, привёл своего клиента'
+    )
 
     unit = models.ForeignKey(
         'units.Unit',
@@ -67,6 +81,12 @@ class Booking(models.Model):
     check_out = models.DateField(verbose_name='Дата выезда')
     guests_count = models.PositiveIntegerField(default=1, verbose_name='Количество гостей')
     total_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Итоговая цена')
+    guest_access_token = models.UUIDField(
+        null=True, blank=True, unique=True, default=None,
+        verbose_name='Токен доступа гостя',
+        help_text='Только для броней с публичного виджета (source=widget) — позволяет '
+                   'гостю без авторизации посмотреть/оплатить свою бронь'
+    )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='Статус')
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -94,7 +114,13 @@ class Booking(models.Model):
         дни, что недопустимо. Это страховка на уровне модели: тот же чек уже
         есть в BookingSerializer.validate(), но здесь он защищает и прямое
         создание через ORM/admin/сид-скрипты, минуя API.
+
+        Для ручных броней (is_manual=True) правило не действует — там гость
+        платит владельцу напрямую по своей, не обязательно совпадающей с
+        прайс-листом цене, поэтому отсутствие UnitPrice на эти даты ожидаемо.
         """
+        if self.is_manual:
+            return
         if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
             from .utils import find_unpriced_dates
             unpriced = find_unpriced_dates(self.unit, self.check_in, self.check_out)

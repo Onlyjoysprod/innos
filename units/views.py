@@ -30,10 +30,11 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Unit.objects.all()
-        return Unit.objects.filter(Q(hotel__user=user) | Q(owner=user))
+        owner = user.effective_owner
+        return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
 
     def perform_create(self, serializer):
-        user = self.request.user
+        user = self.request.user.effective_owner
         hotel = serializer.validated_data.get('hotel')
         tariff = user.tariff
 
@@ -68,7 +69,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         if not service_ids:
             raise ValidationError({'detail': 'Необходимо указать service_ids'})
 
-        services = Service.objects.filter(id__in=service_ids, user=request.user)
+        services = Service.objects.filter(id__in=service_ids, user=request.user.effective_owner)
         if len(services) != len(service_ids):
             found_ids = [s.id for s in services]
             missing = [sid for sid in service_ids if sid not in found_ids]
@@ -252,11 +253,11 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return UnitCategory.objects.all()
-        return UnitCategory.objects.filter(hotel__user=user)
+        return UnitCategory.objects.filter(hotel__user=user.effective_owner)
 
     def perform_create(self, serializer):
         hotel = serializer.validated_data.get('hotel')
-        if hotel.user != self.request.user:
+        if hotel.user != self.request.user.effective_owner:
             raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
         serializer.save()
 
@@ -270,4 +271,5 @@ class UnitPriceViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return UnitPrice.objects.all()
-        return UnitPrice.objects.filter(Q(unit__hotel__user=user) | Q(unit__owner=user))
+        owner = user.effective_owner
+        return UnitPrice.objects.filter(Q(unit__hotel__user=owner) | Q(unit__owner=owner))

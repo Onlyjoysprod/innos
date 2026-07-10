@@ -13,6 +13,7 @@ from .serializers import (
     BookingGuestSerializer, BookingServiceSerializer
 )
 from .filters_api import BookingFilter
+from .notifications import notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled
 from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
 from services.models import Service
 
@@ -27,10 +28,13 @@ class GuestViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Guest.objects.all()
-        return Guest.objects.filter(created_by=user)
+        # created_by хранит владельца аккаунта (а не то, кто именно из
+        # команды нажал "создать"), поэтому гостей, добавленных менеджером,
+        # видит весь аккаунт — и владелец, и другие менеджеры.
+        return Guest.objects.filter(created_by=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(created_by=self.request.user.effective_owner)
 
 
 class BookingViewSet(viewsets.ModelViewSet):
@@ -45,21 +49,29 @@ class BookingViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return Booking.objects.all()
 
+        owner = user.effective_owner
         return Booking.objects.filter(
-            Q(unit__hotel__user=user) |
-            Q(unit__owner=user)
+            Q(unit__hotel__user=owner) |
+            Q(unit__owner=owner)
         ).distinct()
 
     def perform_create(self, serializer):
         """Создание бронирования"""
         unit = serializer.validated_data.get('unit')
+        owner = self.request.user.effective_owner
 
-        if unit and unit.user != self.request.user:
+        if unit and unit.user != owner:
             raise ValidationError({
                 'detail': 'Вы не можете бронировать эту единицу'
             })
 
-        serializer.save()
+        booking = serializer.save()
+
+        if booking.is_manual:
+            from payments.services import record_manual_booking_commission
+            record_manual_booking_commission(booking)
+
+        notify_guest_booking_created(booking)
 
     @action(detail=True, methods=['post'])
     def add_guest(self, request, pk=None):
@@ -73,7 +85,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Необходимо указать guest_id'
             })
 
-        guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(created_by=request.user)
+        guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(
+            created_by=request.user.effective_owner
+        )
         try:
             guest = guest_qs.get(id=guest_id)
         except Guest.DoesNotExist:
@@ -137,10 +151,10 @@ class BookingViewSet(viewsets.ModelViewSet):
             })
 
         try:
-            service = Service.objects.get(id=service_id)
+            service = Service.objects.get(id=service_id, user=request.user.effective_owner)
         except Service.DoesNotExist:
             raise ValidationError({
-                'detail': 'Услуга не найдена'
+                'detail': 'Услуга не найдена или не принадлежит вам'
             })
 
         if BookingService.objects.filter(booking=booking, service=service).exists():
@@ -191,6 +205,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         booking.status = 'confirmed'
         booking.save()
+        notify_guest_booking_confirmed(booking)
         return Response({'status': 'confirmed'})
 
     @action(detail=True, methods=['post'])
@@ -199,4 +214,5 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         booking.status = 'canceled'
         booking.save()
+        notify_guest_booking_canceled(booking)
         return Response({'status': 'canceled'})

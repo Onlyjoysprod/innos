@@ -58,6 +58,19 @@ def create_active_user(username, tariff=None, **extra):
     return user
 
 
+def create_manager_user(owner, username, **extra):
+    """Менеджер, привязанный к аккаунту owner (свой логин, чужие данные через effective_owner)."""
+    password = extra.pop('password', 'TestPass123!')
+    email = extra.pop('email', f'{username}@test.local')
+    user = User.objects.create_user(username=username, email=email, password=password, is_active=True)
+    user.account_owner = owner
+    user.role = 'manager'
+    for key, value in extra.items():
+        setattr(user, key, value)
+    user.save()
+    return user
+
+
 def create_frozen_user(username, **extra):
     """Пользователь без активной подписки (для проверки HasActiveSubscription)."""
     password = extra.pop('password', 'TestPass123!')

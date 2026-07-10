@@ -17,7 +17,7 @@ class UnitCategorySerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         if not (user and user.is_authenticated) or user.is_superuser:
             return
-        self.fields['hotel'].queryset = Hotel.objects.filter(user=user)
+        self.fields['hotel'].queryset = Hotel.objects.filter(user=user.effective_owner)
 
 
 class UnitSerializer(serializers.ModelSerializer):
@@ -47,8 +47,9 @@ class UnitSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         if not (user and user.is_authenticated) or user.is_superuser:
             return
-        self.fields['hotel'].queryset = Hotel.objects.filter(user=user)
-        self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=user)
+        owner = user.effective_owner
+        self.fields['hotel'].queryset = Hotel.objects.filter(user=owner)
+        self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=owner)
 
     def get_effective(self, obj) -> dict:
         return {field: obj.get_effective(field) for field in Unit.OVERRIDE_FIELDS}

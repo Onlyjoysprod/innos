@@ -50,7 +50,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if end_date < start_date:
             raise ValidationError({'detail': 'end_date должен быть >= start_date'})
 
-        user = request.user
+        user = request.user.effective_owner
         result = {}
 
         # ---------- Отели и их единицы ----------
@@ -141,7 +141,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         Общая сводка для владельца: статус подписки, счётчики объектов,
         брони по статусам, выручка от гостей (без учёта оплаты подписки).
         """
-        user = request.user
+        user = request.user.effective_owner
 
         counts = {
             'hotels': Hotel.objects.filter(user=user).count(),
@@ -168,12 +168,36 @@ class DashboardViewSet(viewsets.GenericViewSet):
         # Выручка = оплаты броней гостями (deposit/full). Оплата подписки
         # платформе — это расход владельца, а не выручка, поэтому не входит.
         guest_payments = Payment.objects.filter(user=user, payment_type__in=['deposit', 'full'])
+        manual_bookings = bookings_qs.filter(is_manual=True)
+
+        total_paid = guest_payments.filter(status='paid').aggregate(s=Sum('amount'))['s'] or 0
+        this_month_paid = guest_payments.filter(
+            status='paid', paid_at__gte=month_start
+        ).aggregate(s=Sum('amount'))['s'] or 0
+        # Деньги мимо сервиса (гость платит владельцу напрямую) — отдельно от
+        # того, что сервис реально провёл через себя, но всё равно доход
+        # владельца, поэтому нужен и в общей (combined) сумме ниже.
+        manual_bookings_total = manual_bookings.aggregate(s=Sum('total_price'))['s'] or 0
+        manual_bookings_this_month = manual_bookings.filter(
+            created_at__gte=month_start
+        ).aggregate(s=Sum('total_price'))['s'] or 0
+
         revenue = {
-            'total_paid': guest_payments.filter(status='paid').aggregate(s=Sum('amount'))['s'] or 0,
-            'this_month_paid': guest_payments.filter(
-                status='paid', paid_at__gte=month_start
-            ).aggregate(s=Sum('amount'))['s'] or 0,
+            'total_paid': total_paid,
+            'this_month_paid': this_month_paid,
             'pending_amount': guest_payments.filter(status='pending').aggregate(s=Sum('amount'))['s'] or 0,
+            'manual_bookings_total': manual_bookings_total,
+            'manual_bookings_this_month': manual_bookings_this_month,
+            # Общий доход владельца (через сервис + вручную добавленные брони
+            # со своих лидов) — для переключателя на фронте "вся выручка" vs
+            # "только через сервис".
+            'total_combined': total_paid + manual_bookings_total,
+            'this_month_combined': this_month_paid + manual_bookings_this_month,
+            # Зафиксированная (но не списанная с баланса) комиссия по ручным
+            # броням — см. payments.services.record_manual_booking_commission.
+            'commission_from_manual_bookings': Payment.objects.filter(
+                user=user, payment_type='manual', status='paid'
+            ).aggregate(s=Sum('commission'))['s'] or 0,
         }
 
         expires_at = user.subscription_expires_at
@@ -208,7 +232,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if days <= 0:
             raise ValidationError({'detail': 'days должен быть положительным числом'})
 
-        user = request.user
+        user = request.user.effective_owner
         today = timezone.now().date()
         horizon = today + timedelta(days=days)
 

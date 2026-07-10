@@ -119,6 +119,14 @@ class PlatformCommission(models.Model):
         default=False,
         verbose_name='По умолчанию'
     )
+    apply_to_manual_bookings = models.BooleanField(
+        default=False,
+        verbose_name='Применять к вручную созданным броням',
+        help_text='Если включено — при создании ручной брони (без оплаты через сервис) '
+                   'комиссия фиксируется отдельным платежом (Payment, payment_type=manual) '
+                   'по текущей ставке, без немедленного списания с баланса — взаиморасчёт '
+                   'происходит при периодической сверке с владельцем'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -154,6 +162,7 @@ class Payment(models.Model):
         ('deposit', 'Предоплата за бронирование'),
         ('full', 'Полная оплата бронирования'),
         ('subscription', 'Оплата подписки'),
+        ('manual', 'Ручная бронь (комиссия к учёту, без движения денег через сервис)'),
     ]
 
     # Связи
@@ -347,6 +356,18 @@ class Payment(models.Model):
             if self.provider_id and self.provider.slug == 'balance':
                 self._deduct_from_balance()
             self._activate_subscription()
+
+    def process_refund(self):
+        """
+        Возвращает деньги гостю через провайдера, у которого была принята
+        оплата. Деньги гостя не проходят через баланс платформы (симметрично
+        тому, что mark_as_paid() их туда для deposit/full и не заводил),
+        поэтому Transaction здесь не создаётся.
+        """
+        from .handlers import get_handler
+        get_handler(self.provider).refund_payment(self)
+        self.status = 'refunded'
+        self.save()
 
     def _activate_subscription(self):
         """Продлевает подписку пользователя на срок оплаченного тарифа"""

@@ -24,14 +24,15 @@ class UploadMixin:
         return 'image'  # по умолчанию, если расширение не распознано
 
     def _is_owner(self, obj, user):
-        """Проверяет, является ли пользователь владельцем объекта."""
+        """Проверяет, является ли пользователь владельцем объекта (или его менеджером)."""
         if user.is_superuser:
             return True
+        owner = user.effective_owner
         # Определяем владельца в зависимости от модели
         if hasattr(obj, 'user'):
-            return obj.user == user
+            return obj.user == owner
         if hasattr(obj, 'hotel') and hasattr(obj.hotel, 'user'):
-            return obj.hotel.user == user
+            return obj.hotel.user == owner
         return False
 
     @action(detail=True, methods=['get', 'post'], url_path='media')

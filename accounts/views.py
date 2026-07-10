@@ -23,13 +23,14 @@ from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle
+from core.permissions import IsAccountOwner
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
-    CustomTokenObtainPairSerializer, ResendConfirmationSerializer,
+    CustomTokenObtainPairSerializer, ResendConfirmationSerializer, StaffCreateSerializer,
 )
 import uuid
 from django.utils import timezone
@@ -83,6 +84,15 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         serializer = self.get_serializer(request.user)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['post'], url_path='me/public-key', permission_classes=[IsAuthenticated, IsAccountOwner])
+    def public_key(self, request):
+        """
+        Сгенерировать (перевыпустить) публичный ключ для виджета
+        бронирования. Старый ключ перестаёт работать сразу же.
+        """
+        key = request.user.generate_public_key()
+        return Response({'public_key': key})
 
     def perform_create(self, serializer):
         """
@@ -172,6 +182,39 @@ class UserViewSet(viewsets.ModelViewSet):
         return Response({"detail": "Пароль успешно изменён"})
 
 
+class StaffViewSet(viewsets.ModelViewSet):
+    """
+    Управление менеджерами текущего владельца. Доступно только владельцу
+    (не менеджеру — иначе менеджер мог бы завести себе замену/сообщника).
+    Менеджер заводится владельцем напрямую (логин+пароль сразу активны) —
+    это не самостоятельная регистрация, поэтому без email-подтверждения.
+    """
+    permission_classes = [IsAuthenticated, IsAccountOwner]
+    http_method_names = ['get', 'post', 'delete']
+
+    def get_serializer_class(self):
+        if self.action == 'create':
+            return StaffCreateSerializer
+        return UserSerializer
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return User.objects.none()
+        return User.objects.filter(account_owner=self.request.user)
+
+    def perform_create(self, serializer):
+        owner = self.request.user
+        tariff = owner.tariff
+        if tariff:
+            manager_count = User.objects.filter(account_owner=owner, role='manager').count()
+            if manager_count >= tariff.max_managers:
+                raise ValidationError({
+                    'detail': f'Вы достигли лимита менеджеров по вашему тарифу "{tariff.name}". '
+                              f'Максимум: {tariff.max_managers}.'
+                })
+        serializer.save()
+
+
 class CustomTokenObtainPairView(TokenObtainPairView):
     """
     Логин по JWT с поддержкой блокировки через django-axes
@@ -211,7 +254,7 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = TariffSerializer
     permission_classes = [IsAuthenticated]
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAccountOwner])
     def subscribe(self, request, pk=None):
         """
         Оформить/продлить подписку на данный тариф.
@@ -277,7 +320,7 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Transaction.objects.all()
-        return Transaction.objects.filter(user=user)
+        return Transaction.objects.filter(user=user.effective_owner)
 
 
 class RegisterView(generics.CreateAPIView):

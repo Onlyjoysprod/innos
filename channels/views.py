@@ -1,0 +1,51 @@
+# channels/views.py
+
+from rest_framework import viewsets
+from rest_framework.permissions import IsAuthenticated
+from core.permissions import IsAccountOwner
+from .models import SalesChannel, ChannelConnection, UnitChannelMapping
+from .serializers import SalesChannelSerializer, ChannelConnectionSerializer, UnitChannelMappingSerializer
+
+
+class SalesChannelViewSet(viewsets.ReadOnlyModelViewSet):
+    """Справочник доступных типов каналов продаж."""
+    permission_classes = [IsAuthenticated]
+    queryset = SalesChannel.objects.filter(is_active=True)
+    serializer_class = SalesChannelSerializer
+
+
+class ChannelConnectionViewSet(viewsets.ModelViewSet):
+    """
+    Подключение канала продаж — учётные данные и настройки аккаунта,
+    поэтому доступно только владельцу, не менеджеру.
+    """
+    serializer_class = ChannelConnectionSerializer
+    permission_classes = [IsAuthenticated, IsAccountOwner]
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return ChannelConnection.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return ChannelConnection.objects.all()
+        return ChannelConnection.objects.filter(user=user.effective_owner)
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user.effective_owner)
+
+
+class UnitChannelMappingViewSet(viewsets.ModelViewSet):
+    """
+    Привязка конкретных единиц к каналу — операционная настройка, доступна
+    и менеджеру (в отличие от самого подключения канала с его ключами API).
+    """
+    serializer_class = UnitChannelMappingSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return UnitChannelMapping.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return UnitChannelMapping.objects.all()
+        return UnitChannelMapping.objects.filter(connection__user=user.effective_owner)

@@ -36,12 +36,30 @@ def delete_upload_file_on_delete(sender, instance, **kwargs):
     instance.delete(), так и при bulk-удалении (queryset.delete()) и при
     каскадном удалении родителя (Hotel/Unit/UnitCategory/User) — а обычный
     delete() модели в этих случаях Django не вызывает.
+
+    instance.file.path работает только на локальном хранилище (у S3 и
+    подобных нет понятия абсолютного пути — .path бросает
+    NotImplementedError/ValueError). Раньше это исключение попадало в общий
+    try/except ниже и тихо прерывало весь обработчик ДО удаления файла —
+    на нелокальном хранилище файл вообще не удалялся бы. Поэтому .path
+    получаем отдельно и необязательно: сам файл удаляем всегда (это уже
+    идёт через Storage API и от бэкенда не зависит), а уборку пустых папок
+    делаем только если путь удалось получить.
     """
     if not instance.file:
         return
     try:
         file_path = instance.file.path
+    except (NotImplementedError, ValueError):
+        file_path = None
+
+    try:
         instance.file.delete(save=False)
-        _remove_empty_dirs(os.path.dirname(file_path))
     except Exception:
         pass
+
+    if file_path:
+        try:
+            _remove_empty_dirs(os.path.dirname(file_path))
+        except Exception:
+            pass
