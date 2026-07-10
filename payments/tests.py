@@ -1,8 +1,11 @@
+from decimal import Decimal
+
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_tariff, make_trial_tariff, create_active_user
 from payments.models import Payment, PaymentProvider
+from payments.services import create_subscription_payment
 
 
 def auth_header(user):
@@ -78,3 +81,152 @@ class PaymentCancelTests(APITestCase):
         )
         resp = self.client.post(f'/api/v1/payments/{payment.id}/cancel/')
         self.assertEqual(resp.status_code, 400)
+
+
+class BalanceTopUpTests(APITestCase):
+    """Регресс: пополнение баланса раньше начислялось дважды (см. Transaction.save())."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        PaymentProvider.objects.get_or_create(
+            slug='__test_topup_provider__',
+            defaults=dict(name='Topup Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        # Загружаем через queryset, а не берём объект из get_or_create напрямую —
+        # иначе commission_percent/commission_fixed останутся обычным int/Decimal
+        # вперемешку и self.provider.commission_percent / 100 даст float, а не Decimal.
+        self.provider = PaymentProvider.objects.get(slug='__test_topup_provider__')
+        self.user = create_active_user('topupper', tariff=self.trial)
+
+    def test_balance_credited_exactly_once(self):
+        before = self.user.balance
+        payment = Payment.objects.create(
+            user=self.user, provider=self.provider, amount=Decimal('100'), payment_type='balance',
+            status='created', customer_email=self.user.email,
+        )
+        payment.calculate_commission()
+        payment.save()
+        payment.mark_as_paid()
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.balance, before + payment.amount_after_commission)
+
+
+class SubscriptionBalancePaymentTests(APITestCase):
+    """Оплата/автопродление тарифа с баланса, когда средств достаточно."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.paid_tariff = make_tariff('__test_balance_plan__', duration_days=30, price=500)
+        PaymentProvider.objects.get_or_create(
+            slug='balance',
+            defaults=dict(name='Баланс', config={}, is_active=True, is_default=False,
+                          commission_percent=0, commission_fixed=0,
+                          handler_class='payments.handlers.BalanceHandler')
+        )
+        self.gateway, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_gateway__',
+            defaults=dict(name='Test Gateway', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+
+    def test_subscribe_pays_from_balance_when_sufficient(self):
+        user = create_active_user('rich_user', tariff=self.trial, balance=Decimal('1000'))
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+
+        resp = self.client.post(f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['status'], 'paid')
+        self.assertEqual(resp.data['provider']['slug'], 'balance')
+
+        user.refresh_from_db()
+        self.assertEqual(user.balance, Decimal('500'))
+        self.assertEqual(user.tariff_id, self.paid_tariff.id)
+        self.assertTrue(user.has_active_subscription())
+
+    def test_subscribe_falls_back_to_gateway_when_balance_insufficient(self):
+        user = create_active_user('poor_user', tariff=self.trial, balance=Decimal('10'))
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+
+        resp = self.client.post(f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['status'], 'pending')
+        self.assertNotEqual(resp.data['provider']['slug'], 'balance')
+
+        user.refresh_from_db()
+        self.assertEqual(user.balance, Decimal('10'))  # ничего не списано, ждём внешнюю оплату
+
+    def test_explicit_provider_bypasses_balance_priority(self):
+        user = create_active_user('explicit_user', tariff=self.trial, balance=Decimal('1000'))
+        payment = create_subscription_payment(user, self.paid_tariff, provider=self.gateway)
+        self.assertEqual(payment.provider_id, self.gateway.id)
+        self.assertEqual(payment.status, 'pending')
+
+    def test_subscribe_endpoint_accepts_explicit_provider_id(self):
+        """Фронт должен иметь возможность явно выбрать способ оплаты, а не только полагаться на авто-приоритет баланса."""
+        user = create_active_user('choosy_user', tariff=self.trial, balance=Decimal('1000'))
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+
+        resp = self.client.post(
+            f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/', data={'provider_id': self.gateway.id}, format='json'
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['provider']['id'], self.gateway.id)
+        self.assertEqual(resp.data['status'], 'pending')
+
+        user.refresh_from_db()
+        self.assertEqual(user.balance, Decimal('1000'))  # баланс не тронут — явно выбрали шлюз
+
+    def test_subscribe_rejects_unknown_provider_id(self):
+        user = create_active_user('bad_provider_user', tariff=self.trial, balance=Decimal('1000'))
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+        resp = self.client.post(
+            f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/', data={'provider_id': 999999}, format='json'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+
+class SubscriptionCommissionTests(APITestCase):
+    """Комиссия (эквайринга и платформы) не должна применяться к оплате тарифа."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.paid_tariff = make_tariff('__test_commission_plan__', duration_days=30, price=1000)
+        PaymentProvider.objects.get_or_create(
+            slug='__test_commission_provider__',
+            defaults=dict(name='Commission Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('10'), commission_fixed=Decimal('50'), handler_class='')
+        )
+        self.user = create_active_user('commission_user', tariff=self.trial)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_subscription_payment_has_zero_commission_despite_provider_fees(self):
+        resp = self.client.post(f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(Decimal(resp.data['commission']), Decimal('0'))
+        self.assertEqual(Decimal(resp.data['amount_after_commission']), Decimal(str(self.paid_tariff.price)))
+
+
+class MinBalanceTopUpTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        PaymentProvider.objects.get_or_create(
+            slug='__test_min_topup_provider__',
+            defaults=dict(name='Min Topup Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.user = create_active_user('min_topup_user', tariff=self.trial)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_topup_below_minimum_rejected(self):
+        resp = self.client.post('/api/v1/payments/', data={
+            'payment_type': 'balance', 'amount': '100', 'customer_email': self.user.email,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_topup_at_minimum_accepted(self):
+        resp = self.client.post('/api/v1/payments/', data={
+            'payment_type': 'balance', 'amount': '500', 'customer_email': self.user.email,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)

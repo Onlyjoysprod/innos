@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -304,6 +305,14 @@ class Payment(models.Model):
         """
         Рассчитывает комиссии для платежа
         """
+        if self.payment_type == 'subscription':
+            # Оплата тарифа — платёж владельца отеля напрямую платформе, а не
+            # оплата гостя за бронь, с которой платформа берёт свой процент.
+            # Комиссии (эквайринга/платформы) здесь неприменимы.
+            self.commission = Decimal('0')
+            self.amount_after_commission = self.amount
+            return self.amount_after_commission
+
         # 1. Комиссия эквайринга
         provider_commission = 0
         if self.provider:
@@ -335,6 +344,8 @@ class Payment(models.Model):
         elif self.payment_type in ['deposit', 'full']:
             self._process_booking_payment()
         elif self.payment_type == 'subscription':
+            if self.provider_id and self.provider.slug == 'balance':
+                self._deduct_from_balance()
             self._activate_subscription()
 
     def _activate_subscription(self):
@@ -348,20 +359,40 @@ class Payment(models.Model):
         ) else now
         user.subscription_expires_at = base + timedelta(days=self.tariff.duration_days)
         user.tariff = self.tariff
-        user.save()
+        # update_fields обязателен: self.user — закэшированный объект, который
+        # мог отстать от БД (например _deduct_from_balance() уже списал баланс
+        # через отдельный Transaction) — save() без update_fields перезаписал
+        # бы и это устаревшим значением.
+        user.save(update_fields=['subscription_expires_at', 'tariff'])
 
     def _add_balance_to_user(self):
-        """Пополнение баланса пользователя"""
+        """
+        Пополнение баланса пользователя. Сам баланс меняет Transaction.save() —
+        здесь его трогать нельзя, иначе получится двойное начисление.
+        """
         from accounts.models import Transaction
-
-        self.user.balance += self.amount_after_commission
-        self.user.save()
 
         Transaction.objects.create(
             user=self.user,
             amount=self.amount_after_commission,
             transaction_type='deposit',
             description=f'Пополнение баланса через {self.provider} (платёж #{self.id})'
+        )
+
+    def _deduct_from_balance(self):
+        """
+        Списывает полную стоимость тарифа с баланса (оплата через провайдера
+        «Баланс», см. payments.services.create_subscription_payment). Именно
+        self.amount, а не amount_after_commission — комиссия эквайринга здесь
+        не при чём, с баланса просто списывается цена тарифа целиком.
+        """
+        from accounts.models import Transaction
+
+        Transaction.objects.create(
+            user=self.user,
+            amount=self.amount,
+            transaction_type='subscription',
+            description=f'Оплата тарифа "{self.tariff.name if self.tariff else "-"}" с баланса (платёж #{self.id})'
         )
 
     def _process_booking_payment(self):

@@ -81,6 +81,28 @@ class TestPaymentHandler(PaymentHandler):
         }
 
 
+class BalanceHandler(PaymentHandler):
+    """
+    Оплата с баланса пользователя. К моменту вызова наличие достаточной
+    суммы уже проверено в payments.services.create_subscription_payment,
+    поэтому реального внешнего провайдера не требуется — платёж считается
+    оплаченным сразу же, без ссылки на оплату и без вебхука.
+    """
+
+    def create_payment(self, payment):
+        return {
+            'external_id': f'balance_{uuid.uuid4().hex[:12]}',
+            'payment_url': None,
+            'external_status': 'paid',
+        }
+
+    def get_payment_status(self, external_id):
+        return 'paid'
+
+    def process_webhook(self, request):
+        raise NotImplementedError('У оплаты с баланса нет вебхука — платёж завершается синхронно')
+
+
 def get_handler(provider):
     """Возвращает экземпляр обработчика для провайдера."""
     if not provider.handler_class:

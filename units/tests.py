@@ -4,7 +4,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, make_tariff, create_active_user, make_test_image
 from hotels.models import Hotel
-from units.models import Unit, UnitCategory
+from units.models import Unit, UnitCategory, UnitPrice
 from uploads.models import Upload
 
 
@@ -146,6 +146,7 @@ class BookingOnUnitTests(APITestCase):
         self.standalone_unit = Unit.objects.create(
             owner=self.user, name='Standalone', capacity=2, city='C', address='A', country='C'
         )
+        UnitPrice.objects.create(unit=self.standalone_unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _create_booking(self, email='guest@test.local'):

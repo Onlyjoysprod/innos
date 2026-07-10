@@ -3,7 +3,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, create_active_user
 from hotels.models import Hotel
-from units.models import Unit
+from units.models import Unit, UnitPrice
 from bookings.models import Guest
 
 
@@ -43,6 +43,7 @@ class GuestOwnershipTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        UnitPrice.objects.create(unit=unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
             'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al@test.local', 'phone': '+1'
@@ -83,6 +84,7 @@ class GuestOwnershipTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H3', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
+        UnitPrice.objects.create(unit=unit, start_date='2026-10-01', end_date='2026-10-05', price=1000)
         own_guest = self.client.post('/api/v1/guests/', data={
             'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
         }, format='json').data
@@ -100,3 +102,62 @@ class GuestOwnershipTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         resp = self.client.post(f'/api/v1/bookings/{booking_id}/add_guest/', data={'guest_id': foreign_guest.id}, format='json')
         self.assertEqual(resp.status_code, 400)
+
+
+class PriceCoverageTests(APITestCase):
+    """Единица должна явно продаваться (иметь UnitPrice) на весь период — иначе бронь 0₽ недопустима."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('pricer', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _guest(self, email):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+        }, format='json')
+        return resp.data['id']
+
+    def test_booking_rejected_when_no_price_at_all(self):
+        guest_id = self._guest('g1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('не продаётся', str(resp.data))
+
+    def test_booking_rejected_when_partially_priced(self):
+        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-01', end_date='2026-08-02', price=1000)
+        guest_id = self._guest('g2@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_booking_accepted_when_fully_covered_by_multiple_ranges(self):
+        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-01', end_date='2026-08-02', price=5000)
+        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-03', end_date='2026-08-04', price=6000)
+        guest_id = self._guest('g3@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(float(resp.data['total_price']), 22000.0)
+
+    def test_direct_orm_creation_also_blocked_without_price(self):
+        """Модельный clean() — страховка и для создания в обход API (ORM/admin/сид-скрипты)."""
+        from django.core.exceptions import ValidationError
+        from bookings.models import Booking
+
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='X', last_name='Y', email='xy@test.local', phone='+1'
+        )
+        with self.assertRaises(ValidationError):
+            Booking.objects.create(
+                unit=self.unit, guest=guest, check_in='2026-08-01', check_out='2026-08-05', guests_count=1
+            )

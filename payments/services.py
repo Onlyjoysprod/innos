@@ -16,6 +16,12 @@ def get_pending_subscription_payment(user):
     ).first()
 
 
+def get_balance_provider():
+    """Псевдо-провайдер «Баланс» (payments.handlers.BalanceHandler), если засеян."""
+    from .models import PaymentProvider
+    return PaymentProvider.objects.filter(slug='balance', is_active=True).first()
+
+
 def get_tariff_limit_violations(user, tariff):
     """
     Проверяет, укладывается ли текущее количество объектов пользователя
@@ -55,15 +61,20 @@ def get_tariff_limit_violations(user, tariff):
 
 def create_subscription_payment(user, tariff, provider=None):
     """
-    Создаёт платёж за подписку на тариф и инициирует его у провайдера
-    (сейчас — TestPaymentHandler-заглушка). Общая точка входа для
-    ручной оплаты (subscribe) и будущего автопродления.
+    Создаёт платёж за подписку на тариф и инициирует его у провайдера.
+    Общая точка входа для ручной оплаты (subscribe) и автопродления
+    (accounts/management/commands/check_subscriptions.py).
 
     Идемпотентно по отношению к уже существующему неоплаченному платежу:
     - за тот же тариф — просто возвращает его же (например, пользователь
       потерял ссылку на оплату и повторно нажал "оформить подписку");
     - за другой тариф — отклоняет с указанием, что сначала нужно отменить
       старый платёж через POST /api/payments/{id}/cancel/.
+
+    Если провайдер не задан явно и на балансе пользователя достаточно
+    средств — платёж автоматически проводится через провайдера «Баланс»
+    (без внешнего эквайринга и без ссылки на оплату). Вызывающий код может
+    принудительно указать конкретный provider, чтобы обойти это поведение.
     """
     from .models import Payment, PaymentProvider
     from .handlers import get_handler
@@ -85,6 +96,9 @@ def create_subscription_payment(user, tariff, provider=None):
             'detail': f'Тариф "{tariff.name}" не подходит: текущее количество объектов превышает его лимиты.',
             'limits_exceeded': violations,
         })
+
+    if not provider and user.balance >= tariff.price:
+        provider = get_balance_provider()
 
     if not provider:
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
@@ -109,7 +123,14 @@ def create_subscription_payment(user, tariff, provider=None):
     payment.external_id = result['external_id']
     payment.payment_url = result['payment_url']
     payment.external_status = result['external_status']
-    payment.status = 'pending'
     payment.save()
+
+    if result['external_status'] == 'paid':
+        # Баланс: сумма уже проверена как достаточная, платёж завершается
+        # сразу же — ждать вебхука не от кого.
+        payment.mark_as_paid()
+    else:
+        payment.status = 'pending'
+        payment.save()
 
     return payment

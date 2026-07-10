@@ -161,11 +161,23 @@ class BookingSerializer(serializers.ModelSerializer):
             )
 
         # Проверка: доступность единицы
-        if unit:
-            from .utils import is_available_for_dates
+        if unit and check_in and check_out and check_out > check_in:
+            from .utils import is_available_for_dates, find_unpriced_dates
+
             if not is_available_for_dates(unit, check_in, check_out, self.instance):
                 raise serializers.ValidationError(
                     f'"{unit.name}" занята на выбранные даты'
+                )
+
+            # Бронь без цены на какой-то из дней недопустима — единица
+            # должна явно продаваться (иметь активный UnitPrice) на весь
+            # запрошенный период, иначе оплата будет 0₽ за эти дни.
+            unpriced = find_unpriced_dates(unit, check_in, check_out)
+            if unpriced:
+                preview = ', '.join(d.isoformat() for d in unpriced[:5])
+                suffix = '...' if len(unpriced) > 5 else ''
+                raise serializers.ValidationError(
+                    f'"{unit.name}" не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
                 )
 
         return data

@@ -172,6 +172,16 @@ class Command(BaseCommand):
                 },
                 'handler_class': 'payments.handlers.TinkoffHandler'
             },
+            {
+                'name': 'Баланс',
+                'is_active': True,
+                'is_default': False,
+                'slug': 'balance',
+                'commission_percent': 0,
+                'commission_fixed': 0,
+                'config': {},
+                'handler_class': 'payments.handlers.BalanceHandler'
+            },
         ]
 
         created_count = 0

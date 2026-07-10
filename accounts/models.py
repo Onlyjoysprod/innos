@@ -1,6 +1,7 @@
 import uuid
 from django.core.validators import RegexValidator
 from django.db import models
+from django.db import transaction as db_transaction
 from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
 from datetime import timedelta
@@ -184,17 +185,31 @@ class Transaction(models.Model):
 
     def save(self, *args, **kwargs):
         """
-        Переопределяем save для автоматического обновления баланса пользователя
+        Переопределяем save для автоматического обновления баланса пользователя.
+
+        Это единственное место, где меняется User.balance — вызывающий код
+        (Payment._add_balance_to_user/_deduct_from_balance, admin) должен
+        только создавать Transaction, а не менять baланс самостоятельно,
+        иначе баланс задвоится (баг, который был здесь раньше).
+
+        select_for_update() блокирует строку пользователя на время операции:
+        без этого два одновременных изменения баланса (например вебхук
+        оплаты и cron автопродления, сработавшие в одну секунду) могут
+        потерять одно из них — оба прочитают один и тот же баланс, оба
+        прибавят свою сумму к нему и один из результатов перезапишет другой.
         """
         if self.pk is None:  # Только для новых транзакций
-            if self.transaction_type in ['deposit', 'refund']:
-                # Пополнение или возврат — увеличиваем баланс
-                self.user.balance += self.amount
-            elif self.transaction_type in ['withdrawal', 'subscription']:
-                # Списание или оплата тарифа — уменьшаем баланс
-                self.user.balance -= self.amount
-            self.user.save()
-        super().save(*args, **kwargs)
+            with db_transaction.atomic():
+                user = User.objects.select_for_update().get(pk=self.user_id)
+                if self.transaction_type in ['deposit', 'refund']:
+                    user.balance += self.amount
+                elif self.transaction_type in ['withdrawal', 'subscription']:
+                    user.balance -= self.amount
+                user.save(update_fields=['balance'])
+                self.user = user
+                super().save(*args, **kwargs)
+        else:
+            super().save(*args, **kwargs)
 
 
 class EmailConfirmation(models.Model):

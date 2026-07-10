@@ -228,16 +228,32 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
         - текущее количество отелей/апартаментов/номеров/услуг превышает
           лимиты выбранного тарифа (сменить тариф на меньший нельзя, пока
           не приведёте количество объектов в соответствие).
+
+        Способ оплаты — необязательное поле `provider_id`. Если не указан,
+        сервер сам выбирает: спишет с баланса, если средств достаточно,
+        иначе — тестовый провайдер по умолчанию. Фронт должен предлагать
+        пользователю явный выбор (в том числе провайдера «Баланс», если
+        баланса хватает на выбранный тариф) и передавать выбранный
+        provider_id — список активных провайдеров: GET /api/v1/payment-providers/.
         """
         tariff = self.get_object()
         if tariff.is_trial:
             raise ValidationError({'detail': 'Пробный тариф назначается автоматически при регистрации'})
 
+        from payments.models import PaymentProvider
         from payments.serializers import PaymentSerializer
         from payments.services import create_subscription_payment, get_pending_subscription_payment
 
+        provider = None
+        provider_id = request.data.get('provider_id')
+        if provider_id:
+            try:
+                provider = PaymentProvider.objects.get(pk=provider_id, is_active=True)
+            except PaymentProvider.DoesNotExist:
+                raise ValidationError({'detail': 'Провайдер не найден или неактивен'})
+
         already_pending = get_pending_subscription_payment(request.user)
-        payment = create_subscription_payment(request.user, tariff)
+        payment = create_subscription_payment(request.user, tariff, provider=provider)
         is_existing = already_pending is not None and already_pending.id == payment.id
         response_status = status.HTTP_200_OK if is_existing else status.HTTP_201_CREATED
         return Response(PaymentSerializer(payment).data, status=response_status)

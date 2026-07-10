@@ -3,7 +3,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, create_active_user
 from hotels.models import Hotel
-from units.models import Unit
+from units.models import Unit, UnitPrice
 from bookings.models import Guest, Booking, BookingGuest
 
 
@@ -28,6 +28,7 @@ class DashboardStatsTests(APITestCase):
     def test_stats_reflects_created_objects_and_bookings(self):
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        UnitPrice.objects.create(unit=unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
         guest = Guest.objects.create(created_by=self.user, first_name='A', last_name='B', email='ab@test.local', phone='+1')
         booking = Booking.objects.create(unit=unit, check_in='2026-09-01', check_out='2026-09-05', guests_count=1)
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
@@ -44,8 +45,10 @@ class DashboardStatsTests(APITestCase):
         hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R2', capacity=2)
         near_checkin = date.today() + timedelta(days=2)
+        near_checkout = near_checkin + timedelta(days=3)
+        UnitPrice.objects.create(unit=unit, start_date=near_checkin, end_date=near_checkout, price=1000)
         Booking.objects.create(
-            unit=unit, check_in=near_checkin, check_out=near_checkin + timedelta(days=3), guests_count=1
+            unit=unit, check_in=near_checkin, check_out=near_checkout, guests_count=1
         )
 
         resp = self.client.get('/api/v1/dashboard/upcoming/?days=7')

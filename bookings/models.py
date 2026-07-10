@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.contrib.auth import get_user_model
 
@@ -85,6 +86,24 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"Бронь #{self.id} - {self.unit.name}"
+
+    def clean(self):
+        """
+        Единица должна явно продаваться (иметь активный UnitPrice) на весь
+        запрошенный период — иначе бронь получится по цене 0₽ за непокрытые
+        дни, что недопустимо. Это страховка на уровне модели: тот же чек уже
+        есть в BookingSerializer.validate(), но здесь он защищает и прямое
+        создание через ORM/admin/сид-скрипты, минуя API.
+        """
+        if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
+            from .utils import find_unpriced_dates
+            unpriced = find_unpriced_dates(self.unit, self.check_in, self.check_out)
+            if unpriced:
+                preview = ', '.join(d.isoformat() for d in unpriced[:5])
+                suffix = '...' if len(unpriced) > 5 else ''
+                raise ValidationError(
+                    f'«{self.unit.name}» не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
+                )
 
     def save(self, *args, **kwargs):
         self.full_clean()

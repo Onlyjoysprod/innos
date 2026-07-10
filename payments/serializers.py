@@ -1,6 +1,7 @@
 # payments/serializers.py
 
 from rest_framework import serializers
+from core.constants import DEFAULT_CURRENCY, MIN_BALANCE_TOPUP_AMOUNT
 from .models import Payment, PaymentProvider
 from bookings.models import Booking
 from accounts.models import Tariff
@@ -94,6 +95,17 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
             )
         if payment_type != 'subscription' and not data.get('amount'):
             raise serializers.ValidationError({"detail": "Необходимо указать amount"})
+
+        if payment_type == 'balance':
+            # Баланс пока только в валюте платформы (RUB) — currency у
+            # Payment для этого типа не выбирается клиентом.
+            min_amount = MIN_BALANCE_TOPUP_AMOUNT.get(DEFAULT_CURRENCY)
+            amount = data.get('amount')
+            if min_amount is not None and amount is not None and amount < min_amount:
+                raise serializers.ValidationError(
+                    {"detail": f"Минимальная сумма пополнения баланса — {min_amount} {DEFAULT_CURRENCY}"}
+                )
+
         return data
 
     def create(self, validated_data):

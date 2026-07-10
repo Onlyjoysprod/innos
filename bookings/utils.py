@@ -20,6 +20,27 @@ def get_price_for_date(bookable, date):
     return Decimal('0')
 
 
+def find_unpriced_dates(bookable, check_in, check_out):
+    """
+    Возвращает список дат внутри [check_in, check_out), на которые у единицы
+    нет активной цены (UnitPrice) — то есть она не продаётся на эти даты.
+    Пустой список означает, что весь период покрыт ценами.
+    """
+    prices = list(bookable.prices.filter(
+        is_active=True,
+        start_date__lt=check_out,
+        end_date__gte=check_in,
+    ).values_list('start_date', 'end_date'))
+
+    gaps = []
+    current_date = check_in
+    while current_date < check_out:
+        if not any(start <= current_date <= end for start, end in prices):
+            gaps.append(current_date)
+        current_date += timedelta(days=1)
+    return gaps
+
+
 def calculate_price_for_period(bookable, check_in, check_out):
     """
     Рассчитать итоговую стоимость за период

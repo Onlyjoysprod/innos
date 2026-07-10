@@ -65,14 +65,9 @@ class TransactionAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    def save_model(self, request, obj, form, change):
-        if not change:
-            if obj.transaction_type in ['deposit', 'refund']:
-                obj.user.balance += obj.amount
-            elif obj.transaction_type in ['withdrawal', 'subscription']:
-                obj.user.balance -= obj.amount
-            obj.user.save()
-        super().save_model(request, obj, form, change)
+    # save_model не переопределяем: Transaction.save() сам обновляет
+    # User.balance (раньше здесь дублировалось то же изменение вручную,
+    # из-за чего баланс задваивался при создании транзакции через admin).
 
 
 @admin.register(User)
