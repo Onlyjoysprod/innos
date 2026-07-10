@@ -18,11 +18,10 @@ class UploadMixin:
 
     def _get_media_type(self, filename):
         ext = os.path.splitext(filename)[1].lower()
-        if ext in ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg']:
-            return 'image'
-        elif ext in ['.mp4', '.webm', '.avi', '.mov', '.mkv', '.flv', '.wmv']:
-            return 'video'
-        return 'image'  # по умолчанию
+        for media_type, extensions in Upload.ALLOWED_EXTENSIONS.items():
+            if ext in extensions:
+                return media_type
+        return 'image'  # по умолчанию, если расширение не распознано
 
     def _is_owner(self, obj, user):
         """Проверяет, является ли пользователь владельцем объекта."""
@@ -73,12 +72,13 @@ class UploadMixin:
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Проверка лимита
-        MAX_UPLOADS = 10
+        # Проверка лимита (быстрый предварительный отказ всей пачки целиком;
+        # финальную проверку всё равно делает Upload.clean() на каждый файл)
+        max_uploads = Upload.MAX_UPLOADS_PER_OBJECT
         current_count = obj.uploads.count()
-        if current_count + len(files) > MAX_UPLOADS:
+        if current_count + len(files) > max_uploads:
             return Response({
-                'detail': f'Cannot upload {len(files)} files, limit is {MAX_UPLOADS} (already {current_count})'
+                'detail': f'Cannot upload {len(files)} files, limit is {max_uploads} (already {current_count})'
             }, status=status.HTTP_400_BAD_REQUEST)
 
         created = []
@@ -100,7 +100,7 @@ class UploadMixin:
             if self.upload_relation_field:
                 data[self.upload_relation_field] = obj.id
 
-            serializer = UploadSerializer(data=data)
+            serializer = UploadSerializer(data=data, context={'request': request})
             if serializer.is_valid():
                 created.append(serializer.save())
             else:
@@ -137,7 +137,7 @@ class UploadMixin:
             upload.delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
         elif request.method == 'PATCH':
-            serializer = UploadSerializer(upload, data=request.data, partial=True)
+            serializer = UploadSerializer(upload, data=request.data, partial=True, context={'request': request})
             if serializer.is_valid():
                 serializer.save()
                 return Response(serializer.data)

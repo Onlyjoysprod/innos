@@ -4,14 +4,29 @@
 Не является тестовым модулем сам по себе (не начинается на test_*),
 поэтому раннер Django его не подбирает как набор тестов.
 """
+import io
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from PIL import Image
 
 from accounts.models import Tariff
 
 User = get_user_model()
+
+
+def make_test_image(name='test.png', fmt='PNG', size=(2, 2)):
+    """
+    Настоящий декодируемый PNG в памяти (а не просто magic bytes) — нужен
+    для тестов загрузки, т.к. Upload теперь проверяет содержимое файла
+    через PIL, а не только расширение/сигнатуру.
+    """
+    buf = io.BytesIO()
+    Image.new('RGB', size, color=(255, 0, 0)).save(buf, format=fmt)
+    buf.seek(0)
+    buf.name = name
+    return buf
 
 
 def make_tariff(name, **kwargs):

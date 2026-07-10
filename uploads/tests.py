@@ -1,3 +1,217 @@
-from django.test import TestCase
+import io
+import shutil
+import tempfile
 
-# Create your tests here.
+from django.core.files.base import File
+from django.test import override_settings
+from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from accounts.testing_utils import make_trial_tariff, create_active_user, make_test_image
+from hotels.models import Hotel, Room
+from apartments.models import Apartment
+from uploads.models import Upload
+
+MEDIA_ROOT = tempfile.mkdtemp(prefix='innos_uploads_tests_')
+
+
+def auth_header(user):
+    return f'Bearer {RefreshToken.for_user(user).access_token}'
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class UploadsTestCase(APITestCase):
+    """Общий сетап: два независимых владельца с отелями/номерами/апартаментами."""
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(MEDIA_ROOT, ignore_errors=True)
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('uploader', tariff=self.trial)
+        self.other = create_active_user('other_owner', tariff=self.trial)
+
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.room = Room.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.apartment = Apartment.objects.create(user=self.user, name='Ap', address='A', city='C', country='C')
+
+        self.other_hotel = Hotel.objects.create(user=self.other, name='OH', address='A', city='C', country='C')
+        self.other_room = Room.objects.create(hotel=self.other_hotel, name='OR', capacity=2)
+        self.other_apartment = Apartment.objects.create(user=self.other, name='OAp', address='A', city='C', country='C')
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _image(self, name='test.png'):
+        # File(...) даёт рабочий .size (нужен и для Upload.objects.create()
+        # напрямую в тестах, а не только через multipart-запрос, где Django
+        # сам оборачивает загруженный файл в UploadedFile с .size).
+        return File(make_test_image(name), name=name)
+
+
+class OwnershipRestrictionTests(UploadsTestCase):
+    """Критический баг: FK на hotel/room/apartment/user были никак не ограничены владельцем."""
+
+    def test_cannot_attach_upload_to_foreign_hotel(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'hotel': self.other_hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('hotel', resp.data)
+        self.assertEqual(Upload.objects.filter(hotel=self.other_hotel).count(), 0)
+
+    def test_cannot_attach_upload_to_foreign_room(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'room': self.other_room.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('room', resp.data)
+
+    def test_cannot_attach_upload_to_foreign_apartment(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'apartment': self.other_apartment.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('apartment', resp.data)
+
+    def test_cannot_set_avatar_for_another_user(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'user': self.other.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('user', resp.data)
+
+    def test_cannot_repoint_own_upload_to_foreign_hotel_via_patch(self):
+        own = Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image')
+        resp = self.client.patch(f'/api/v1/uploads/{own.id}/', data={'hotel': self.other_hotel.id}, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        own.refresh_from_db()
+        self.assertEqual(own.hotel_id, self.hotel.id)
+
+    def test_can_attach_to_own_hotel(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_superuser_not_restricted(self):
+        admin = create_active_user('uploads_admin', tariff=self.trial, is_superuser=True, is_staff=True)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(admin))
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'hotel': self.other_hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+
+class PerObjectLimitTests(UploadsTestCase):
+    """Лимит считается отдельно на каждый отель/номер/апартаменты, не суммарно на пользователя."""
+
+    def test_limit_is_per_hotel_not_per_user(self):
+        second_hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
+        for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
+            Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image')
+
+        # Первый отель уже на лимите — 11-й файл должен быть отклонён
+        with self.assertRaises(Exception):
+            Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image')
+
+        # Второй отель того же пользователя не пострадал от лимита первого
+        upload = Upload.objects.create(hotel=second_hotel, file=self._image(), media_type='image')
+        self.assertIsNotNone(upload.pk)
+
+    def test_room_limit_independent_of_other_room(self):
+        other_room_same_hotel = Room.objects.create(hotel=self.hotel, name='R2', capacity=2)
+        for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
+            Upload.objects.create(room=self.room, file=self._image(), media_type='image')
+
+        with self.assertRaises(Exception):
+            Upload.objects.create(room=self.room, file=self._image(), media_type='image')
+
+        upload = Upload.objects.create(room=other_room_same_hotel, file=self._image(), media_type='image')
+        self.assertIsNotNone(upload.pk)
+
+    def test_apartment_limit(self):
+        for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
+            Upload.objects.create(apartment=self.apartment, file=self._image(), media_type='image')
+        with self.assertRaises(Exception):
+            Upload.objects.create(apartment=self.apartment, file=self._image(), media_type='image')
+
+    def test_avatar_limit_is_one(self):
+        Upload.objects.create(user=self.user, file=self._image(), media_type='image')
+        with self.assertRaises(Exception):
+            Upload.objects.create(user=self.user, file=self._image('second.png'), media_type='image')
+
+    def test_bulk_media_endpoint_rejects_batch_exceeding_limit(self):
+        files = [self._image(f'f{i}.png') for i in range(Upload.MAX_UPLOADS_PER_OBJECT + 1)]
+        resp = self.client.post(
+            f'/api/v1/hotels/{self.hotel.id}/media/',
+            data={'file': files, 'metadata': '[]'},
+            format='multipart',
+        )
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(self.hotel.uploads.count(), 0)
+
+
+class ValidationTests(UploadsTestCase):
+    def test_svg_rejected_as_image(self):
+        svg = io.BytesIO(b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        svg.name = 'evil.svg'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': svg, 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_renamed_non_image_rejected_by_content_check(self):
+        """Расширение .png, но содержимое не является настоящим изображением."""
+        fake = io.BytesIO(b'#!/bin/sh\necho not an image\n')
+        fake.name = 'fake.png'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': fake, 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(self.hotel.uploads.count(), 0)
+
+    def test_oversized_image_rejected(self):
+        big = io.BytesIO(b'0' * (Upload.MAX_FILE_SIZE_MB['image'] * 1024 * 1024 + 1))
+        big.name = 'big.jpg'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': big, 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_video_not_allowed_for_hotel(self):
+        video = io.BytesIO(b'0' * 100)
+        video.name = 'v.mp4'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': video, 'media_type': 'video', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_valid_image_accepted_for_hotel(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image(), 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+
+class DeleteCleanupTests(UploadsTestCase):
+    def test_delete_removes_file_from_storage(self):
+        upload = Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image')
+        file_path = upload.file.path
+        self.assertTrue(__import__('os').path.exists(file_path))
+
+        upload.delete()
+        self.assertFalse(__import__('os').path.exists(file_path))
+
+    def test_bulk_queryset_delete_also_removes_file(self):
+        """QuerySet.delete() не вызывает Upload.delete(), но должен чистить файл через сигнал."""
+        upload = Upload.objects.create(hotel=self.hotel, file=self._image(), media_type='image')
+        file_path = upload.file.path
+
+        Upload.objects.filter(hotel=self.hotel).delete()
+        self.assertFalse(__import__('os').path.exists(file_path))
+
+    def test_avatar_path_uses_real_user_id(self):
+        upload = Upload.objects.create(user=self.user, file=self._image(), media_type='image')
+        self.assertIn(f'users/{self.user.id}/avatars/{self.user.id}/', upload.file.name.replace('\\', '/'))

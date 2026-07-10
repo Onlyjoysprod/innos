@@ -11,15 +11,19 @@ def get_upload_path(instance, filename):
     Формат: users/{user_id}/{type}/{object_id}/{filename}
     """
     # Определяем владельца и тип объекта
-    if instance.hotel:
+    if instance.user_id:
+        user_id = instance.user_id
+        object_type = 'avatars'
+        object_id = instance.user_id
+    elif instance.hotel_id:
         user_id = instance.hotel.user_id
         object_type = 'hotels'
         object_id = instance.hotel_id
-    elif instance.room:
+    elif instance.room_id:
         user_id = instance.room.hotel.user_id
         object_type = 'rooms'
         object_id = instance.room_id
-    elif instance.apartment:
+    elif instance.apartment_id:
         user_id = instance.apartment.user_id
         object_type = 'apartments'
         object_id = instance.apartment_id

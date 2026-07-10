@@ -236,6 +236,10 @@ REST_FRAMEWORK = {
     'PAGE_SIZE': 20,
 
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+
+    # Без этого ValidationError из Model.full_clean()/clean() (uploads, bookings)
+    # проваливается наружу как 500 вместо аккуратного 400.
+    'EXCEPTION_HANDLER': 'core.exceptions.exception_handler',
 }
 
 SPECTACULAR_SETTINGS = {

@@ -1,43 +1,47 @@
 # uploads/signals.py
 
 import os
-from django.db.models.signals import pre_save, pre_delete
+from django.db.models.signals import pre_delete
 from django.dispatch import receiver
-from django.core.exceptions import ValidationError
 from .models import Upload
 
 
-@receiver(pre_save, sender=Upload)
-def validate_upload_count(sender, instance, **kwargs):
-    """Проверяет количество загрузок перед сохранением (максимум 10)"""
-    MAX_UPLOADS = 10
+def _remove_empty_dirs(dir_path):
+    """Рекурсивно удаляет пустые папки вверх по дереву (до media/)."""
+    if not os.path.exists(dir_path):
+        return
 
-    if instance.hotel:
-        count = instance.hotel.uploads.count()
-        if instance.pk:
-            count -= 1
-        if count >= MAX_UPLOADS:
-            raise ValidationError(f'У отеля не может быть больше {MAX_UPLOADS} файлов')
-    elif instance.room:
-        count = instance.room.uploads.count()
-        if instance.pk:
-            count -= 1
-        if count >= MAX_UPLOADS:
-            raise ValidationError(f'У номера не может быть больше {MAX_UPLOADS} файлов')
-    elif instance.apartment:
-        count = instance.apartment.uploads.count()
-        if instance.pk:
-            count -= 1
-        if count >= MAX_UPLOADS:
-            raise ValidationError(f'У апартаментов не может быть больше {MAX_UPLOADS} файлов')
+    items = os.listdir(dir_path)
+    items = [item for item in items if not item.startswith('.') and item != 'Thumbs.db']
+    if items:
+        return
+
+    try:
+        os.rmdir(dir_path)
+    except OSError:
+        return
+
+    parent_dir = os.path.dirname(dir_path)
+    if 'media' in parent_dir and os.path.basename(parent_dir) != 'media':
+        _remove_empty_dirs(parent_dir)
 
 
 @receiver(pre_delete, sender=Upload)
 def delete_upload_file_on_delete(sender, instance, **kwargs):
-    """Удаляет файл при удалении записи из БД"""
-    if instance.file:
-        try:
-            if os.path.isfile(instance.file.path):
-                os.remove(instance.file.path)
-        except Exception:
-            pass
+    """
+    Удаляет файл с диска и пустые папки при удалении записи Upload.
+
+    Это единственная точка очистки файлов (модель Upload больше не
+    переопределяет delete()): pre_delete срабатывает как при обычном
+    instance.delete(), так и при bulk-удалении (queryset.delete()) и при
+    каскадном удалении родителя (Hotel/Room/Apartment/User) — а обычный
+    delete() модели в этих случаях Django не вызывает.
+    """
+    if not instance.file:
+        return
+    try:
+        file_path = instance.file.path
+        instance.file.delete(save=False)
+        _remove_empty_dirs(os.path.dirname(file_path))
+    except Exception:
+        pass

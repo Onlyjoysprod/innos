@@ -1,5 +1,3 @@
-import io
-
 from django.core.cache import cache
 from django.utils import timezone
 from datetime import timedelta
@@ -8,7 +6,7 @@ from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User, EmailConfirmation
-from accounts.testing_utils import make_tariff, make_trial_tariff, create_active_user, create_frozen_user
+from accounts.testing_utils import make_tariff, make_trial_tariff, create_active_user, create_frozen_user, make_test_image
 from payments.models import Payment, PaymentProvider
 
 
@@ -246,9 +244,7 @@ class AvatarTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _fake_png(self, name='avatar.png'):
-        f = io.BytesIO(b'\x89PNG\r\n\x1a\n' + b'0' * 50)
-        f.name = name
-        return f
+        return make_test_image(name)
 
     def test_upload_replace_and_delete_avatar(self):
         resp = self.client.post('/api/v1/users/me/avatar/', data={'file': self._fake_png()}, format='multipart')
