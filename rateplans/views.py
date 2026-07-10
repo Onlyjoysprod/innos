@@ -9,8 +9,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from core.permissions import HasActiveSubscription, IsAccountOwner
 from units.models import Unit, UnitCategory
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod
-from .serializers import RatePlanSerializer, RatePlanUnitSerializer, RatePlanPeriodSerializer
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+from .serializers import (
+    RatePlanSerializer, RatePlanUnitSerializer, RatePlanPeriodSerializer, RatePlanCancellationPeriodSerializer,
+)
 
 
 class RatePlanViewSet(viewsets.ModelViewSet):
@@ -93,3 +95,18 @@ class RatePlanPeriodViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return RatePlanPeriod.objects.all()
         return RatePlanPeriod.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)
+
+
+class RatePlanCancellationPeriodViewSet(viewsets.ModelViewSet):
+    """Переопределение правил аннуляции на конкретные даты заезда."""
+    serializer_class = RatePlanCancellationPeriodSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription, IsAccountOwner]
+    filterset_fields = ['rate_plan']
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return RatePlanCancellationPeriod.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return RatePlanCancellationPeriod.objects.all()
+        return RatePlanCancellationPeriod.objects.filter(rate_plan__owner=user.effective_owner)

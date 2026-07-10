@@ -2,7 +2,23 @@
 
 from rest_framework import serializers
 from services.models import Service
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+
+
+class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RatePlanCancellationPeriod
+        fields = ['id', 'rate_plan', 'start_date', 'end_date', 'free_cancellation_days_before', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (user and user.is_authenticated) or user.is_superuser:
+            return
+        owner = user.effective_owner
+        self.fields['rate_plan'].queryset = RatePlan.objects.filter(owner=owner)
 
 
 class RatePlanSerializer(serializers.ModelSerializer):
@@ -15,6 +31,13 @@ class RatePlanSerializer(serializers.ModelSerializer):
             'price_mode', 'derived_from', 'price_adjustment_percent', 'price_rounding',
             'min_nights_mode', 'min_nights', 'min_nights_source',
             'included_services',
+            'early_checkin_mode', 'early_checkin_percent',
+            'late_checkout_mode', 'late_checkout_percent',
+            'free_cancellation_days_before', 'cancellation_penalty_type',
+            'cancellation_penalty_percent', 'cancellation_penalty_amount', 'cancellation_comment',
+            'guarantee_type', 'guarantee_prepayment_percent',
+            'release_open_days_before', 'release_open_hours_before',
+            'release_close_days_before', 'release_close_hours_before',
             'available_front_desk', 'available_booking_engine', 'available_ota',
             'is_active', 'unit_ids', 'created_at', 'updated_at',
         ]

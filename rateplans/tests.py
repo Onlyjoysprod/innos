@@ -6,7 +6,7 @@ from rest_framework.test import APITestCase
 from accounts.testing_utils import make_trial_tariff, create_active_user
 from hotels.models import Hotel
 from units.models import Unit
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
 
 
 class RatePlanPriceTests(APITestCase):
@@ -156,3 +156,54 @@ class EligibleRatePlansTests(APITestCase):
         )
         eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
         self.assertNotIn(plan, eligible)
+
+    def test_release_window_excludes_plan_too_far_in_advance(self):
+        from bookings.utils import get_eligible_rate_plans
+        # Открывается только за 1 день до заезда — сейчас до self.start (в
+        # будущем) гораздо больше суток, значит ещё не открыт.
+        plan = self._plan(name='LastMinuteOnly', available_booking_engine=True, release_open_days_before=1)
+
+        eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
+        self.assertNotIn(plan, eligible)
+
+    def test_release_window_excludes_plan_too_close_to_arrival(self):
+        from bookings.utils import get_eligible_rate_plans
+        near_check_in = date.today() + timedelta(days=1)
+        near_check_out = near_check_in + timedelta(days=2)
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='AdvancePurchaseOnly', price_mode='manual',
+            available_booking_engine=True, release_close_days_before=30,
+        )
+        rpu = RatePlanUnit.objects.create(rate_plan=plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rpu, start_date=near_check_in, end_date=near_check_out, price=1000
+        )
+
+        eligible = get_eligible_rate_plans(self.unit, near_check_in, near_check_out, channel='booking_engine')
+        self.assertNotIn(plan, eligible)
+
+    def test_release_window_default_zero_means_always_open(self):
+        from bookings.utils import get_eligible_rate_plans
+        plan = self._plan(name='AlwaysOpen', available_booking_engine=True)
+
+        eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
+        self.assertIn(plan, eligible)
+
+
+class CancellationPolicyTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('cancellation_owner', tariff=self.trial)
+
+    def test_base_free_cancellation_days_used_by_default(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='P', free_cancellation_days_before=5)
+        self.assertEqual(plan.get_free_cancellation_days_before(date(2026, 8, 1)), 5)
+
+    def test_period_override_wins_for_covered_dates(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='P', free_cancellation_days_before=5)
+        RatePlanCancellationPeriod.objects.create(
+            rate_plan=plan, start_date=date(2026, 12, 20), end_date=date(2027, 1, 10),
+            free_cancellation_days_before=14,
+        )
+        self.assertEqual(plan.get_free_cancellation_days_before(date(2026, 12, 25)), 14)
+        self.assertEqual(plan.get_free_cancellation_days_before(date(2026, 8, 1)), 5)

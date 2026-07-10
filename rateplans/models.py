@@ -8,15 +8,35 @@ RatePlanUnit — так один и тот же юнит может продав
 тарифам (стандартный/невозвратный/...) с разной ценой и ограничениями.
 """
 
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 ROUNDING_CHOICES = [
     ('none', 'Без округления'),
     ('1', 'До 1'),
     ('10', 'До 10'),
     ('100', 'До 100'),
+]
+
+EARLY_LATE_MODE_CHOICES = [
+    ('manual', 'Фиксированная стоимость вручную при бронировании'),
+    ('percent', 'Процент от суточной стоимости'),
+    ('hourly', 'Почасовая доплата (стоимость суток / 24)'),
+]
+
+CANCELLATION_PENALTY_CHOICES = [
+    ('percent', 'Процент от стоимости'),
+    ('fixed', 'Фиксированная сумма'),
+    ('first_night', 'Стоимость первой ночи'),
+    ('full', 'Полная стоимость'),
+]
+
+GUARANTEE_CHOICES = [
+    ('none', 'Без гарантии'),
+    ('prepayment', 'Предоплата'),
 ]
 
 
@@ -93,6 +113,73 @@ class RatePlan(models.Model):
         default=False, verbose_name='Доступен в каналах продаж (OTA)'
     )
 
+    # --- Ранний заезд / поздний выезд ---
+    # Доп. плата фиксируется в тарифе как политика; расчёт/списание в момент
+    # бронирования пока не автоматизирован (нет UI-запроса раннего
+    # заезда/позднего выезда у Booking) — поля описывают правило, владелец
+    # применяет его вручную при необходимости.
+    early_checkin_mode = models.CharField(
+        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='manual', verbose_name='Ранний заезд'
+    )
+    early_checkin_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Ранний заезд — % от суточной стоимости',
+        help_text='Используется при early_checkin_mode=percent'
+    )
+    late_checkout_mode = models.CharField(
+        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='manual', verbose_name='Поздний выезд'
+    )
+    late_checkout_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Поздний выезд — % от суточной стоимости',
+        help_text='Используется при late_checkout_mode=percent'
+    )
+
+    # --- Правила аннуляции ---
+    free_cancellation_days_before = models.PositiveIntegerField(
+        default=0, verbose_name='Отмена без штрафа за N дней до заезда',
+        help_text='0 — отмена без штрафа недоступна. Может переопределяться на конкретные даты '
+                   'через RatePlanCancellationPeriod (например, по 27.11.2025 №1912 п.16).'
+    )
+    cancellation_penalty_type = models.CharField(
+        max_length=15, choices=CANCELLATION_PENALTY_CHOICES, default='full', verbose_name='Тип штрафа за отмену'
+    )
+    cancellation_penalty_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Штраф — % от стоимости',
+        help_text='Используется при cancellation_penalty_type=percent'
+    )
+    cancellation_penalty_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Штраф — фиксированная сумма',
+        help_text='Используется при cancellation_penalty_type=fixed'
+    )
+    cancellation_comment = models.TextField(
+        blank=True, default='', verbose_name='Комментарий к правилам аннуляции'
+    )
+
+    # --- Гарантия бронирования ---
+    guarantee_type = models.CharField(
+        max_length=10, choices=GUARANTEE_CHOICES, default='none', verbose_name='Гарантия бронирования'
+    )
+    guarantee_prepayment_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Предоплата (%)',
+        help_text='Используется при guarantee_type=prepayment'
+    )
+
+    # --- Релиз-период ---
+    # 0/0 по обеим сторонам — ограничения нет (открыт сразу, закрывается
+    # только в момент заезда). Ненулевые значения задают окно продаж
+    # относительно даты заезда (00:00 этой даты).
+    release_open_days_before = models.PositiveIntegerField(
+        default=0, verbose_name='Открыть продажу за N дней до заезда'
+    )
+    release_open_hours_before = models.PositiveIntegerField(
+        default=0, verbose_name='Открыть продажу за N часов до заезда'
+    )
+    release_close_days_before = models.PositiveIntegerField(
+        default=0, verbose_name='Закрыть продажу за N дней до заезда'
+    )
+    release_close_hours_before = models.PositiveIntegerField(
+        default=0, verbose_name='Закрыть продажу за N часов до заезда'
+    )
+
     is_active = models.BooleanField(default=True, verbose_name='Активен')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -137,6 +224,41 @@ class RatePlan(models.Model):
             node = node.min_nights_source
         return node.min_nights
 
+    def get_free_cancellation_days_before(self, check_in):
+        """
+        Кол-во дней до заезда, за которое отмена ещё без штрафа — с учётом
+        возможного переопределения на конкретные даты (RatePlanCancellationPeriod).
+        """
+        override = self.cancellation_periods.filter(
+            start_date__lte=check_in, end_date__gte=check_in
+        ).first()
+        return override.free_cancellation_days_before if override else self.free_cancellation_days_before
+
+    def is_within_release_window(self, check_in):
+        """
+        True, если на текущий момент тариф открыт для продажи для заезда
+        check_in. release_*_days/hours_before=0 по обеим полям одной стороны
+        означает "ограничения с этой стороны нет".
+        """
+        now = timezone.now()
+        check_in_dt = timezone.make_aware(datetime.combine(check_in, time.min))
+
+        if self.release_open_days_before or self.release_open_hours_before:
+            open_threshold = check_in_dt - timedelta(
+                days=self.release_open_days_before, hours=self.release_open_hours_before
+            )
+            if now < open_threshold:
+                return False
+
+        if self.release_close_days_before or self.release_close_hours_before:
+            close_threshold = check_in_dt - timedelta(
+                days=self.release_close_days_before, hours=self.release_close_hours_before
+            )
+            if now > close_threshold:
+                return False
+
+        return True
+
     def get_price_for_unit_date(self, unit, date):
         """Цена тарифа для единицы на конкретную дату, либо None — не продаётся."""
         if self.price_mode == 'derived' and self.derived_from_id:
@@ -151,6 +273,32 @@ class RatePlan(models.Model):
             start_date__lte=date, end_date__gte=date, is_active=True, sales_closed=False,
         ).first()
         return period.price if period else None
+
+
+class RatePlanCancellationPeriod(models.Model):
+    """
+    Переопределение free_cancellation_days_before на конкретные даты заезда
+    (например, по 27.11.2025 №1912 п.16 — более строгие правила на отдельные
+    периоды, чем базовое правило тарифа).
+    """
+    rate_plan = models.ForeignKey(
+        RatePlan, on_delete=models.CASCADE, related_name='cancellation_periods', verbose_name='Тариф'
+    )
+    start_date = models.DateField(verbose_name='Дата начала')
+    end_date = models.DateField(verbose_name='Дата окончания')
+    free_cancellation_days_before = models.PositiveIntegerField(
+        verbose_name='Отмена без штрафа за N дней до заезда (на этот период)'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'rate_plan_cancellation_periods'
+        verbose_name = 'Период правил аннуляции'
+        verbose_name_plural = 'Периоды правил аннуляции'
+        ordering = ['start_date']
+
+    def __str__(self):
+        return f'{self.rate_plan.name}: {self.start_date} - {self.end_date} ({self.free_cancellation_days_before} дн.)'
 
 
 class RatePlanUnit(models.Model):

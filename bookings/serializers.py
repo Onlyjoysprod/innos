@@ -213,6 +213,10 @@ class BookingSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         f'Заезд {check_in.isoformat()} закрыт для тарифа «{rate_plan.name}»'
                     )
+                if not rate_plan.is_within_release_window(check_in):
+                    raise serializers.ValidationError(
+                        f'Тариф «{rate_plan.name}» сейчас не открыт для продажи на заезд {check_in.isoformat()}'
+                    )
                 unpriced = find_unpriced_dates(rate_plan, unit, check_in, check_out)
                 if unpriced:
                     preview = ', '.join(d.isoformat() for d in unpriced[:5])

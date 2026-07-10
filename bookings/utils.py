@@ -76,6 +76,8 @@ def get_eligible_rate_plans(unit, check_in, check_out, channel):
             continue
         if not is_checkin_allowed(rate_plan, unit, check_in):
             continue
+        if not rate_plan.is_within_release_window(check_in):
+            continue
         if find_unpriced_dates(rate_plan, unit, check_in, check_out):
             continue
         eligible.append(rate_plan)
