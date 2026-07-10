@@ -151,3 +151,73 @@ class WidgetBookingFlowTests(APITestCase):
             data={'payment_type': 'full'},
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class WidgetServicesTests(APITestCase):
+    def setUp(self):
+        from services.models import Service
+        from units.models import UnitService
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('widget_services_owner', tariff=self.trial)
+        self.owner.generate_public_key()
+        self.hotel = Hotel.objects.create(
+            user=self.owner, name='Widget Hotel', address='A', city='C', country='C', is_active=True
+        )
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2, is_active=True)
+        self.check_in = date.today() + timedelta(days=20)
+        self.check_out = self.check_in + timedelta(days=3)
+        self.rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, self.check_in, self.check_out, 1000,
+            available_booking_engine=True,
+        )
+        self.wifi = Service.objects.create(user=self.owner, name='Wi-Fi', price=0)
+        self.spa = Service.objects.create(user=self.owner, name='Спа', price=500)
+        UnitService.objects.create(unit=self.unit, service=self.wifi, is_available=True)
+        UnitService.objects.create(unit=self.unit, service=self.spa, is_available=True)
+
+    def test_unit_list_shows_free_service_as_included_and_paid_as_optional(self):
+        resp = self.client.get(
+            f'/api/widget/{self.owner.public_key}/units/'
+            f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        services = results[0]['services']
+        included_names = [s['name'] for s in services['included']]
+        optional_names = [s['name'] for s in services['optional']]
+        self.assertIn('Wi-Fi', included_names)
+        self.assertIn('Спа', optional_names)
+
+    def test_included_rate_plan_service_shown_as_included(self):
+        self.rate_plan.included_services.add(self.spa)
+        resp = self.client.get(
+            f'/api/widget/{self.owner.public_key}/units/'
+            f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
+        )
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        services = results[0]['services']
+        included_names = [s['name'] for s in services['included']]
+        self.assertIn('Спа', included_names)
+
+    def test_booking_with_additional_service_increases_total_price(self):
+        resp = self.client.post(f'/api/widget/{self.owner.public_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 1,
+            'first_name': 'Ivan',
+            'last_name': 'Petrov',
+            'email': 'guest@test.local',
+            'phone': '+79990000000',
+            'additional_service_ids': [self.spa.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 3 ночи * 1000 = 3000 + 500*3 = 4500
+        self.assertEqual(float(resp.data['total_price']), 4500.0)
+
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertTrue(booking.booking_services.filter(service=self.wifi, price_at_booking=0).exists())
+        spa_bs = booking.booking_services.get(service=self.spa)
+        self.assertEqual(spa_bs.quantity, 3)
+        self.assertEqual(spa_bs.price_at_booking, 500)

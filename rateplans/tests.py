@@ -207,3 +207,136 @@ class CancellationPolicyTests(APITestCase):
         )
         self.assertEqual(plan.get_free_cancellation_days_before(date(2026, 12, 25)), 14)
         self.assertEqual(plan.get_free_cancellation_days_before(date(2026, 8, 1)), 5)
+
+
+class EarlyLateCheckinFeeTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('checkin_fee_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.check_in = date(2026, 8, 1)
+        self.check_out = date(2026, 8, 5)
+
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rpu, start_date=self.check_in, end_date=self.check_out, price=1000
+        )
+
+    def test_early_checkin_manual_mode_uses_provided_fee(self):
+        self.plan.early_checkin_mode = 'manual'
+        self.plan.save()
+        fee = self.plan.calculate_early_checkin_fee(self.unit, self.check_in, manual_fee=300)
+        self.assertEqual(fee, 300)
+
+    def test_early_checkin_percent_mode_based_on_first_night(self):
+        self.plan.early_checkin_mode = 'percent'
+        self.plan.early_checkin_percent = 50
+        self.plan.save()
+        fee = self.plan.calculate_early_checkin_fee(self.unit, self.check_in)
+        self.assertEqual(fee, 500)  # 50% от 1000
+
+    def test_early_checkin_hourly_mode(self):
+        self.plan.early_checkin_mode = 'hourly'
+        self.plan.save()
+        fee = self.plan.calculate_early_checkin_fee(self.unit, self.check_in, hours=6)
+        self.assertEqual(fee, 250)  # 1000/24*6 = 250
+
+    def test_late_checkout_percent_mode_based_on_last_night(self):
+        rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(price=2000)
+        self.plan.late_checkout_mode = 'percent'
+        self.plan.late_checkout_percent = 10
+        self.plan.save()
+        # Последняя ночь брони — check_out - 1 день, всё ещё внутри периода
+        fee = self.plan.calculate_late_checkout_fee(self.unit, self.check_out)
+        self.assertEqual(fee, 200)  # 10% от 2000
+
+    def test_late_checkout_hourly_mode(self):
+        rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(price=2400)
+        self.plan.late_checkout_mode = 'hourly'
+        self.plan.save()
+        fee = self.plan.calculate_late_checkout_fee(self.unit, self.check_out, hours=2)
+        self.assertEqual(fee, 200)  # 2400/24*2 = 200
+
+
+class CancellationPenaltyCalculationTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('penalty_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+
+    def _booking(self, rate_plan, check_in, total_price=1000):
+        from bookings.models import Booking
+        return Booking(
+            unit=self.unit, rate_plan=rate_plan, check_in=check_in,
+            check_out=check_in + timedelta(days=3), guests_count=1, total_price=total_price,
+        )
+
+    def test_no_rate_plan_means_no_penalty(self):
+        from bookings.utils import calculate_cancellation_penalty
+        from bookings.models import Booking
+        booking = Booking(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 4),
+            guests_count=1, total_price=1000, is_manual=True,
+        )
+        self.assertEqual(calculate_cancellation_penalty(booking), 0)
+
+    def test_within_free_cancellation_window_no_penalty(self):
+        from django.utils import timezone
+        from bookings.utils import calculate_cancellation_penalty
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', free_cancellation_days_before=5, cancellation_penalty_type='full'
+        )
+        check_in = (timezone.now() + timedelta(days=10)).date()
+        booking = self._booking(plan, check_in)
+        self.assertEqual(calculate_cancellation_penalty(booking), 0)
+
+    def test_after_free_window_full_penalty(self):
+        from django.utils import timezone
+        from bookings.utils import calculate_cancellation_penalty
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', free_cancellation_days_before=5, cancellation_penalty_type='full'
+        )
+        check_in = (timezone.now() + timedelta(days=2)).date()
+        booking = self._booking(plan, check_in, total_price=1000)
+        self.assertEqual(calculate_cancellation_penalty(booking), 1000)
+
+    def test_percent_penalty(self):
+        from django.utils import timezone
+        from bookings.utils import calculate_cancellation_penalty
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', free_cancellation_days_before=0,
+            cancellation_penalty_type='percent', cancellation_penalty_percent=30,
+        )
+        check_in = (timezone.now() + timedelta(days=10)).date()
+        booking = self._booking(plan, check_in, total_price=1000)
+        self.assertEqual(calculate_cancellation_penalty(booking), 300)
+
+    def test_fixed_penalty_capped_at_total(self):
+        from django.utils import timezone
+        from bookings.utils import calculate_cancellation_penalty
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', free_cancellation_days_before=0,
+            cancellation_penalty_type='fixed', cancellation_penalty_amount=5000,
+        )
+        check_in = (timezone.now() + timedelta(days=10)).date()
+        booking = self._booking(plan, check_in, total_price=1000)
+        self.assertEqual(calculate_cancellation_penalty(booking), 1000)  # не больше total_price
+
+    def test_first_night_penalty(self):
+        from django.utils import timezone
+        from bookings.utils import calculate_cancellation_penalty
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', free_cancellation_days_before=0, cancellation_penalty_type='first_night'
+        )
+        check_in = (timezone.now() + timedelta(days=10)).date()
+        rpu = RatePlanUnit.objects.create(rate_plan=plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rpu, start_date=check_in, end_date=check_in + timedelta(days=3), price=400
+        )
+        booking = self._booking(plan, check_in, total_price=1200)
+        self.assertEqual(calculate_cancellation_penalty(booking), 400)

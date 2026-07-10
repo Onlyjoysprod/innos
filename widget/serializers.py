@@ -11,6 +11,7 @@ from rest_framework import serializers
 from bookings.models import Booking
 from hotels.models import Hotel
 from units.models import Unit
+from services.models import Service
 
 
 class WidgetHotelSerializer(serializers.ModelSerializer):
@@ -48,12 +49,16 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     price_for_period = serializers.SerializerMethodField(
         help_text='Сумма за период — только если в запросе переданы start_date и end_date'
     )
+    services = serializers.SerializerMethodField(
+        help_text='Включённые (бесплатные/по тарифу) и дополнительные (платные) услуги. '
+                   'Тариф для "включённых" определяется по start_date/end_date, если переданы.'
+    )
 
     class Meta:
         model = Unit
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'capacity', 'area', 'floor',
-            'effective', 'main_image', 'media_count', 'price_for_period',
+            'effective', 'main_image', 'media_count', 'price_for_period', 'services',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -70,27 +75,48 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     def get_media_count(self, obj) -> int:
         return obj.get_effective_uploads().count()
 
-    def get_price_for_period(self, obj) -> str | None:
+    def _parse_dates(self):
         request = self.context.get('request')
         if not request:
-            return None
+            return None, None
         start = request.query_params.get('start_date')
         end = request.query_params.get('end_date')
         if not start or not end:
-            return None
+            return None, None
         try:
             start_date = datetime.strptime(start, '%Y-%m-%d').date()
             end_date = datetime.strptime(end, '%Y-%m-%d').date()
         except ValueError:
-            return None
+            return None, None
         if start_date >= end_date:
+            return None, None
+        return start_date, end_date
+
+    def get_price_for_period(self, obj) -> str | None:
+        start_date, end_date = self._parse_dates()
+        if not start_date:
             return None
-        from bookings.utils import get_eligible_rate_plans, calculate_price_for_period
-        eligible = get_eligible_rate_plans(obj, start_date, end_date, channel='booking_engine')
-        if not eligible:
+        from bookings.utils import get_cheapest_eligible_rate_plan, calculate_price_for_period
+        cheapest = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+        if not cheapest:
             return None
-        cheapest = min(eligible, key=lambda rp: calculate_price_for_period(rp, obj, start_date, end_date))
         return str(calculate_price_for_period(cheapest, obj, start_date, end_date))
+
+    def get_services(self, obj) -> dict:
+        from services.serializers import PublicServiceSerializer
+        from services.utils import get_unit_services_breakdown
+
+        rate_plan = None
+        start_date, end_date = self._parse_dates()
+        if start_date:
+            from bookings.utils import get_cheapest_eligible_rate_plan
+            rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+
+        breakdown = get_unit_services_breakdown(obj, rate_plan)
+        return {
+            'included': PublicServiceSerializer(breakdown['included'], many=True).data,
+            'optional': PublicServiceSerializer(breakdown['optional'], many=True).data,
+        }
 
 
 class WidgetBookingCreateSerializer(serializers.Serializer):
@@ -103,6 +129,11 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
     last_name = serializers.CharField(max_length=100)
     email = serializers.EmailField()
     phone = serializers.CharField(max_length=20)
+    additional_service_ids = serializers.ListField(
+        child=serializers.PrimaryKeyRelatedField(queryset=Service.objects.none()),
+        required=False, default=list,
+        help_text='Доп. платные услуги юнита, не входящие в тариф — стоимость * кол-во суток брони.'
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -112,6 +143,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             self.fields['unit'].queryset = Unit.objects.filter(
                 Q(hotel__user=owner) | Q(owner=owner), is_active=True
             )
+            self.fields['additional_service_ids'].child.queryset = Service.objects.filter(user=owner)
 
     def validate(self, data):
         unit = data['unit']
@@ -121,19 +153,29 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         if check_in >= check_out:
             raise serializers.ValidationError('Дата выезда должна быть позже даты заезда')
 
-        from bookings.utils import is_available_for_dates, get_eligible_rate_plans, calculate_price_for_period
+        from bookings.utils import is_available_for_dates, get_cheapest_eligible_rate_plan
         if not is_available_for_dates(unit, check_in, check_out):
             raise serializers.ValidationError(f'"{unit.name}" занята на выбранные даты')
 
         # Виджет — публичный "модуль бронирования": выбираем самый дешёвый
         # из тарифов, у которых available_booking_engine=True и которые
         # покрывают весь период без пробелов в цене.
-        eligible = get_eligible_rate_plans(unit, check_in, check_out, channel='booking_engine')
-        if not eligible:
+        rate_plan = get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel='booking_engine')
+        if not rate_plan:
             raise serializers.ValidationError(f'"{unit.name}" не продаётся на выбранные даты')
-        self._resolved_rate_plan = min(
-            eligible, key=lambda rp: calculate_price_for_period(rp, unit, check_in, check_out)
-        )
+        self._resolved_rate_plan = rate_plan
+
+        additional_services = data.get('additional_service_ids') or []
+        if additional_services:
+            from units.models import UnitService
+            connected_ids = set(
+                UnitService.objects.filter(unit=unit, is_available=True).values_list('service_id', flat=True)
+            )
+            invalid = [s.id for s in additional_services if s.id not in connected_ids]
+            if invalid:
+                raise serializers.ValidationError(
+                    {'additional_service_ids': f'Услуги {invalid} не подключены к этой единице'}
+                )
 
         return data
 
@@ -169,6 +211,13 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             guest_access_token=uuid.uuid4(),
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+        from services.utils import attach_included_and_free_services, attach_additional_services
+        attach_included_and_free_services(booking)
+        additional_services = validated_data.get('additional_service_ids') or []
+        if additional_services:
+            attach_additional_services(booking, additional_services)
+
         notify_guest_booking_created(booking)
         return booking
 

@@ -197,6 +197,33 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         return Response(serializer.data)
 
     @action(detail=True, methods=['get'])
+    def services_breakdown(self, request, pk=None):
+        """
+        Услуги единицы, разбитые на "включены" (бесплатно для гостя — часть
+        тарифа или бесплатная услуга юнита) и "дополнительные" (платные,
+        можно докупить отдельно). Опционально ?rate_plan_id=<id> — без него
+        "включены" только бесплатные услуги юнита.
+        """
+        from services.serializers import PublicServiceSerializer
+        from services.utils import get_unit_services_breakdown
+
+        unit = self.get_object()
+        rate_plan = None
+        rate_plan_id = request.query_params.get('rate_plan_id')
+        if rate_plan_id:
+            from rateplans.models import RatePlan
+            try:
+                rate_plan = RatePlan.objects.get(id=rate_plan_id)
+            except RatePlan.DoesNotExist:
+                raise ValidationError({'detail': 'Тариф не найден'})
+
+        breakdown = get_unit_services_breakdown(unit, rate_plan)
+        return Response({
+            'included': PublicServiceSerializer(breakdown['included'], many=True).data,
+            'optional': PublicServiceSerializer(breakdown['optional'], many=True).data,
+        })
+
+    @action(detail=True, methods=['get'])
     def availability(self, request, pk=None):
         """
         Получить доступность единицы на заданный период.

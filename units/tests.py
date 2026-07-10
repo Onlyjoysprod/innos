@@ -178,3 +178,41 @@ class BookingOnUnitTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.other))
         resp = self.client.patch(f'/api/v1/bookings/{booking_id}/', data={'comment': 'hack'}, format='json')
         self.assertIn(resp.status_code, (403, 404))
+
+
+class UnitServicesBreakdownApiTests(APITestCase):
+    def setUp(self):
+        from services.models import Service
+        from units.models import UnitService
+
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('breakdown_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+
+        self.wifi = Service.objects.create(user=self.user, name='Wi-Fi', price=0)
+        self.breakfast = Service.objects.create(user=self.user, name='Завтрак', price=500)
+        UnitService.objects.create(unit=self.unit, service=self.wifi, is_available=True)
+        UnitService.objects.create(unit=self.unit, service=self.breakfast, is_available=True)
+
+        self.rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_without_rate_plan_only_free_service_included(self):
+        resp = self.client.get(f'/api/v1/units/{self.unit.id}/services_breakdown/')
+        self.assertEqual(resp.status_code, 200)
+        included_names = [s['name'] for s in resp.data['included']]
+        optional_names = [s['name'] for s in resp.data['optional']]
+        self.assertIn('Wi-Fi', included_names)
+        self.assertIn('Завтрак', optional_names)
+
+    def test_with_rate_plan_included_service_moves_to_included(self):
+        self.rate_plan.included_services.add(self.breakfast)
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/services_breakdown/?rate_plan_id={self.rate_plan.id}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        included_names = [s['name'] for s in resp.data['included']]
+        optional_names = [s['name'] for s in resp.data['optional']]
+        self.assertIn('Завтрак', included_names)
+        self.assertNotIn('Завтрак', optional_names)

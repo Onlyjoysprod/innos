@@ -237,6 +237,15 @@ class Payment(models.Model):
         help_text='Только для payment_type=manual с выбранным тарифом — цена за период по '
                    'тарифу до применения discount_percent'
     )
+    refund_penalty_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Штраф за отмену',
+        help_text='Заполняется при возврате (process_refund) — считается по правилам аннуляции '
+                   'тарифа брони (bookings.utils.calculate_cancellation_penalty)'
+    )
+    refund_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Сумма возврата гостю',
+        help_text='amount - refund_penalty_amount, заполняется при возврате'
+    )
     payment_type = models.CharField(
         max_length=20,
         choices=PAYMENT_TYPES,
@@ -373,8 +382,23 @@ class Payment(models.Model):
         оплата. Деньги гостя не проходят через баланс платформы (симметрично
         тому, что mark_as_paid() их туда для deposit/full и не заводил),
         поэтому Transaction здесь не создаётся.
+
+        Штраф за отмену считается по правилам аннуляции тарифа брони
+        (bookings.utils.calculate_cancellation_penalty) на текущий момент —
+        и удерживается из суммы возврата (refund_amount = amount - penalty).
+        Без booking/rate_plan штраф — 0, возвращается вся сумма.
         """
+        from decimal import Decimal
         from .handlers import get_handler
+
+        penalty = Decimal('0')
+        if self.booking_id:
+            from bookings.utils import calculate_cancellation_penalty
+            penalty = calculate_cancellation_penalty(self.booking)
+
+        self.refund_penalty_amount = penalty
+        self.refund_amount = max(self.amount - penalty, Decimal('0'))
+
         get_handler(self.provider).refund_payment(self)
         self.status = 'refunded'
         self.save()

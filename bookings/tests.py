@@ -283,3 +283,152 @@ class ManualBookingTests(APITestCase):
         from payments.models import Payment
         payment = Payment.objects.get(user=self.user, payment_type='manual')
         self.assertEqual(payment.commission, 0)
+
+
+class EarlyLateCheckinBookingApiTests(APITestCase):
+    """Доплата за ранний заезд/поздний выезд при создании обычной брони через API."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('early_late_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _guest(self, email):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+        }, format='json')
+        return resp.data['id']
+
+    def test_early_checkin_percent_mode_adds_fee_to_total_price(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            early_checkin_mode='percent', early_checkin_percent=50,
+        )
+        guest_id = self._guest('early1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 ночи * 1000 = 4000 + 50% от 1000 (первая ночь) = 4500
+        self.assertEqual(float(resp.data['total_price']), 4500.0)
+        self.assertEqual(float(resp.data['early_checkin_fee']), 500.0)
+
+    def test_late_checkout_hourly_mode_adds_fee(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1200,
+            late_checkout_mode='hourly',
+        )
+        guest_id = self._guest('late1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_late_checkout': True, 'late_checkout_hours': 4,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 ночи * 1200 = 4800 + (1200/24*4=200) = 5000
+        self.assertEqual(float(resp.data['total_price']), 5000.0)
+        self.assertEqual(float(resp.data['late_checkout_fee']), 200.0)
+
+    def test_early_checkin_manual_mode_requires_explicit_fee(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            early_checkin_mode='manual',
+        )
+        guest_id = self._guest('early2@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('early_checkin_fee', str(resp.data))
+
+    def test_early_checkin_manual_mode_with_explicit_fee_succeeds(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            early_checkin_mode='manual',
+        )
+        guest_id = self._guest('early3@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_early_checkin': True, 'early_checkin_fee': '350.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(float(resp.data['total_price']), 4350.0)  # 4000 + 350
+
+    def test_requested_early_checkin_without_rate_plan_rejected(self):
+        guest_id = self._guest('early4@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'total_price': '1000.00',
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+
+class AdditionalServicesBookingApiTests(APITestCase):
+    """Доп. платные услуги при создании брони — увеличивают total_price за каждые сутки."""
+
+    def setUp(self):
+        from services.models import Service
+        from units.models import UnitService
+
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('services_booking_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-04', 1000)
+
+        self.wifi = Service.objects.create(user=self.user, name='Wi-Fi', price=0)
+        self.spa = Service.objects.create(user=self.user, name='Спа', price=500)
+        UnitService.objects.create(unit=self.unit, service=self.wifi, is_available=True)
+        UnitService.objects.create(unit=self.unit, service=self.spa, is_available=True)
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _guest(self, email):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+        }, format='json')
+        return resp.data['id']
+
+    def test_free_unit_service_auto_included_without_selection(self):
+        guest_id = self._guest('svc1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        service_ids = [bs['service_name'] for bs in resp.data['booking_services']]
+        self.assertIn('Wi-Fi', service_ids)
+        self.assertEqual(float(resp.data['total_price']), 3000.0)  # доп. услуга не выбрана — цена не растёт
+
+    def test_additional_paid_service_increases_total_price_per_night(self):
+        guest_id = self._guest('svc2@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
+            'additional_service_ids': [self.spa.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 3 ночи * 1000 = 3000 + 500*3 = 4500
+        self.assertEqual(float(resp.data['total_price']), 4500.0)
+        spa_entry = next(bs for bs in resp.data['booking_services'] if bs['service_name'] == 'Спа')
+        self.assertEqual(spa_entry['quantity'], 3)
+
+    def test_service_not_connected_to_unit_rejected(self):
+        from services.models import Service
+        foreign_service = Service.objects.create(user=self.user, name='Unrelated', price=100)
+        guest_id = self._guest('svc3@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
+            'additional_service_ids': [foreign_service.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)

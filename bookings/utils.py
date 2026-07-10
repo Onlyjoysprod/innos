@@ -1,7 +1,8 @@
 # bookings/utils.py
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from django.utils import timezone
 from .models import Booking
 
 CHANNEL_FIELDS = {
@@ -82,6 +83,48 @@ def get_eligible_rate_plans(unit, check_in, check_out, channel):
             continue
         eligible.append(rate_plan)
     return eligible
+
+
+def calculate_cancellation_penalty(booking, at=None):
+    """
+    Штраф за отмену брони по правилам аннуляции её тарифа (RatePlan), на
+    момент `at` (по умолчанию — сейчас). Без rate_plan штраф не считается
+    (0) — правило аннуляции есть только у тарифа.
+    """
+    if not booking.rate_plan_id:
+        return Decimal('0')
+
+    rate_plan = booking.rate_plan
+    now = at or timezone.now()
+    check_in_dt = timezone.make_aware(datetime.combine(booking.check_in, time.min))
+    free_days = rate_plan.get_free_cancellation_days_before(booking.check_in)
+
+    if free_days:
+        free_threshold = check_in_dt - timedelta(days=free_days)
+        if now <= free_threshold:
+            return Decimal('0')
+
+    penalty_type = rate_plan.cancellation_penalty_type
+    total = booking.total_price
+
+    if penalty_type == 'percent':
+        from rateplans.models import round_price
+        return round_price(total * (rate_plan.cancellation_penalty_percent / 100), rate_plan.price_rounding)
+    if penalty_type == 'fixed':
+        return min(rate_plan.cancellation_penalty_amount, total)
+    if penalty_type == 'first_night':
+        return rate_plan.get_price_for_unit_date(booking.unit, booking.check_in) or Decimal('0')
+    if penalty_type == 'full':
+        return total
+    return Decimal('0')
+
+
+def get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel):
+    """Самый дешёвый подходящий тариф для канала, либо None — нет ни одного."""
+    eligible = get_eligible_rate_plans(unit, check_in, check_out, channel)
+    if not eligible:
+        return None
+    return min(eligible, key=lambda rp: calculate_price_for_period(rp, unit, check_in, check_out))
 
 
 def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):

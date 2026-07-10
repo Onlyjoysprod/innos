@@ -297,3 +297,58 @@ class RefundTests(APITestCase):
         self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.balance, before)
+
+    def test_refund_without_booking_has_no_penalty(self):
+        payment = self._payment(booking=None)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['refund_penalty_amount']), 0.0)
+        self.assertEqual(float(resp.data['refund_amount']), 1000.0)
+
+    def test_refund_applies_full_cancellation_penalty_after_free_window(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking
+
+        check_in = (timezone.now() + timedelta(days=1)).date()
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, check_in, check_in + timedelta(days=3), 1000,
+            free_cancellation_days_before=5, cancellation_penalty_type='full',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=check_in,
+            check_out=check_in + timedelta(days=3), guests_count=1,
+        )
+        payment = self._payment(booking=booking, amount=3000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['refund_penalty_amount']), 3000.0)
+        self.assertEqual(float(resp.data['refund_amount']), 0.0)
+
+    def test_refund_within_free_cancellation_window_no_penalty(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking
+
+        check_in = (timezone.now() + timedelta(days=10)).date()
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, check_in, check_in + timedelta(days=3), 1000,
+            free_cancellation_days_before=5, cancellation_penalty_type='full',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=check_in,
+            check_out=check_in + timedelta(days=3), guests_count=1,
+        )
+        payment = self._payment(booking=booking, amount=3000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['refund_penalty_amount']), 0.0)
+        self.assertEqual(float(resp.data['refund_amount']), 3000.0)

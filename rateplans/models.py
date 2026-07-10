@@ -48,6 +48,8 @@ def round_price(amount, rounding):
     """
     if amount is None:
         return amount
+    if not isinstance(amount, Decimal):
+        amount = Decimal(str(amount))
     if rounding != 'none':
         step = Decimal(rounding)
         amount = (amount / step).to_integral_value(rounding=ROUND_HALF_UP) * step
@@ -114,10 +116,8 @@ class RatePlan(models.Model):
     )
 
     # --- Ранний заезд / поздний выезд ---
-    # Доп. плата фиксируется в тарифе как политика; расчёт/списание в момент
-    # бронирования пока не автоматизирован (нет UI-запроса раннего
-    # заезда/позднего выезда у Booking) — поля описывают правило, владелец
-    # применяет его вручную при необходимости.
+    # Доп. плата считается по calculate_early_checkin_fee/calculate_late_checkout_fee
+    # ниже и подключена к созданию брони (bookings.serializers.BookingSerializer).
     early_checkin_mode = models.CharField(
         max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='manual', verbose_name='Ранний заезд'
     )
@@ -273,6 +273,36 @@ class RatePlan(models.Model):
             start_date__lte=date, end_date__gte=date, is_active=True, sales_closed=False,
         ).first()
         return period.price if period else None
+
+    def calculate_early_checkin_fee(self, unit, check_in, hours=None, manual_fee=None):
+        """
+        Доплата за ранний заезд. Базовая суточная цена берётся за ночь
+        check_in (первую ночь брони). manual_fee обязателен и используется
+        как есть при early_checkin_mode=manual (вводится вручную при
+        бронировании) — тариф в этом режиме сам по себе цену не диктует.
+        """
+        return self._calculate_early_late_fee(self.early_checkin_mode, self.early_checkin_percent,
+                                               unit, check_in, hours, manual_fee)
+
+    def calculate_late_checkout_fee(self, unit, check_out, hours=None, manual_fee=None):
+        """
+        Доплата за поздний выезд. Базовая суточная цена берётся за
+        последнюю ночь брони (check_out - 1 день).
+        """
+        last_night = check_out - timedelta(days=1)
+        return self._calculate_early_late_fee(self.late_checkout_mode, self.late_checkout_percent,
+                                               unit, last_night, hours, manual_fee)
+
+    def _calculate_early_late_fee(self, mode, percent, unit, reference_date, hours, manual_fee):
+        if mode == 'manual':
+            return round_price(manual_fee or Decimal('0'), self.price_rounding)
+
+        daily_rate = self.get_price_for_unit_date(unit, reference_date) or Decimal('0')
+        if mode == 'percent':
+            return round_price(daily_rate * (percent / 100), self.price_rounding)
+        if mode == 'hourly':
+            return round_price((daily_rate / 24) * (hours or 0), self.price_rounding)
+        return Decimal('0')
 
 
 class RatePlanCancellationPeriod(models.Model):

@@ -93,6 +93,24 @@ class Booking(models.Model):
                    'скидка (уменьшает цену), отрицательное — наценка — та же конвенция, что и у '
                    'RatePlan.price_adjustment_percent.'
     )
+    requested_early_checkin = models.BooleanField(default=False, verbose_name='Запрошен ранний заезд')
+    early_checkin_hours = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Ранний заезд — часов',
+        help_text='Обязательно при rate_plan.early_checkin_mode=hourly'
+    )
+    early_checkin_fee = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Доплата за ранний заезд',
+        help_text='При rate_plan.early_checkin_mode=manual вводится явно; иначе считается автоматически'
+    )
+    requested_late_checkout = models.BooleanField(default=False, verbose_name='Запрошен поздний выезд')
+    late_checkout_hours = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Поздний выезд — часов',
+        help_text='Обязательно при rate_plan.late_checkout_mode=hourly'
+    )
+    late_checkout_fee = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Доплата за поздний выезд',
+        help_text='При rate_plan.late_checkout_mode=manual вводится явно; иначе считается автоматически'
+    )
     total_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Итоговая цена')
     guest_access_token = models.UUIDField(
         null=True, blank=True, unique=True, default=None,

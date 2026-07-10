@@ -337,6 +337,11 @@ class Command(BaseCommand):
 
             # Добавляем гибкие цены через тарифный план (RatePlan) — цена
             # больше не задаётся напрямую на юнит, а через подключённый тариф.
+            # Плюс второй, производный тариф со скидкой 20% и мин. заездом
+            # от 3 суток — чтобы сразу продемонстрировать, как при бронях от
+            # 2 суток действует стандартный тариф, а от 3 суток дешевле
+            # выходит тариф со скидкой (виджет сам выбирает более дешёвый
+            # подходящий тариф).
             rate_plan = None
             if 'prices' in unit_data:
                 rate_plan = RatePlan.objects.create(
@@ -354,6 +359,17 @@ class Command(BaseCommand):
                     )
                 self.stdout.write(self.style.SUCCESS(
                     f'  ✅ RatePlan created: {rate_plan.name}'
+                ))
+
+                discount_plan = RatePlan.objects.create(
+                    owner=user, name=f'Со скидкой 20% от 3 суток — {unit.name}',
+                    price_mode='derived', derived_from=rate_plan, price_adjustment_percent=20,
+                    min_nights_mode='manual', min_nights=3,
+                    available_front_desk=True, available_booking_engine=True,
+                )
+                RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
+                self.stdout.write(self.style.SUCCESS(
+                    f'  ✅ RatePlan created: {discount_plan.name}'
                 ))
             rate_plans.append(rate_plan)
 
@@ -470,6 +486,17 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(
             f'  ✅ RatePlan created: {rate_plan.name} (летний сезон)'
+        ))
+
+        discount_plan = RatePlan.objects.create(
+            owner=user, name=f'Со скидкой 20% от 3 суток — {unit.name}',
+            price_mode='derived', derived_from=rate_plan, price_adjustment_percent=20,
+            min_nights_mode='manual', min_nights=3,
+            available_front_desk=True, available_booking_engine=True,
+        )
+        RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
+        self.stdout.write(self.style.SUCCESS(
+            f'  ✅ RatePlan created: {discount_plan.name}'
         ))
 
         # Создаём услуги (без привязки, будут привязаны к единице через UnitService)
