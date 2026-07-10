@@ -83,10 +83,10 @@ class BookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = [
-            'id', 'unit', 'unit_data',
+            'id', 'unit', 'unit_data', 'rate_plan',
             'guest_ids',
             'check_in', 'check_out', 'guests_count',
-            'is_manual', 'total_price', 'status', 'comment',
+            'is_manual', 'discount_percent', 'total_price', 'status', 'comment',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data',
             'created_at', 'updated_at'
@@ -96,10 +96,14 @@ class BookingSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         extra_kwargs = {
-            # total_price обычно считается автоматически по UnitPrice — но
-            # для ручных броней (is_manual=True) его можно и нужно указать
-            # явно, т.к. цена в этом случае не обязана совпадать с прайсом.
+            # total_price обычно считается автоматически по выбранному
+            # rate_plan — но для ручных броней (is_manual=True) без тарифа
+            # его можно и нужно указать явно, т.к. цена не обязана
+            # совпадать ни с одним тарифом.
             'total_price': {'required': False},
+            # Обязателен для обычной брони, необязателен для ручной —
+            # проверяется в validate().
+            'rate_plan': {'required': False},
         }
 
     def __init__(self, *args, **kwargs):
@@ -115,11 +119,13 @@ class BookingSerializer(serializers.ModelSerializer):
         if request and request.user.is_authenticated and not request.user.is_superuser:
             from django.db.models import Q
             from units.models import Unit
+            from rateplans.models import RatePlan
             owner = request.user.effective_owner
             self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
                 Q(hotel__user=owner) | Q(owner=owner)
             )
+            self.fields['rate_plan'].queryset = RatePlan.objects.filter(owner=owner)
 
     def get_main_guest(self, obj) -> dict | None:
         """Получить основного гостя"""
@@ -145,6 +151,7 @@ class BookingSerializer(serializers.ModelSerializer):
     def validate(self, data):
         """Проверка перед созданием/обновлением бронирования"""
         unit = data.get('unit')
+        rate_plan = data.get('rate_plan')
         guest_ids = data.get('guest_ids', [])
         check_in = data.get('check_in')
         check_out = data.get('check_out')
@@ -170,10 +177,20 @@ class BookingSerializer(serializers.ModelSerializer):
 
         is_manual = data.get('is_manual', getattr(self.instance, 'is_manual', False))
 
+        if not is_manual:
+            if self.instance is None and not rate_plan:
+                raise serializers.ValidationError(
+                    {'rate_plan': 'Для обычной брони нужно выбрать тарифный план'}
+                )
+            if data.get('discount_percent'):
+                raise serializers.ValidationError(
+                    {'discount_percent': 'Скидка доступна только для ручных броней'}
+                )
+
         # Проверка: доступность единицы (актуально всегда, в т.ч. для ручных
         # броней — физически номер нельзя сдать дважды на одни даты)
         if unit and check_in and check_out and check_out > check_in:
-            from .utils import is_available_for_dates, find_unpriced_dates
+            from .utils import is_available_for_dates, find_unpriced_dates, is_checkin_allowed
 
             if not is_available_for_dates(unit, check_in, check_out, self.instance):
                 raise serializers.ValidationError(
@@ -181,21 +198,33 @@ class BookingSerializer(serializers.ModelSerializer):
                 )
 
             # Бронь без цены на какой-то из дней недопустима — единица
-            # должна явно продаваться (иметь активный UnitPrice) на весь
-            # запрошенный период, иначе оплата будет 0₽ за эти дни. Для
-            # ручных броней не действует — там цена своя, вне прайс-листа.
+            # должна явно продаваться по тарифу (иметь активный
+            # RatePlanPeriod без sales_closed) на весь запрошенный период,
+            # иначе оплата будет 0₽ за эти дни. Для ручных броней не
+            # действует — там цена своя, вне тарифов.
             if not is_manual:
-                unpriced = find_unpriced_dates(unit, check_in, check_out)
+                nights = (check_out - check_in).days
+                min_nights = rate_plan.get_effective_min_nights()
+                if nights < min_nights:
+                    raise serializers.ValidationError(
+                        f'Тариф «{rate_plan.name}» требует минимум {min_nights} ноч(ей)'
+                    )
+                if not is_checkin_allowed(rate_plan, unit, check_in):
+                    raise serializers.ValidationError(
+                        f'Заезд {check_in.isoformat()} закрыт для тарифа «{rate_plan.name}»'
+                    )
+                unpriced = find_unpriced_dates(rate_plan, unit, check_in, check_out)
                 if unpriced:
                     preview = ', '.join(d.isoformat() for d in unpriced[:5])
                     suffix = '...' if len(unpriced) > 5 else ''
                     raise serializers.ValidationError(
-                        f'"{unit.name}" не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
+                        f'"{unit.name}" не продаётся по тарифу «{rate_plan.name}» на выбранные '
+                        f'даты (нет цены на: {preview}{suffix})'
                     )
 
-        if is_manual and self.instance is None and not data.get('total_price'):
+        if is_manual and self.instance is None and not rate_plan and not data.get('total_price'):
             raise serializers.ValidationError(
-                {'total_price': 'Для ручной брони нужно указать итоговую цену явно'}
+                {'total_price': 'Для ручной брони без тарифа нужно указать итоговую цену явно'}
             )
 
         return data
@@ -203,19 +232,30 @@ class BookingSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """Создание бронирования с автоматическим расчётом цены"""
         from .utils import calculate_price_for_period
+        from rateplans.models import round_price
 
         # Извлекаем guest_ids
         guest_ids = validated_data.pop('guest_ids', [])
 
-        # Рассчитываем цену — только если не задана явно (ручная бронь может
-        # прийти со своей ценой, не совпадающей с прайс-листом по UnitPrice)
         unit = validated_data.get('unit')
-        if unit and not validated_data.get('total_price'):
-            validated_data['total_price'] = calculate_price_for_period(
-                unit,
-                validated_data['check_in'],
-                validated_data['check_out']
+        rate_plan = validated_data.get('rate_plan')
+        is_manual = validated_data.get('is_manual', False)
+        discount_percent = validated_data.get('discount_percent') or 0
+
+        # Рассчитываем цену — только если не задана явно. Обычная бронь
+        # всегда считается по rate_plan; ручная бронь с выбранным rate_plan —
+        # базовая цена по нему минус/плюс discount_percent; ручная бронь без
+        # rate_plan приходит со своей ценой, указанной явно в total_price.
+        if unit and rate_plan and not validated_data.get('total_price'):
+            base_price = calculate_price_for_period(
+                rate_plan, unit, validated_data['check_in'], validated_data['check_out']
             )
+            if is_manual and discount_percent:
+                validated_data['total_price'] = round_price(
+                    base_price * (1 - discount_percent / 100), rate_plan.price_rounding
+                )
+            else:
+                validated_data['total_price'] = base_price
 
         # Создаём бронирование
         booking = super().create(validated_data)

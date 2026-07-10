@@ -124,8 +124,8 @@ class PlatformCommission(models.Model):
         verbose_name='Применять к вручную созданным броням',
         help_text='Если включено — при создании ручной брони (без оплаты через сервис) '
                    'комиссия фиксируется отдельным платежом (Payment, payment_type=manual) '
-                   'по текущей ставке, без немедленного списания с баланса — взаиморасчёт '
-                   'происходит при периодической сверке с владельцем'
+                   'по текущей ставке — только для отчётности. Баланс не используется: '
+                   'взаиморасчёт по этой комиссии ведётся вручную, по договору с владельцем'
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -226,6 +226,16 @@ class Payment(models.Model):
         decimal_places=2,
         default=0,
         verbose_name='Сумма за вычетом комиссий'
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Скидка/наценка (%)',
+        help_text='Только для payment_type=manual — скидка/наценка, применённая к цене тарифа '
+                   'при создании ручной брони (bookings.Booking.discount_percent)'
+    )
+    base_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Цена до скидки',
+        help_text='Только для payment_type=manual с выбранным тарифом — цена за период по '
+                   'тарифу до применения discount_percent'
     )
     payment_type = models.CharField(
         max_length=20,

@@ -1,7 +1,8 @@
 from django.core.management.base import BaseCommand
 from accounts.models import Tariff, User, Transaction
 from hotels.models import Hotel
-from units.models import Unit, UnitCategory, UnitPrice, UnitService
+from units.models import Unit, UnitCategory, UnitService
+from rateplans.models import RatePlan, RatePlanUnit, RatePlanPeriod
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
 from payments.models import PaymentProvider, Payment, PlatformCommission
@@ -321,6 +322,7 @@ class Command(BaseCommand):
 
         # Создаём единицы (номера)
         units = []
+        rate_plans = []
         for i, unit_data in enumerate(units_data):
             unit = Unit.objects.create(
                 hotel=hotel,
@@ -333,19 +335,27 @@ class Command(BaseCommand):
             units.append(unit)
             self.stdout.write(self.style.SUCCESS(f'  ✅ Unit created: {unit.name}'))
 
-            # Добавляем гибкие цены
+            # Добавляем гибкие цены через тарифный план (RatePlan) — цена
+            # больше не задаётся напрямую на юнит, а через подключённый тариф.
+            rate_plan = None
             if 'prices' in unit_data:
+                rate_plan = RatePlan.objects.create(
+                    owner=user, name=f'Стандартный — {unit.name}',
+                    price_mode='manual', available_front_desk=True, available_booking_engine=True,
+                )
+                rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
                 for price_data in unit_data['prices']:
-                    UnitPrice.objects.create(
-                        unit=unit,
+                    RatePlanPeriod.objects.create(
+                        rate_plan_unit=rate_plan_unit,
                         start_date=price_data['start_date'],
                         end_date=price_data['end_date'],
                         price=price_data['price'],
                         is_active=True
                     )
-                    self.stdout.write(self.style.SUCCESS(
-                        f'  ✅ UnitPrice created: {unit.name} ({price_data["price"]} ₽)'
-                    ))
+                self.stdout.write(self.style.SUCCESS(
+                    f'  ✅ RatePlan created: {rate_plan.name}'
+                ))
+            rate_plans.append(rate_plan)
 
         # Создаём услуги (без привязки к отелю, будут привязаны к единицам через UnitService)
         services = []
@@ -387,6 +397,7 @@ class Command(BaseCommand):
         # Создаём бронирование
         booking = Booking.objects.create(
             unit=units[booking_data['unit_index']],
+            rate_plan=rate_plans[booking_data['unit_index']],
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
@@ -444,16 +455,21 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(f'  ✅ Standalone unit created: {unit.name}'))
 
-        # Добавляем сезонную цену
-        UnitPrice.objects.create(
-            unit=unit,
+        # Добавляем сезонную цену через тарифный план
+        rate_plan = RatePlan.objects.create(
+            owner=user, name=f'Стандартный — {unit.name}',
+            price_mode='manual', available_front_desk=True, available_booking_engine=True,
+        )
+        rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rate_plan_unit,
             start_date=date(2026, 6, 1),
             end_date=date(2026, 8, 31),
             price=base_price * 1.5,
             is_active=True
         )
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ UnitPrice created: {unit.name} (летний сезон)'
+            f'  ✅ RatePlan created: {rate_plan.name} (летний сезон)'
         ))
 
         # Создаём услуги (без привязки, будут привязаны к единице через UnitService)
@@ -495,6 +511,7 @@ class Command(BaseCommand):
         # Создаём бронирование
         booking = Booking.objects.create(
             unit=unit,
+            rate_plan=rate_plan,
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],

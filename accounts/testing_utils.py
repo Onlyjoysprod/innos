@@ -71,6 +71,43 @@ def create_manager_user(owner, username, **extra):
     return user
 
 
+def make_rate_plan(owner, unit, name=None, **rate_plan_kwargs):
+    """
+    Тариф (RatePlan, price_mode=manual по умолчанию) + подключение к юниту
+    (RatePlanUnit), без цены на период — для тестов, которым нужен "пустой"
+    календарь (например, проверка на "не продаётся"). available_front_desk=True
+    по умолчанию, чтобы тариф сразу был выбираем при обычном создании брони.
+    """
+    from rateplans.models import RatePlan, RatePlanUnit
+    defaults = dict(price_mode='manual', available_front_desk=True)
+    defaults.update(rate_plan_kwargs)
+    rate_plan = RatePlan.objects.create(
+        owner=owner, name=name or f'__test_rate_plan_{unit.id}__', **defaults
+    )
+    RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+    return rate_plan
+
+
+def add_rate_plan_period(rate_plan, unit, start_date, end_date, price=None, **period_kwargs):
+    """Добавляет период цены к уже подключённому (rate_plan, unit)."""
+    from rateplans.models import RatePlanUnit, RatePlanPeriod
+    rate_plan_unit = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=unit)
+    return RatePlanPeriod.objects.create(
+        rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date, price=price, **period_kwargs
+    )
+
+
+def make_rate_plan_with_price(owner, unit, start_date, end_date, price, name=None, **rate_plan_kwargs):
+    """
+    Тариф + подключение к юниту + цена на период — замена прежнему
+    UnitPrice.objects.create(...) в тестах, когда весь календарь состоит
+    из одного периода.
+    """
+    rate_plan = make_rate_plan(owner, unit, name=name, **rate_plan_kwargs)
+    add_rate_plan_period(rate_plan, unit, start_date, end_date, price=price)
+    return rate_plan
+
+
 def create_frozen_user(username, **extra):
     """Пользователь без активной подписки (для проверки HasActiveSubscription)."""
     password = extra.pop('password', 'TestPass123!')

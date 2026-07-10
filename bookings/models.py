@@ -80,6 +80,19 @@ class Booking(models.Model):
     check_in = models.DateField(verbose_name='Дата заезда')
     check_out = models.DateField(verbose_name='Дата выезда')
     guests_count = models.PositiveIntegerField(default=1, verbose_name='Количество гостей')
+    rate_plan = models.ForeignKey(
+        'rateplans.RatePlan', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='bookings', verbose_name='Тарифный план',
+        help_text='Обязателен для обычной брони (не ручной) — по нему считается цена. '
+                   'Для ручной брони опционален — можно выбрать тариф, чтобы взять из него '
+                   'базовую цену и применить discount_percent, либо не указывать вовсе.'
+    )
+    discount_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0, verbose_name='Скидка/наценка (%)',
+        help_text='Только для ручных броней с выбранным rate_plan. Положительное значение — '
+                   'скидка (уменьшает цену), отрицательное — наценка — та же конвенция, что и у '
+                   'RatePlan.price_adjustment_percent.'
+    )
     total_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Итоговая цена')
     guest_access_token = models.UUIDField(
         null=True, blank=True, unique=True, default=None,
@@ -109,26 +122,31 @@ class Booking(models.Model):
 
     def clean(self):
         """
-        Единица должна явно продаваться (иметь активный UnitPrice) на весь
-        запрошенный период — иначе бронь получится по цене 0₽ за непокрытые
-        дни, что недопустимо. Это страховка на уровне модели: тот же чек уже
-        есть в BookingSerializer.validate(), но здесь он защищает и прямое
-        создание через ORM/admin/сид-скрипты, минуя API.
+        Единица должна явно продаваться по выбранному тарифу (иметь активный
+        RatePlanPeriod без sales_closed) на весь запрошенный период — иначе
+        бронь получится по цене 0₽ за непокрытые дни, что недопустимо. Это
+        страховка на уровне модели: тот же чек уже есть в
+        BookingSerializer.validate(), но здесь он защищает и прямое создание
+        через ORM/admin/сид-скрипты, минуя API.
 
         Для ручных броней (is_manual=True) правило не действует — там гость
         платит владельцу напрямую по своей, не обязательно совпадающей с
-        прайс-листом цене, поэтому отсутствие UnitPrice на эти даты ожидаемо.
+        тарифом цене, поэтому rate_plan необязателен, а отсутствие покрытия
+        на эти даты ожидаемо.
         """
         if self.is_manual:
             return
+        if not self.rate_plan_id:
+            raise ValidationError({'rate_plan': 'Для обычной брони нужно выбрать тарифный план'})
         if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
             from .utils import find_unpriced_dates
-            unpriced = find_unpriced_dates(self.unit, self.check_in, self.check_out)
+            unpriced = find_unpriced_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
             if unpriced:
                 preview = ', '.join(d.isoformat() for d in unpriced[:5])
                 suffix = '...' if len(unpriced) > 5 else ''
                 raise ValidationError(
-                    f'«{self.unit.name}» не продаётся на выбранные даты (нет цены на: {preview}{suffix})'
+                    f'«{self.unit.name}» не продаётся по тарифу «{self.rate_plan.name}» на выбранные '
+                    f'даты (нет цены на: {preview}{suffix})'
                 )
 
     def save(self, *args, **kwargs):
@@ -142,7 +160,7 @@ class Booking(models.Model):
 
     def calculate_total_price(self):
         from .utils import calculate_price_for_period
-        return calculate_price_for_period(self.unit, self.check_in, self.check_out)
+        return calculate_price_for_period(self.rate_plan, self.unit, self.check_in, self.check_out)
 
 
 class BookingGuest(models.Model):

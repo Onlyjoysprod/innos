@@ -1,9 +1,11 @@
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.testing_utils import make_trial_tariff, create_active_user
+from accounts.testing_utils import (
+    make_trial_tariff, create_active_user, make_rate_plan, add_rate_plan_period, make_rate_plan_with_price,
+)
 from hotels.models import Hotel
-from units.models import Unit, UnitPrice
+from units.models import Unit
 from bookings.models import Guest
 
 
@@ -43,7 +45,7 @@ class GuestOwnershipTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
-        UnitPrice.objects.create(unit=unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
+        rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-09-01', '2026-09-05', 1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
             'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al@test.local', 'phone': '+1'
@@ -51,7 +53,7 @@ class GuestOwnershipTests(APITestCase):
         guest_id = guest_resp.data['id']
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'guest_ids': [guest_id],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
@@ -84,12 +86,12 @@ class GuestOwnershipTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H3', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
-        UnitPrice.objects.create(unit=unit, start_date='2026-10-01', end_date='2026-10-05', price=1000)
+        rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-10-01', '2026-10-05', 1000)
         own_guest = self.client.post('/api/v1/guests/', data={
             'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
         }, format='json').data
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'guest_ids': [own_guest['id']],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [own_guest['id']],
             'check_in': '2026-10-01', 'check_out': '2026-10-05', 'guests_count': 1,
         }, format='json')
         booking_id = booking_resp.data['id']
@@ -105,7 +107,7 @@ class GuestOwnershipTests(APITestCase):
 
 
 class PriceCoverageTests(APITestCase):
-    """Единица должна явно продаваться (иметь UnitPrice) на весь период — иначе бронь 0₽ недопустима."""
+    """Единица должна явно продаваться по тарифу (иметь RatePlanPeriod) на весь период — иначе бронь 0₽ недопустима."""
 
     def setUp(self):
         self.trial = make_trial_tariff()
@@ -120,30 +122,42 @@ class PriceCoverageTests(APITestCase):
         }, format='json')
         return resp.data['id']
 
-    def test_booking_rejected_when_no_price_at_all(self):
-        guest_id = self._guest('g1@test.local')
+    def test_booking_rejected_without_rate_plan(self):
+        guest_id = self._guest('g0@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('rate_plan', str(resp.data))
+
+    def test_booking_rejected_when_no_price_at_all(self):
+        rate_plan = make_rate_plan(self.user, self.unit)
+        guest_id = self._guest('g1@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
         self.assertIn('не продаётся', str(resp.data))
 
     def test_booking_rejected_when_partially_priced(self):
-        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-01', end_date='2026-08-02', price=1000)
+        rate_plan = make_rate_plan(self.user, self.unit)
+        add_rate_plan_period(rate_plan, self.unit, '2026-08-01', '2026-08-02', price=1000)
         guest_id = self._guest('g2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
     def test_booking_accepted_when_fully_covered_by_multiple_ranges(self):
-        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-01', end_date='2026-08-02', price=5000)
-        UnitPrice.objects.create(unit=self.unit, start_date='2026-08-03', end_date='2026-08-04', price=6000)
+        rate_plan = make_rate_plan(self.user, self.unit)
+        add_rate_plan_period(rate_plan, self.unit, '2026-08-01', '2026-08-02', price=5000)
+        add_rate_plan_period(rate_plan, self.unit, '2026-08-03', '2026-08-04', price=6000)
         guest_id = self._guest('g3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
@@ -164,7 +178,7 @@ class PriceCoverageTests(APITestCase):
 
 
 class ManualBookingTests(APITestCase):
-    """Ручная бронь — цена своя, оплата мимо сервиса, опционально комиссия платформы."""
+    """Ручная бронь — цена своя (или от тарифа со скидкой), оплата мимо сервиса, опционально комиссия платформы."""
 
     def setUp(self):
         self.trial = make_trial_tariff()
@@ -180,7 +194,7 @@ class ManualBookingTests(APITestCase):
         return resp.data['id']
 
     def test_manual_booking_without_price_coverage_succeeds_with_explicit_total_price(self):
-        # Нет ни одной UnitPrice — обычная бронь была бы отклонена, ручная — нет.
+        # Тарифа нет вовсе — обычная бронь была бы отклонена, ручная без rate_plan — нет.
         guest_id = self._guest('manual1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
@@ -197,6 +211,26 @@ class ManualBookingTests(APITestCase):
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
+
+    def test_manual_booking_with_rate_plan_and_discount(self):
+        """Скидка/наценка на ручной брони — считается от цены тарифа, фиксируется и на брони, и в платеже."""
+        rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
+        guest_id = self._guest('manual_discount@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'discount_percent': '10',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 ночи * 1000 = 4000, минус 10% скидки = 3600
+        self.assertEqual(float(resp.data['total_price']), 3600.0)
+        self.assertEqual(resp.data['discount_percent'], '10.00')
+
+        from payments.models import Payment
+        payment = Payment.objects.get(user=self.user, payment_type='manual')
+        self.assertEqual(payment.discount_percent, 10)
+        self.assertEqual(payment.base_amount, 4000)
+        self.assertEqual(payment.amount, 3600)
 
     def test_manual_booking_charges_commission_when_enabled(self):
         from payments.models import PlatformCommission
@@ -227,7 +261,7 @@ class ManualBookingTests(APITestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.balance, 0)
 
-    def test_manual_booking_no_commission_when_checkbox_disabled(self):
+    def test_manual_booking_payment_recorded_with_zero_commission_when_checkbox_disabled(self):
         from payments.models import PlatformCommission
         commission = PlatformCommission.objects.create(
             name='__test_manual_no_commission__', commission_percent=10, commission_fixed=0,
@@ -244,5 +278,8 @@ class ManualBookingTests(APITestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
 
+        # Payment теперь создаётся всегда для ручной брони (для отчётности по
+        # скидкам/суммам), но комиссия остаётся 0, раз чекбокс выключен.
         from payments.models import Payment
-        self.assertFalse(Payment.objects.filter(user=self.user, payment_type='manual').exists())
+        payment = Payment.objects.get(user=self.user, payment_type='manual')
+        self.assertEqual(payment.commission, 0)

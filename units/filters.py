@@ -46,38 +46,3 @@ class UnitHotelFilter(SimpleListFilter):
         return queryset
 
 
-class UnitPriceOwnerFilter(SimpleListFilter):
-    """Фильтр по владельцу для цен единиц"""
-    title = 'Владелец'
-    parameter_name = 'owner'
-
-    def lookups(self, request, model_admin):
-        owners = User.objects.filter(
-            models.Q(hotels__isnull=False) | models.Q(standalone_units__isnull=False)
-        ).distinct()
-        return [(owner.id, owner.username) for owner in owners]
-
-    def queryset(self, request, queryset):
-        if self.value():
-            return queryset.filter(
-                models.Q(unit__hotel__user_id=self.value()) | models.Q(unit__owner_id=self.value())
-            )
-        return queryset
-
-
-class UnitPriceUnitFilter(SimpleListFilter):
-    """Фильтр по единице для цен единиц"""
-    title = 'Единица'
-    parameter_name = 'unit'
-
-    def lookups(self, request, model_admin):
-        owner_id = request.GET.get('owner', None)
-        units = Unit.objects.all()
-        if owner_id:
-            units = units.filter(models.Q(hotel__user_id=owner_id) | models.Q(owner_id=owner_id))
-        return [(unit.id, unit.name) for unit in units]
-
-    def queryset(self, request, queryset):
-        if self.value():
-            return queryset.filter(unit_id=self.value())
-        return queryset

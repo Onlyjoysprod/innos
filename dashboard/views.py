@@ -193,8 +193,11 @@ class DashboardViewSet(viewsets.GenericViewSet):
             # "только через сервис".
             'total_combined': total_paid + manual_bookings_total,
             'this_month_combined': this_month_paid + manual_bookings_this_month,
-            # Зафиксированная (но не списанная с баланса) комиссия по ручным
-            # броням — см. payments.services.record_manual_booking_commission.
+            # Комиссия по ручным броням — только для отчётности. Баланс сейчас
+            # используется исключительно для оплаты тарифа платформы;
+            # взаиморасчёт по этой комиссии ведётся вручную, по договору с
+            # конкретным владельцем, и не автоматизирован — см.
+            # payments.services.record_manual_booking_commission.
             'commission_from_manual_bookings': Payment.objects.filter(
                 user=user, payment_type='manual', status='paid'
             ).aggregate(s=Sum('commission'))['s'] or 0,

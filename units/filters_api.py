@@ -2,7 +2,8 @@
 
 from django_filters import rest_framework as filters
 from django.db.models import Q, OuterRef, Subquery, Exists
-from .models import Unit, UnitPrice
+from .models import Unit
+from rateplans.models import RatePlanPeriod
 from bookings.models import Booking
 
 
@@ -33,15 +34,15 @@ class UnitFilter(filters.FilterSet):
         return queryset.filter(Q(name__icontains=value) | Q(description__icontains=value))
 
     def filter_min_price(self, queryset, name, value):
-        unit_ids = UnitPrice.objects.filter(
-            unit=OuterRef('pk'), is_active=True, price__gte=value
-        ).values('unit_id').distinct()
+        unit_ids = RatePlanPeriod.objects.filter(
+            rate_plan_unit__unit=OuterRef('pk'), is_active=True, sales_closed=False, price__gte=value
+        ).values('rate_plan_unit__unit_id').distinct()
         return queryset.filter(id__in=Subquery(unit_ids))
 
     def filter_max_price(self, queryset, name, value):
-        unit_ids = UnitPrice.objects.filter(
-            unit=OuterRef('pk'), is_active=True, price__lte=value
-        ).values('unit_id').distinct()
+        unit_ids = RatePlanPeriod.objects.filter(
+            rate_plan_unit__unit=OuterRef('pk'), is_active=True, sales_closed=False, price__lte=value
+        ).values('rate_plan_unit__unit_id').distinct()
         return queryset.filter(id__in=Subquery(unit_ids))
 
     def filter_available(self, queryset, name, value):

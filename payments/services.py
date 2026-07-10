@@ -145,35 +145,43 @@ def create_subscription_payment(user, tariff, provider=None):
     return payment
 
 
-def record_manual_booking_commission(booking):
+def record_manual_booking_payment(booking):
     """
     Ручная бронь — гость платит владельцу напрямую, деньги мимо сервиса не
-    проходят. Если у владельца включена комиссия платформы и в ней отмечено
-    "применять к ручным броням" — фиксируем комиссию отдельным Payment
-    (payment_type='manual') по ставке, действующей на момент создания брони
-    (Payment.calculate_commission() сам заполнит commission/amount_after_commission
-    и applied_commission — то же самое, что и для обычных платежей).
+    проходят. Создаём учётный Payment (payment_type='manual', status='paid')
+    для ЛЮБОЙ ручной брони — чтобы скидка/наценка и итоговая цена были
+    видны в отчётности, даже если комиссия платформы к ручным броням не
+    применяется. Комиссия (commission/applied_commission) по-прежнему
+    считается через Payment.calculate_commission() и остаётся 0, если у
+    владельца комиссия не активна или apply_to_manual_bookings выключен.
 
-    Баланс здесь не трогаем: эти деньги к нам не поступали, поэтому списывать
-    с них комиссию немедленно нечего — она лишь фиксируется для последующей
-    периодической сверки с владельцем (взаиморасчёт — отдельная задача).
+    Баланс здесь не трогаем и не будем: баланс используется только для
+    оплаты тарифа платформы. Взаиморасчёт по комиссии с ручных броней
+    ведётся вручную, по договору с конкретным владельцем (не
+    автоматизирован) — здесь всё только фиксируется в Payment для
+    последующей отчётности.
     """
     from django.utils import timezone
     from .models import Payment
 
     owner = booking.unit.user
-    commission = owner.platform_commission
-    if not commission or not commission.is_active or not commission.apply_to_manual_bookings:
-        return None
-
     booking_guest = booking.booking_guests.filter(is_main=True).select_related('guest').first() or \
         booking.booking_guests.select_related('guest').first()
     guest = booking_guest.guest if booking_guest else None
+
+    base_amount = None
+    if booking.rate_plan_id:
+        from bookings.utils import calculate_price_for_period
+        base_amount = calculate_price_for_period(
+            booking.rate_plan, booking.unit, booking.check_in, booking.check_out
+        )
 
     payment = Payment(
         user=owner,
         booking=booking,
         amount=booking.total_price,
+        discount_percent=booking.discount_percent,
+        base_amount=base_amount,
         payment_type='manual',
         status='paid',
         customer_email=guest.email if guest else '',
@@ -181,7 +189,16 @@ def record_manual_booking_commission(booking):
         customer_phone=guest.phone if guest else '',
         paid_at=timezone.now(),
     )
-    payment.calculate_commission()
+    # Payment.calculate_commission() сам по себе не знает про
+    # apply_to_manual_bookings (он применяет комиссию платформы к любому
+    # активному payment_type) — поэтому здесь проверяем чекбокс явно.
+    commission = owner.platform_commission
+    if commission and commission.is_active and commission.apply_to_manual_bookings:
+        payment.calculate_commission()
+    else:
+        from decimal import Decimal
+        payment.commission = Decimal('0')
+        payment.amount_after_commission = payment.amount
     payment.save()
     return payment
 

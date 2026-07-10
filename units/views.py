@@ -14,8 +14,8 @@ from core.permissions import HasActiveSubscription
 from services.models import Service
 from uploads.mixins import UploadMixin
 from .filters_api import UnitFilter
-from .models import Unit, UnitCategory, UnitPrice, UnitService
-from .serializers import UnitCategorySerializer, UnitPriceSerializer, UnitSerializer, UnitServiceSerializer
+from .models import Unit, UnitCategory, UnitService
+from .serializers import UnitCategorySerializer, UnitSerializer, UnitServiceSerializer
 
 
 class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
@@ -260,16 +260,3 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
         if hotel.user != self.request.user.effective_owner:
             raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
         serializer.save()
-
-
-class UnitPriceViewSet(viewsets.ModelViewSet):
-    queryset = UnitPrice.objects.none()
-    serializer_class = UnitPriceSerializer
-    permission_classes = [IsAuthenticated, HasActiveSubscription]
-
-    def get_queryset(self):
-        user = self.request.user
-        if user.is_superuser:
-            return UnitPrice.objects.all()
-        owner = user.effective_owner
-        return UnitPrice.objects.filter(Q(unit__hotel__user=owner) | Q(unit__owner=owner))

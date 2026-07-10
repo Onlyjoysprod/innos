@@ -305,7 +305,8 @@ class ManagerRoleTests(APITestCase):
 
     def test_manager_can_create_unit_and_guest_and_booking(self):
         from hotels.models import Hotel
-        from units.models import Unit, UnitPrice
+        from units.models import Unit
+        from accounts.testing_utils import make_rate_plan_with_price
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
 
         self._as_manager()
@@ -316,7 +317,7 @@ class ManagerRoleTests(APITestCase):
         unit = Unit.objects.get(id=unit_resp.data['id'])
         self.assertEqual(unit.user, self.owner)  # принадлежит владельцу, не менеджеру
 
-        UnitPrice.objects.create(unit=unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
+        rate_plan = make_rate_plan_with_price(self.owner, unit, '2026-09-01', '2026-09-05', 1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
             'first_name': 'A', 'last_name': 'B', 'email': 'mgguest@test.local', 'phone': '+1'
@@ -324,7 +325,7 @@ class ManagerRoleTests(APITestCase):
         self.assertEqual(guest_resp.status_code, 201, guest_resp.data)
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'guest_ids': [guest_resp.data['id']],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_resp.data['id']],
             'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 201, booking_resp.data)

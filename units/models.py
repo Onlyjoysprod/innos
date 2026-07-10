@@ -195,28 +195,6 @@ class UnitCategory(models.Model):
         return f"{self.hotel.name} — {self.name}"
 
 
-class UnitPrice(models.Model):
-    unit = models.ForeignKey(Unit, on_delete=models.CASCADE, related_name='prices', verbose_name='Единица')
-    start_date = models.DateField(verbose_name='Дата начала')
-    end_date = models.DateField(verbose_name='Дата окончания')
-    price = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Цена за ночь')
-    is_active = models.BooleanField(default=True, verbose_name='Активна')
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        db_table = 'unit_prices'
-        verbose_name = 'Цена единицы'
-        verbose_name_plural = 'Цены единиц'
-        ordering = ['start_date']
-        constraints = [
-            models.UniqueConstraint(fields=['unit', 'start_date', 'end_date'], name='unique_unit_price_period')
-        ]
-
-    def __str__(self):
-        return f"{self.unit.name}: {self.price} ({self.start_date} - {self.end_date})"
-
-
 class UnitService(models.Model):
     unit = models.ForeignKey(Unit, on_delete=models.CASCADE, related_name='unit_services', verbose_name='Единица')
     service = models.ForeignKey(

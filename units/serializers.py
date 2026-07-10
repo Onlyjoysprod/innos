@@ -2,7 +2,7 @@
 
 from rest_framework import serializers
 from hotels.models import Hotel
-from .models import Unit, UnitCategory, UnitPrice, UnitService
+from .models import Unit, UnitCategory, UnitService
 
 
 class UnitCategorySerializer(serializers.ModelSerializer):
@@ -69,13 +69,6 @@ class UnitSerializer(serializers.ModelSerializer):
 
     def get_media_url(self, obj) -> str:
         return f"/api/v1/units/{obj.id}/media/"
-
-
-class UnitPriceSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = UnitPrice
-        fields = '__all__'
-        read_only_fields = ['created_at', 'updated_at']
 
 
 class UnitServiceSerializer(serializers.ModelSerializer):

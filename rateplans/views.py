@@ -1,0 +1,95 @@
+# rateplans/views.py
+
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from rest_framework import viewsets, status
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from core.permissions import HasActiveSubscription, IsAccountOwner
+from units.models import Unit, UnitCategory
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod
+from .serializers import RatePlanSerializer, RatePlanUnitSerializer, RatePlanPeriodSerializer
+
+
+class RatePlanViewSet(viewsets.ModelViewSet):
+    """
+    Тарифные планы владельца. Настройка ценовой стратегии — доступна на
+    запись только владельцу (не менеджеру), чтение открыто менеджеру
+    (по аналогии с HotelViewSet).
+    """
+    serializer_class = RatePlanSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription, IsAccountOwner]
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return RatePlan.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return RatePlan.objects.all()
+        return RatePlan.objects.filter(owner=user.effective_owner)
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user.effective_owner)
+
+    @action(detail=True, methods=['post'])
+    def attach_unit(self, request, pk=None):
+        """Подключить тариф к единице (unit_id в теле запроса)."""
+        rate_plan = self.get_object()
+        unit_id = request.data.get('unit_id')
+        if not unit_id:
+            raise ValidationError({'detail': 'Необходимо указать unit_id'})
+
+        owner = request.user.effective_owner
+        unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
+
+        if RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
+            return Response({'detail': 'Тариф уже подключён к этой единице'}, status=status.HTTP_409_CONFLICT)
+
+        rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+        return Response(RatePlanUnitSerializer(rate_plan_unit).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def attach_category(self, request, pk=None):
+        """Подключить тариф ко всем единицам категории (category_id в теле запроса)."""
+        rate_plan = self.get_object()
+        category_id = request.data.get('category_id')
+        if not category_id:
+            raise ValidationError({'detail': 'Необходимо указать category_id'})
+
+        owner = request.user.effective_owner
+        category = get_object_or_404(UnitCategory.objects.filter(hotel__user=owner), id=category_id)
+
+        units = Unit.objects.filter(category=category)
+        already_connected = set(
+            RatePlanUnit.objects.filter(rate_plan=rate_plan, unit__in=units).values_list('unit_id', flat=True)
+        )
+        created = [
+            RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+            for unit in units if unit.id not in already_connected
+        ]
+        return Response(RatePlanUnitSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['delete'], url_path='detach_unit/(?P<unit_id>[^/.]+)')
+    def detach_unit(self, request, pk=None, unit_id=None):
+        """Отключить тариф от единицы."""
+        rate_plan = self.get_object()
+        rate_plan_unit = get_object_or_404(RatePlanUnit, rate_plan=rate_plan, unit_id=unit_id)
+        rate_plan_unit.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RatePlanPeriodViewSet(viewsets.ModelViewSet):
+    """Цены (и флаги доступности) тарифа по периодам — заменяет UnitPriceViewSet."""
+    serializer_class = RatePlanPeriodSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
+    filterset_fields = ['rate_plan_unit']
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return RatePlanPeriod.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return RatePlanPeriod.objects.all()
+        return RatePlanPeriod.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)

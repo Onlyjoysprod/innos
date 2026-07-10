@@ -4,9 +4,9 @@ from datetime import date, timedelta
 from django.core import mail
 from rest_framework.test import APITestCase
 
-from accounts.testing_utils import make_trial_tariff, create_active_user
+from accounts.testing_utils import make_trial_tariff, create_active_user, make_rate_plan_with_price
 from hotels.models import Hotel
-from units.models import Unit, UnitPrice
+from units.models import Unit
 from bookings.models import Booking
 from payments.models import PaymentProvider
 
@@ -22,8 +22,9 @@ class WidgetBookingFlowTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2, is_active=True)
         self.check_in = date.today() + timedelta(days=20)
         self.check_out = self.check_in + timedelta(days=3)
-        UnitPrice.objects.create(
-            unit=self.unit, start_date=self.check_in, end_date=self.check_out, price=1000
+        make_rate_plan_with_price(
+            self.owner, self.unit, self.check_in, self.check_out, 1000,
+            available_booking_engine=True,
         )
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_widget_provider__',

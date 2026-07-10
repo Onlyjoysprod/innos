@@ -51,8 +51,8 @@ def channel_webhook(request, channel_slug, public_key):
         email=result.get('email', ''),
         phone=result.get('phone', ''),
     )
-    # is_manual=True — цена брони с канала не обязана совпадать с нашим
-    # прайс-листом (UnitPrice), поэтому проверка покрытия ценой здесь
+    # is_manual=True — цена брони с канала не обязана совпадать ни с одним
+    # из наших тарифов (RatePlan), поэтому проверка покрытия ценой здесь
     # неприменима, как и для обычных ручных броней.
     booking = Booking.objects.create(
         unit=mapping.unit,

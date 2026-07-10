@@ -82,6 +82,7 @@ INSTALLED_APPS = [
     'dashboard',
     'channels',
     'widget',
+    'rateplans',
 ]
 
 MIDDLEWARE = [

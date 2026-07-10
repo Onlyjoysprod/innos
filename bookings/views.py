@@ -68,8 +68,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = serializer.save()
 
         if booking.is_manual:
-            from payments.services import record_manual_booking_commission
-            record_manual_booking_commission(booking)
+            from payments.services import record_manual_booking_payment
+            record_manual_booking_payment(booking)
 
         notify_guest_booking_created(booking)
 

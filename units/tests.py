@@ -2,9 +2,9 @@ from django.core.files.base import File
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.testing_utils import make_trial_tariff, make_tariff, create_active_user, make_test_image
+from accounts.testing_utils import make_trial_tariff, make_tariff, create_active_user, make_test_image, make_rate_plan_with_price
 from hotels.models import Hotel
-from units.models import Unit, UnitCategory, UnitPrice
+from units.models import Unit, UnitCategory
 from uploads.models import Upload
 
 
@@ -146,7 +146,9 @@ class BookingOnUnitTests(APITestCase):
         self.standalone_unit = Unit.objects.create(
             owner=self.user, name='Standalone', capacity=2, city='C', address='A', country='C'
         )
-        UnitPrice.objects.create(unit=self.standalone_unit, start_date='2026-09-01', end_date='2026-09-05', price=1000)
+        self.rate_plan = make_rate_plan_with_price(
+            self.user, self.standalone_unit, '2026-09-01', '2026-09-05', 1000
+        )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _create_booking(self, email='guest@test.local'):
@@ -155,7 +157,7 @@ class BookingOnUnitTests(APITestCase):
         }, format='json')
         guest_id = guest_resp.data['id']
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.standalone_unit.id, 'guest_ids': [guest_id],
+            'unit': self.standalone_unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         return booking_resp

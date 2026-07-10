@@ -10,7 +10,7 @@ from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, Regi
                             PasswordResetRequestView, PasswordResetConfirmView, CustomTokenObtainPairView,
                             LogoutView, ResendConfirmationView, StaffViewSet)
 from hotels.views import HotelViewSet
-from units.views import UnitViewSet, UnitCategoryViewSet, UnitPriceViewSet
+from units.views import UnitViewSet, UnitCategoryViewSet
 from services.views import ServiceViewSet
 from bookings.views import GuestViewSet, BookingViewSet
 from uploads.views import UploadViewSet
@@ -20,6 +20,7 @@ from payments.views import PaymentViewSet, PaymentProviderViewSet
 from payments.webhooks import payment_webhook
 from channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
 from channels.webhooks import channel_webhook
+from rateplans.views import RatePlanViewSet, RatePlanPeriodViewSet
 
 router = DefaultRouter()
 
@@ -35,7 +36,10 @@ router.register(r'hotels', HotelViewSet)
 # Units (номера отелей + самостоятельные единицы размещения)
 router.register(r'units', UnitViewSet)
 router.register(r'unit-categories', UnitCategoryViewSet)
-router.register(r'unit-prices', UnitPriceViewSet)
+
+# Тарифные планы (цены задаются здесь, а не напрямую на юнитах)
+router.register(r'rate-plans', RatePlanViewSet, basename='rate-plan')
+router.register(r'rate-plan-periods', RatePlanPeriodViewSet, basename='rate-plan-period')
 
 # Services
 router.register(r'services', ServiceViewSet)

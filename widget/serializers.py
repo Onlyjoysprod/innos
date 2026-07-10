@@ -83,8 +83,14 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             end_date = datetime.strptime(end, '%Y-%m-%d').date()
         except ValueError:
             return None
-        from bookings.utils import calculate_price_for_period
-        return str(calculate_price_for_period(obj, start_date, end_date))
+        if start_date >= end_date:
+            return None
+        from bookings.utils import get_eligible_rate_plans, calculate_price_for_period
+        eligible = get_eligible_rate_plans(obj, start_date, end_date, channel='booking_engine')
+        if not eligible:
+            return None
+        cheapest = min(eligible, key=lambda rp: calculate_price_for_period(rp, obj, start_date, end_date))
+        return str(calculate_price_for_period(cheapest, obj, start_date, end_date))
 
 
 class WidgetBookingCreateSerializer(serializers.Serializer):
@@ -115,12 +121,19 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         if check_in >= check_out:
             raise serializers.ValidationError('Дата выезда должна быть позже даты заезда')
 
-        from bookings.utils import is_available_for_dates, find_unpriced_dates
+        from bookings.utils import is_available_for_dates, get_eligible_rate_plans, calculate_price_for_period
         if not is_available_for_dates(unit, check_in, check_out):
             raise serializers.ValidationError(f'"{unit.name}" занята на выбранные даты')
-        unpriced = find_unpriced_dates(unit, check_in, check_out)
-        if unpriced:
+
+        # Виджет — публичный "модуль бронирования": выбираем самый дешёвый
+        # из тарифов, у которых available_booking_engine=True и которые
+        # покрывают весь период без пробелов в цене.
+        eligible = get_eligible_rate_plans(unit, check_in, check_out, channel='booking_engine')
+        if not eligible:
             raise serializers.ValidationError(f'"{unit.name}" не продаётся на выбранные даты')
+        self._resolved_rate_plan = min(
+            eligible, key=lambda rp: calculate_price_for_period(rp, unit, check_in, check_out)
+        )
 
         return data
 
@@ -132,6 +145,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
 
         owner = self.context['owner']
         unit = validated_data['unit']
+        rate_plan = self._resolved_rate_plan
 
         guest = Guest.objects.create(
             created_by=owner,
@@ -140,9 +154,12 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             email=validated_data['email'],
             phone=validated_data['phone'],
         )
-        total_price = calculate_price_for_period(unit, validated_data['check_in'], validated_data['check_out'])
+        total_price = calculate_price_for_period(
+            rate_plan, unit, validated_data['check_in'], validated_data['check_out']
+        )
         booking = Booking.objects.create(
             unit=unit,
+            rate_plan=rate_plan,
             check_in=validated_data['check_in'],
             check_out=validated_data['check_out'],
             guests_count=validated_data['guests_count'],
