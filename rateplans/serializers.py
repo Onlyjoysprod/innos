@@ -71,7 +71,8 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
         model = RatePlanPeriod
         fields = [
             'id', 'rate_plan_unit', 'start_date', 'end_date', 'price',
-            'sales_closed', 'checkin_closed', 'is_active', 'created_at', 'updated_at',
+            'sales_closed', 'checkin_closed', 'early_checkin_allowed', 'late_checkout_allowed',
+            'is_active', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 

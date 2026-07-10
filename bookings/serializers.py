@@ -267,6 +267,14 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'early_checkin_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
                 )
+            if check_in and unit:
+                from .utils import is_early_checkin_allowed
+                if not is_early_checkin_allowed(rate_plan, unit, check_in, exclude_booking=self.instance):
+                    raise serializers.ValidationError(
+                        {'requested_early_checkin': 'Ранний заезд недоступен на эту дату — тариф не '
+                                                     'разрешает его для этого периода, либо в этот день '
+                                                     'выезжает другой гость'}
+                    )
         if requested_late_checkout and rate_plan:
             if rate_plan.late_checkout_mode == 'manual' and not data.get('late_checkout_fee'):
                 raise serializers.ValidationError(
@@ -276,6 +284,14 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'late_checkout_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
                 )
+            if check_out and unit:
+                from .utils import is_late_checkout_allowed
+                if not is_late_checkout_allowed(rate_plan, unit, check_out, exclude_booking=self.instance):
+                    raise serializers.ValidationError(
+                        {'requested_late_checkout': 'Поздний выезд недоступен на эту дату — тариф не '
+                                                     'разрешает его для этого периода, либо в этот день '
+                                                     'заезжает другой гость'}
+                    )
 
         # Доп. услуги — должны быть подключены к юниту (иначе физически
         # недоступны для этой единицы, независимо от тарифа).

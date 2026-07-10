@@ -53,12 +53,16 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         help_text='Включённые (бесплатные/по тарифу) и дополнительные (платные) услуги. '
                    'Тариф для "включённых" определяется по start_date/end_date, если переданы.'
     )
+    checkin_options = serializers.SerializerMethodField(
+        help_text='Доступность и оценочная стоимость раннего заезда/позднего выезда — только '
+                   'если в запросе переданы start_date и end_date (по ним определяется тариф).'
+    )
 
     class Meta:
         model = Unit
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'capacity', 'area', 'floor',
-            'effective', 'main_image', 'media_count', 'price_for_period', 'services',
+            'effective', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -117,6 +121,16 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             'included': PublicServiceSerializer(breakdown['included'], many=True).data,
             'optional': PublicServiceSerializer(breakdown['optional'], many=True).data,
         }
+
+    def get_checkin_options(self, obj) -> dict | None:
+        start_date, end_date = self._parse_dates()
+        if not start_date:
+            return None
+        from bookings.utils import get_cheapest_eligible_rate_plan, get_early_late_checkin_options
+        rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+        if not rate_plan:
+            return None
+        return get_early_late_checkin_options(rate_plan, obj, start_date, end_date)
 
 
 class WidgetBookingCreateSerializer(serializers.Serializer):

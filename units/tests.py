@@ -216,3 +216,47 @@ class UnitServicesBreakdownApiTests(APITestCase):
         optional_names = [s['name'] for s in resp.data['optional']]
         self.assertIn('Завтрак', included_names)
         self.assertNotIn('Завтрак', optional_names)
+
+
+class UnitCheckinOptionsApiTests(APITestCase):
+    """Предпросмотр доступности раннего заезда/позднего выезда через API — до создания брони."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('checkin_preview_api_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            early_checkin_mode='percent', early_checkin_percent=50,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_requires_query_params(self):
+        resp = self.client.get(f'/api/v1/units/{self.unit.id}/checkin_options/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_returns_availability_and_estimated_fee(self):
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/checkin_options/'
+            f'?rate_plan_id={self.rate_plan.id}&check_in=2026-08-05&check_out=2026-08-08'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data['early_checkin']['available'])
+        self.assertEqual(float(resp.data['early_checkin']['estimated_fee']), 500.0)
+
+    def test_unavailable_when_departure_conflict(self):
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'g@test.local', 'phone': '+1'
+        }, format='json')
+        self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_resp.data['id']],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/checkin_options/'
+            f'?rate_plan_id={self.rate_plan.id}&check_in=2026-08-05&check_out=2026-08-08'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data['early_checkin']['available'])

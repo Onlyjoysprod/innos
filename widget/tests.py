@@ -221,3 +221,17 @@ class WidgetServicesTests(APITestCase):
         spa_bs = booking.booking_services.get(service=self.spa)
         self.assertEqual(spa_bs.quantity, 3)
         self.assertEqual(spa_bs.price_at_booking, 500)
+
+    def test_unit_list_shows_checkin_options(self):
+        self.rate_plan.early_checkin_mode = 'percent'
+        self.rate_plan.early_checkin_percent = 50
+        self.rate_plan.save()
+
+        resp = self.client.get(
+            f'/api/widget/{self.owner.public_key}/units/'
+            f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
+        )
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        options = results[0]['checkin_options']
+        self.assertTrue(options['early_checkin']['available'])
+        self.assertEqual(float(options['early_checkin']['estimated_fee']), 500.0)

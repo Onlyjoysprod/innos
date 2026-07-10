@@ -224,6 +224,36 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         })
 
     @action(detail=True, methods=['get'])
+    def checkin_options(self, request, pk=None):
+        """
+        Доступность и оценочная стоимость раннего заезда/позднего выезда для
+        конкретного тарифа и дат — чтобы фронт мог показать кнопку сразу
+        активной/серой, не дожидаясь отказа при создании брони.
+        Параметры (обязательны): rate_plan_id, check_in, check_out (YYYY-MM-DD).
+        """
+        unit = self.get_object()
+        rate_plan_id = request.query_params.get('rate_plan_id')
+        check_in_str = request.query_params.get('check_in')
+        check_out_str = request.query_params.get('check_out')
+        if not (rate_plan_id and check_in_str and check_out_str):
+            raise ValidationError({'detail': 'Необходимо указать rate_plan_id, check_in и check_out'})
+
+        from rateplans.models import RatePlan
+        try:
+            rate_plan = RatePlan.objects.get(id=rate_plan_id)
+        except RatePlan.DoesNotExist:
+            raise ValidationError({'detail': 'Тариф не найден'})
+
+        try:
+            check_in = datetime.strptime(check_in_str, '%Y-%m-%d').date()
+            check_out = datetime.strptime(check_out_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+
+        from bookings.utils import get_early_late_checkin_options
+        return Response(get_early_late_checkin_options(rate_plan, unit, check_in, check_out))
+
+    @action(detail=True, methods=['get'])
     def availability(self, request, pk=None):
         """
         Получить доступность единицы на заданный период.

@@ -57,6 +57,80 @@ def is_checkin_allowed(rate_plan, unit, check_in_date):
     ).exists()
 
 
+def is_early_checkin_allowed(rate_plan, unit, check_in_date, exclude_booking=None):
+    """
+    Ранний заезд возможен, только если период тарифа на дату заезда это
+    разрешает (early_checkin_allowed=True) И в этот же день не выезжает
+    другой гость — иначе номер физически может быть ещё занят до
+    стандартного времени выезда.
+    """
+    from rateplans.models import RatePlanPeriod
+    period_allows = RatePlanPeriod.objects.filter(
+        rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
+        start_date__lte=check_in_date, end_date__gte=check_in_date,
+        is_active=True, early_checkin_allowed=True,
+    ).exists()
+    if not period_allows:
+        return False
+
+    conflicting_departures = Booking.objects.filter(
+        unit=unit, status__in=['pending', 'confirmed'], check_out=check_in_date
+    )
+    if exclude_booking:
+        conflicting_departures = conflicting_departures.exclude(id=exclude_booking.id)
+    return not conflicting_departures.exists()
+
+
+def is_late_checkout_allowed(rate_plan, unit, check_out_date, exclude_booking=None):
+    """
+    Поздний выезд возможен, только если период тарифа на последнюю ночь
+    брони это разрешает (late_checkout_allowed=True) И в этот же день не
+    заезжает другой гость — иначе номер понадобится раньше, чем гость
+    планирует его освободить.
+    """
+    from rateplans.models import RatePlanPeriod
+    last_night = check_out_date - timedelta(days=1)
+    period_allows = RatePlanPeriod.objects.filter(
+        rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
+        start_date__lte=last_night, end_date__gte=last_night,
+        is_active=True, late_checkout_allowed=True,
+    ).exists()
+    if not period_allows:
+        return False
+
+    conflicting_arrivals = Booking.objects.filter(
+        unit=unit, status__in=['pending', 'confirmed'], check_in=check_out_date
+    )
+    if exclude_booking:
+        conflicting_arrivals = conflicting_arrivals.exclude(id=exclude_booking.id)
+    return not conflicting_arrivals.exists()
+
+
+def get_early_late_checkin_options(rate_plan, unit, check_in, check_out, exclude_booking=None):
+    """
+    Предпросмотр доступности раннего заезда/позднего выезда для конкретных
+    юнита/тарифа/дат — до создания брони, чтобы фронт мог сразу показать
+    кнопку активной или серой, не дожидаясь отказа при самом бронировании.
+
+    estimated_fee заполняется только для mode='percent' (детерминированная
+    доплата, не зависящая от доп. ввода). Для 'hourly' нужен ввод часов, для
+    'manual' — цена вводится вручную при бронировании — в обоих случаях
+    estimated_fee остаётся None, но available говорит, показывать ли поле ввода.
+    """
+    early_available = is_early_checkin_allowed(rate_plan, unit, check_in, exclude_booking)
+    late_available = is_late_checkout_allowed(rate_plan, unit, check_out, exclude_booking)
+
+    early = {'available': early_available, 'mode': rate_plan.early_checkin_mode, 'estimated_fee': None}
+    if early_available and rate_plan.early_checkin_mode == 'percent':
+        early['estimated_fee'] = rate_plan.calculate_early_checkin_fee(unit, check_in)
+
+    late = {'available': late_available, 'mode': rate_plan.late_checkout_mode, 'estimated_fee': None}
+    if late_available and rate_plan.late_checkout_mode == 'percent':
+        late['estimated_fee'] = rate_plan.calculate_late_checkout_fee(unit, check_out)
+
+    return {'early_checkin': early, 'late_checkout': late}
+
+
 def get_eligible_rate_plans(unit, check_in, check_out, channel):
     """
     Тарифы, подключённые к единице, доступные для указанного канала

@@ -380,6 +380,14 @@ class RatePlanPeriod(models.Model):
         help_text='Новые брони с датой заезда внутри периода запрещены; уже идущее проживание, '
                    'начатое раньше, не затрагивается'
     )
+    early_checkin_allowed = models.BooleanField(
+        default=True, verbose_name='Разрешён ранний заезд',
+        help_text='Даже если разрешён — фактически недоступен, если в этот же день выезжает другой гость'
+    )
+    late_checkout_allowed = models.BooleanField(
+        default=True, verbose_name='Разрешён поздний выезд',
+        help_text='Даже если разрешён — фактически недоступен, если в этот же день заезжает другой гость'
+    )
     is_active = models.BooleanField(default=True, verbose_name='Активен')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

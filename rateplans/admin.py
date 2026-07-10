@@ -7,7 +7,10 @@ from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellation
 class RatePlanPeriodInline(admin.TabularInline):
     model = RatePlanPeriod
     extra = 1
-    fields = ['start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed', 'is_active']
+    fields = [
+        'start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed',
+        'early_checkin_allowed', 'late_checkout_allowed', 'is_active',
+    ]
 
 
 class RatePlanUnitInline(admin.TabularInline):
@@ -80,8 +83,11 @@ class RatePlanUnitAdmin(admin.ModelAdmin):
 
 @admin.register(RatePlanPeriod)
 class RatePlanPeriodAdmin(admin.ModelAdmin):
-    list_display = ['id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed', 'is_active']
-    list_filter = ['sales_closed', 'checkin_closed', 'is_active']
+    list_display = [
+        'id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed',
+        'early_checkin_allowed', 'late_checkout_allowed', 'is_active',
+    ]
+    list_filter = ['sales_closed', 'checkin_closed', 'early_checkin_allowed', 'late_checkout_allowed', 'is_active']
     search_fields = ['rate_plan_unit__rate_plan__name', 'rate_plan_unit__unit__name']
     list_display_links = ['id']
     autocomplete_fields = ['rate_plan_unit']

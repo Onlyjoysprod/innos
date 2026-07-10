@@ -371,6 +371,104 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
+    def test_early_checkin_blocked_when_period_disallows_it(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000, early_checkin_mode='percent',
+        )
+        from rateplans.models import RatePlanUnit, RatePlanPeriod
+        rpu = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=self.unit)
+        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(early_checkin_allowed=False)
+
+        guest_id = self._guest('early5@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_early_checkin', str(resp.data))
+
+    def test_early_checkin_blocked_when_previous_guest_departs_same_day(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, early_checkin_mode='percent',
+        )
+        guest_id = self._guest('early6@test.local')
+        # Другая бронь того же юнита выезжает ровно в день заезда новой брони.
+        prior = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(prior.status_code, 201, prior.data)
+
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_early_checkin', str(resp.data))
+
+    def test_early_checkin_allowed_when_no_departure_conflict(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, early_checkin_mode='percent',
+        )
+        guest_id = self._guest('early7@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_late_checkout_blocked_when_period_disallows_it(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000, late_checkout_mode='percent',
+        )
+        from rateplans.models import RatePlanUnit, RatePlanPeriod
+        rpu = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=self.unit)
+        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(late_checkout_allowed=False)
+
+        guest_id = self._guest('late2@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_late_checkout': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_late_checkout', str(resp.data))
+
+    def test_late_checkout_blocked_when_next_guest_arrives_same_day(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, late_checkout_mode='percent',
+        )
+        guest_id = self._guest('late3@test.local')
+        # Другая бронь того же юнита заезжает ровно в день выезда новой брони.
+        later = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(later.status_code, 201, later.data)
+
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_late_checkout': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_late_checkout', str(resp.data))
+
+    def test_late_checkout_allowed_when_no_arrival_conflict(self):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, late_checkout_mode='percent',
+        )
+        guest_id = self._guest('late4@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_late_checkout': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
 
 class AdditionalServicesBookingApiTests(APITestCase):
     """Доп. платные услуги при создании брони — увеличивают total_price за каждые сутки."""

@@ -262,6 +262,56 @@ class EarlyLateCheckinFeeTests(APITestCase):
         self.assertEqual(fee, 200)  # 2400/24*2 = 200
 
 
+class EarlyLateCheckinOptionsPreviewTests(APITestCase):
+    """Предпросмотр доступности раннего заезда/позднего выезда — до создания брони."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('checkin_preview_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.check_in = date(2026, 8, 5)
+        self.check_out = date(2026, 8, 8)
+
+        self.plan = RatePlan.objects.create(
+            owner=self.owner, name='P', early_checkin_mode='percent', early_checkin_percent=50,
+            late_checkout_mode='hourly',
+        )
+        rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rpu, start_date=date(2026, 8, 1), end_date=date(2026, 8, 10), price=1000
+        )
+
+    def test_available_with_estimated_fee_for_percent_mode(self):
+        from bookings.utils import get_early_late_checkin_options
+        options = get_early_late_checkin_options(self.plan, self.unit, self.check_in, self.check_out)
+        self.assertTrue(options['early_checkin']['available'])
+        self.assertEqual(options['early_checkin']['estimated_fee'], 500)  # 50% от 1000
+
+    def test_hourly_mode_available_but_no_estimated_fee(self):
+        from bookings.utils import get_early_late_checkin_options
+        options = get_early_late_checkin_options(self.plan, self.unit, self.check_in, self.check_out)
+        self.assertTrue(options['late_checkout']['available'])
+        self.assertIsNone(options['late_checkout']['estimated_fee'])
+
+    def test_unavailable_when_period_disallows(self):
+        from bookings.utils import get_early_late_checkin_options
+        rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(early_checkin_allowed=False)
+        options = get_early_late_checkin_options(self.plan, self.unit, self.check_in, self.check_out)
+        self.assertFalse(options['early_checkin']['available'])
+
+    def test_unavailable_when_departure_conflict(self):
+        from bookings.utils import get_early_late_checkin_options
+        from bookings.models import Booking
+        Booking.objects.create(
+            unit=self.unit, rate_plan=self.plan, check_in=date(2026, 8, 1),
+            check_out=self.check_in, guests_count=1,
+        )
+        options = get_early_late_checkin_options(self.plan, self.unit, self.check_in, self.check_out)
+        self.assertFalse(options['early_checkin']['available'])
+
+
 class CancellationPenaltyCalculationTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()
