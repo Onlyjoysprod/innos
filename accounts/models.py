@@ -12,6 +12,17 @@ inn_validator = RegexValidator(
     message='ИНН должен содержать 10 цифр (юр. лицо) или 12 цифр (ИП)'
 )
 
+# Категории in-app уведомлений (notifications.Notification.category), которые
+# можно назначить менеджеру. 'subscription' сюда не входит — это биллинг
+# аккаунта владельца, менеджеру не назначается вовсе. Вынесено на уровень
+# модуля (а не только атрибут класса), т.к. Django-миграциям нужен
+# импортируемый callable для default JSONField.
+MANAGER_NOTIFICATION_CATEGORIES = ['booking', 'payment']
+
+
+def _default_manager_notification_categories():
+    return list(MANAGER_NOTIFICATION_CATEGORIES)
+
 
 class Tariff(models.Model):
     """Тариф пользователя (отдельная строка на каждую пару план × длительность)"""
@@ -64,6 +75,8 @@ class User(AbstractUser):
         ('manager', 'Менеджер'),
     ]
 
+    NOTIFICATION_CATEGORIES = MANAGER_NOTIFICATION_CATEGORIES
+
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
 
@@ -82,6 +95,12 @@ class User(AbstractUser):
         help_text='Имеет смысл только для менеджера. По умолчанию (выключено) — доступ ко всем отелям/'
                    'юнитам владельца, как сейчас. Включено — только к тем, что явно выданы через '
                    'ManagerHotelAccess/ManagerUnitAccess.'
+    )
+    manager_notification_categories = models.JSONField(
+        default=_default_manager_notification_categories, blank=True,
+        verbose_name='Категории уведомлений, доступные менеджеру',
+        help_text='Имеет смысл только для менеджера (см. User.NOTIFICATION_CATEGORIES). По умолчанию — '
+                   'все применимые категории; владелец может сузить список в notifications/StaffSerializer.'
     )
 
     # Юридические/фискальные данные — нужны для чеков 54-ФЗ и реального эквайринга

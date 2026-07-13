@@ -20,11 +20,12 @@ from core.views import PingViewSet
 from dashboard.views import DashboardViewSet
 from payments.views import PaymentViewSet, PaymentProviderViewSet
 from payments.webhooks import payment_webhook
-from channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
-from channels.webhooks import channel_webhook
+from sales_channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
+from sales_channels.webhooks import channel_webhook
 from rateplans.views import (
     RatePlanViewSet, RatePlanPeriodViewSet, RatePlanRestrictionViewSet, RatePlanCancellationPeriodViewSet,
 )
+from notifications.views import NotificationViewSet
 
 router = DefaultRouter()
 
@@ -71,6 +72,9 @@ router.register(r'payment-providers', PaymentProviderViewSet, basename='payment-
 router.register(r'sales-channels', SalesChannelViewSet, basename='sales-channel')
 router.register(r'channel-connections', ChannelConnectionViewSet, basename='channel-connection')
 router.register(r'unit-channel-mappings', UnitChannelMappingViewSet, basename='unit-channel-mapping')
+
+# In-app уведомления
+router.register(r'notifications', NotificationViewSet, basename='notification')
 
 # Версионированное API. Схема/докс/админка/вебхук провайдера намеренно
 # остаются вне /v1/ — это инфраструктурные пути, не часть версии бизнес-API

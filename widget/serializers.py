@@ -197,7 +197,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
     def create(self, validated_data):
         import uuid
         from bookings.models import Guest, BookingGuest
-        from bookings.notifications import notify_guest_booking_created
+        from bookings.notifications import notify_guest_booking_created, notify_owner_booking_created
         from bookings.utils import calculate_price_for_period
 
         owner = self.context['owner']
@@ -234,6 +234,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             attach_additional_services(booking, additional_services)
 
         notify_guest_booking_created(booking)
+        notify_owner_booking_created(booking)
         return booking
 
 

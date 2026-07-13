@@ -12,7 +12,10 @@ from .serializers import (
     BookingGuestSerializer, BookingServiceSerializer
 )
 from .filters_api import BookingFilter
-from .notifications import notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled
+from .notifications import (
+    notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
+    notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
+)
 from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
 from services.models import Service
 
@@ -66,6 +69,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             record_manual_booking_payment(booking)
 
         notify_guest_booking_created(booking)
+        notify_owner_booking_created(booking)
 
     @action(detail=True, methods=['post'])
     def add_guest(self, request, pk=None):
@@ -200,6 +204,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.status = 'confirmed'
         booking.save()
         notify_guest_booking_confirmed(booking)
+        notify_owner_booking_confirmed(booking)
         return Response({'status': 'confirmed'})
 
     @action(detail=True, methods=['post'])
@@ -209,4 +214,5 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.status = 'canceled'
         booking.save()
         notify_guest_booking_canceled(booking)
+        notify_owner_booking_canceled(booking)
         return Response({'status': 'canceled'})

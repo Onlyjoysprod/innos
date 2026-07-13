@@ -42,12 +42,19 @@ class Command(BaseCommand):
             subscription_expires_at__gt=now - timedelta(days=1),
         )
 
+        from notifications.services import notify_owner
+
         renewed, failed = 0, 0
         for user in expiring_soon:
             self.stdout.write(
                 f'⏰ Подписка пользователя {user.username} истекает {user.subscription_expires_at}'
             )
             # TODO: send_mail(...) когда будет настроен production email-backend
+            notify_owner(
+                user, 'subscription', 'subscription_expiring',
+                'Подписка скоро истекает',
+                f'Ваша подписка истекает {user.subscription_expires_at:%d.%m.%Y}.',
+            )
 
             if user.auto_renew and user.tariff_id:
                 from payments.services import create_subscription_payment
@@ -68,6 +75,11 @@ class Command(BaseCommand):
                 f'❄️ Подписка пользователя {user.username} истекла, аккаунт заморожен'
             ))
             # TODO: send_mail(...) когда будет настроен production email-backend
+            notify_owner(
+                user, 'subscription', 'subscription_expired',
+                'Подписка истекла',
+                'Ваша подписка истекла, аккаунт заморожен. Оплатите тариф, чтобы продолжить работу.',
+            )
 
         self.stdout.write(self.style.SUCCESS(
             f'Проверено: {expiring_soon.count()} скоро истекают, {just_expired.count()} только что истекли, '

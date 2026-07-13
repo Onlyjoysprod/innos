@@ -6,7 +6,7 @@ from rateplans.models import RatePlan, RatePlanUnit, RatePlanPeriod
 from services.models import Service
 from bookings.models import Guest, Booking, BookingGuest, BookingService
 from payments.models import PaymentProvider, Payment, PlatformCommission
-from channels.models import SalesChannel
+from sales_channels.models import SalesChannel
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from datetime import date, timedelta
@@ -217,7 +217,7 @@ class Command(BaseCommand):
         а не только уже реализованные, чтобы фронт мог строить пикер каналов
         заранее. is_active=True у всех — именно "показан в списке", а не
         "интеграция готова"; при пустом handler_class get_handler()
-        (channels/handlers.py) сам подставляет TestChannelHandler-заглушку.
+        (sales_channels/handlers.py) сам подставляет TestChannelHandler-заглушку.
         """
         channels_data = [
             {'name': 'Яндекс.Путешествия', 'slug': 'yandex-travel', 'is_active': True, 'handler_class': ''},
@@ -227,7 +227,7 @@ class Command(BaseCommand):
             {'name': 'Суточно.ру', 'slug': 'sutochno', 'is_active': True, 'handler_class': ''},
             {'name': '101 Отель', 'slug': '101-hotels', 'is_active': True, 'handler_class': ''},
             {'name': 'Тестовый канал', 'slug': 'test-channel', 'is_active': True,
-             'handler_class': 'channels.handlers.TestChannelHandler'},
+             'handler_class': 'sales_channels.handlers.TestChannelHandler'},
         ]
         created_count = 0
         updated_count = 0

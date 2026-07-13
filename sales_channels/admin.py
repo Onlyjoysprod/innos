@@ -1,4 +1,4 @@
-# channels/admin.py
+# sales_channels/admin.py
 
 from django.contrib import admin
 from .models import SalesChannel, ChannelConnection, UnitChannelMapping

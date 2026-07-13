@@ -486,6 +486,15 @@ class RatePlanPeriod(models.Model):
             price_mode = self.rate_plan_unit.rate_plan.price_mode
             if price_mode == 'manual' and self.price is None:
                 raise ValidationError({'price': 'Цена обязательна для тарифа с price_mode=manual'})
+            overlapping = RatePlanPeriod.objects.filter(
+                rate_plan_unit_id=self.rate_plan_unit_id,
+                start_date__lte=self.end_date, end_date__gte=self.start_date,
+            ).exclude(pk=self.pk)
+            if overlapping.exists():
+                raise ValidationError(
+                    'Период пересекается с уже существующим для этой единицы — '
+                    'используйте set_price_period() для редактирования пересекающихся диапазонов'
+                )
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -557,6 +566,15 @@ class RatePlanRestriction(models.Model):
             if self.late_checkout_allowed and not rate_plan.late_checkout_enabled:
                 raise ValidationError(
                     {'late_checkout_allowed': 'Тариф не поддерживает поздний выезд (late_checkout_enabled=False)'}
+                )
+            overlapping = RatePlanRestriction.objects.filter(
+                rate_plan_unit_id=self.rate_plan_unit_id,
+                start_date__lte=self.end_date, end_date__gte=self.start_date,
+            ).exclude(pk=self.pk)
+            if overlapping.exists():
+                raise ValidationError(
+                    'Период пересекается с уже существующим для этой единицы — '
+                    'используйте set_restriction() для редактирования пересекающихся диапазонов'
                 )
 
     def save(self, *args, **kwargs):

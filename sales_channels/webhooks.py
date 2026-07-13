@@ -1,4 +1,4 @@
-# channels/webhooks.py
+# sales_channels/webhooks.py
 
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt

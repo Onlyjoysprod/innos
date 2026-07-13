@@ -382,6 +382,35 @@ class Payment(models.Model):
                 self._deduct_from_balance()
             self._activate_subscription()
 
+        self._notify_payment_received()
+
+    def _notify_payment_received(self):
+        """
+        In-app уведомление — параллельно основной обработке выше, не влияет
+        на неё (см. notifications/services.py). Гостевая оплата (deposit/full)
+        уходит владельцу юнита + его менеджерам (notify_unit_stakeholders);
+        оплата подписки/баланса — только владельцу аккаунта (notify_owner),
+        менеджерам эта категория не назначается (accounts.User.NOTIFICATION_CATEGORIES).
+        """
+        from notifications.services import notify_owner, notify_unit_stakeholders
+
+        if self.payment_type in ('deposit', 'full') and self.booking_id:
+            notify_unit_stakeholders(
+                self.booking.unit, 'payment', 'payment_received',
+                f'Получена оплата за бронь «{self.booking.unit.name}»',
+                f'Сумма: {self.amount} {self.currency}',
+                data={'payment_id': self.id, 'booking_id': self.booking_id},
+            )
+        elif self.payment_type in ('subscription', 'balance'):
+            title = (
+                'Оплата подписки прошла' if self.payment_type == 'subscription' else 'Баланс пополнен'
+            )
+            notify_owner(
+                self.user, 'subscription', 'subscription_payment_received',
+                title, f'Сумма: {self.amount} {self.currency}',
+                data={'payment_id': self.id},
+            )
+
     def process_refund(self):
         """
         Возвращает деньги гостю через провайдера, у которого была принята

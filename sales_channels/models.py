@@ -1,4 +1,4 @@
-# channels/models.py
+# sales_channels/models.py
 """
 Скелет интеграции с внешними каналами продаж (Яндекс.Путешествия и т.п.).
 По аналогии с payments.PaymentProvider/PaymentHandler, но с поправкой:
@@ -18,7 +18,7 @@ class SalesChannel(models.Model):
     handler_class = models.CharField(
         max_length=255, blank=True, null=True,
         verbose_name='Класс-обработчик',
-        help_text='Например: channels.handlers.YandexTravelHandler'
+        help_text='Например: sales_channels.handlers.YandexTravelHandler'
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

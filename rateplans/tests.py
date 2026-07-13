@@ -733,3 +733,90 @@ class RatePlanPeriodSplittingTests(APITestCase):
         rows = self._rows()
         for a, b in zip(rows, rows[1:]):
             self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')
+
+    def test_direct_create_bypassing_set_price_period_rejects_overlap(self):
+        """
+        clean()/save() должны отклонять пересечение даже в обход set_price_period()
+        (прямое .objects.create(), админка, скрипты) — иначе get_price_for_unit_date()
+        возвращала бы цену произвольной из пересекающихся строк.
+        """
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        with self.assertRaises(ValidationError):
+            RatePlanPeriod.objects.create(
+                rate_plan_unit=self.rpu, start_date=date(2026, 9, 5), end_date=date(2026, 9, 15), price=2000
+            )
+
+    def test_direct_update_bypassing_set_price_period_rejects_overlap(self):
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        other = RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 20), end_date=date(2026, 9, 25), price=2000
+        )
+        other.start_date = date(2026, 9, 5)
+        with self.assertRaises(ValidationError):
+            other.save()
+
+
+class RatePlanPeriodApiUpdateTests(APITestCase):
+    """PATCH через API должен разрешать пересечения так же, как create() — через set_price_period()."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('period_patch_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_patch_moving_period_into_another_resolves_overlap(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        moved = set_price_period(self.rpu, date(2026, 9, 20), date(2026, 9, 25), price=2000)
+
+        resp = self.client.patch(
+            f'/api/v1/rate-plan-periods/{moved.id}/', {'start_date': '2026-09-05'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        rows = list(RatePlanPeriod.objects.filter(rate_plan_unit=self.rpu).order_by('start_date'))
+        for a, b in zip(rows, rows[1:]):
+            self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')
+        self.assertEqual(self.plan.get_price_for_unit_date(self.unit, date(2026, 9, 7)), 2000)
+
+
+class RatePlanRestrictionOverlapGuardTests(APITestCase):
+    """Тот же guard (clean() + serializer.update()), что и для RatePlanPeriod, но для флагов."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('restriction_guard_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_direct_create_bypassing_set_restriction_rejects_overlap(self):
+        RatePlanRestriction.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), sales_closed=True
+        )
+        with self.assertRaises(ValidationError):
+            RatePlanRestriction.objects.create(
+                rate_plan_unit=self.rpu, start_date=date(2026, 9, 5), end_date=date(2026, 9, 15)
+            )
+
+    def test_patch_moving_restriction_into_another_resolves_overlap(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), sales_closed=True)
+        moved = set_restriction(self.rpu, date(2026, 9, 20), date(2026, 9, 25), sales_closed=False)
+
+        resp = self.client.patch(
+            f'/api/v1/rate-plan-restrictions/{moved.id}/', {'start_date': '2026-09-05'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        rows = list(RatePlanRestriction.objects.filter(rate_plan_unit=self.rpu).order_by('start_date'))
+        for a, b in zip(rows, rows[1:]):
+            self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')

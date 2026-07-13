@@ -54,6 +54,10 @@ AUTH_USER_MODEL = 'accounts.User'
 # Application definition
 
 INSTALLED_APPS = [
+    # daphne первым — переопределяет runserver на ASGI (HTTP + WebSocket) для
+    # локальной разработки; без него dev-сервер остался бы чистым WSGI, и
+    # ws://.../ws/notifications/ не работал бы даже с ASGI_APPLICATION.
+    'daphne',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -69,6 +73,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'axes',
     'django_filters',
+    'channels',  # Django Channels (WebSocket) — не путать с local-app sales_channels (OTA-каналы)
 
     # Local apps
     'core',
@@ -80,9 +85,10 @@ INSTALLED_APPS = [
     'services',
     'uploads',
     'dashboard',
-    'channels',
+    'sales_channels',
     'widget',
     'rateplans',
+    'notifications',
 ]
 
 MIDDLEWARE = [
@@ -115,6 +121,17 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'innos.wsgi.application'
+ASGI_APPLICATION = 'innos.asgi.application'
+
+# Channel layer для in-app уведомлений (notifications/consumers.py). InMemory
+# подходит для dev/тестов и одного процесса; для продакшена с несколькими
+# воркерами нужен channels_redis.core.RedisChannelLayer — отдельная
+# инфраструктурная задача, не блокирует эту итерацию.
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    },
+}
 
 
 # Database

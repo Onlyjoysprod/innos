@@ -1,9 +1,10 @@
 # bookings/notifications.py
 """
-Письма гостям о статусе их бронирования. Тот же паттерн, что уже
+Письма гостям о статусе их бронирования (тот же паттерн, что уже
 используется для писем владельцу в accounts/views.py: обычный send_mail с
-fail_silently=True — отсутствие настроенного SMTP (сейчас email-backend
-консольный) не должно ронять основной запрос.
+fail_silently=True — отсутствие настроенного SMTP не должно ронять основной
+запрос) плюс параллельные in-app уведомления владельцу/менеджерам через
+notifications.services — независимые каналы, один не подменяет другой.
 """
 
 from django.conf import settings
@@ -53,3 +54,30 @@ def notify_guest_booking_confirmed(booking):
 
 def notify_guest_booking_canceled(booking):
     _send_booking_email(booking, 'Бронирование отменено', 'отменено')
+
+
+def _notify_owner_booking_event(booking, event_type, verb):
+    from notifications.services import notify_unit_stakeholders
+
+    place = _place_name(booking)
+    title = f'Бронь «{place}»: {verb}'
+    body = (
+        f'{booking.check_in.isoformat()} — {booking.check_out.isoformat()}, '
+        f'{booking.guests_count} гостей.'
+    )
+    notify_unit_stakeholders(
+        booking.unit, 'booking', event_type, title, body,
+        data={'booking_id': booking.id, 'unit_id': booking.unit_id},
+    )
+
+
+def notify_owner_booking_created(booking):
+    _notify_owner_booking_event(booking, 'booking_created', 'создана')
+
+
+def notify_owner_booking_confirmed(booking):
+    _notify_owner_booking_event(booking, 'booking_confirmed', 'подтверждена')
+
+
+def notify_owner_booking_canceled(booking):
+    _notify_owner_booking_event(booking, 'booking_canceled', 'отменена')

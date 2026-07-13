@@ -1,4 +1,4 @@
-# channels/handlers.py
+# sales_channels/handlers.py
 """
 Диспетчер обработчиков каналов продаж — по образцу payments/handlers.py.
 Реальные push_rates/process_webhook под конкретный канал (Яндекс.Путешествия

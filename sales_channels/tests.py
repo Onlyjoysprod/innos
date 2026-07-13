@@ -19,7 +19,7 @@ class ChannelHandlerDispatchTests(APITestCase):
     def test_get_handler_returns_test_handler_for_configured_slug(self):
         channel = SalesChannel.objects.create(
             name='__test_channel__', slug='__test_channel__', is_active=True,
-            handler_class='channels.handlers.TestChannelHandler'
+            handler_class='sales_channels.handlers.TestChannelHandler'
         )
         connection = ChannelConnection.objects.create(
             user=create_active_user('channel_user', tariff=make_trial_tariff()),
@@ -49,7 +49,7 @@ class ChannelWebhookTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
         self.channel = SalesChannel.objects.create(
             name='__test_webhook_channel__', slug='__test_webhook_channel__', is_active=True,
-            handler_class='channels.tests.FakeIncomingBookingHandler'
+            handler_class='sales_channels.tests.FakeIncomingBookingHandler'
         )
         self.connection = ChannelConnection.objects.create(user=self.owner, channel=self.channel)
         self.mapping = UnitChannelMapping.objects.create(

@@ -98,6 +98,18 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
             price=validated_data.get('price'),
         )
 
+    def update(self, instance, validated_data):
+        # PATCH/PUT напрямую через instance.save() обошли бы set_price_period()
+        # и могли бы оставить пересекающиеся диапазоны в базе — вместо этого
+        # убираем старую строку и заново прогоняем новые границы через
+        # set_price_period(), которая разрешает пересечения с остальными строками.
+        rate_plan_unit = validated_data.get('rate_plan_unit', instance.rate_plan_unit)
+        start_date = validated_data.get('start_date', instance.start_date)
+        end_date = validated_data.get('end_date', instance.end_date)
+        price = validated_data.get('price', instance.price)
+        instance.delete()
+        return set_price_period(rate_plan_unit, start_date, end_date, price=price)
+
 
 class RatePlanRestrictionSerializer(serializers.ModelSerializer):
     class Meta:
@@ -126,4 +138,22 @@ class RatePlanRestrictionSerializer(serializers.ModelSerializer):
             checkin_closed=validated_data.get('checkin_closed', False),
             early_checkin_allowed=validated_data.get('early_checkin_allowed', False),
             late_checkout_allowed=validated_data.get('late_checkout_allowed', False),
+        )
+
+    def update(self, instance, validated_data):
+        # Как и у RatePlanPeriodSerializer — PATCH/PUT напрямую обошли бы
+        # set_restriction() и могли бы оставить пересекающиеся диапазоны.
+        from .models import set_restriction
+        rate_plan_unit = validated_data.get('rate_plan_unit', instance.rate_plan_unit)
+        start_date = validated_data.get('start_date', instance.start_date)
+        end_date = validated_data.get('end_date', instance.end_date)
+        sales_closed = validated_data.get('sales_closed', instance.sales_closed)
+        checkin_closed = validated_data.get('checkin_closed', instance.checkin_closed)
+        early_checkin_allowed = validated_data.get('early_checkin_allowed', instance.early_checkin_allowed)
+        late_checkout_allowed = validated_data.get('late_checkout_allowed', instance.late_checkout_allowed)
+        instance.delete()
+        return set_restriction(
+            rate_plan_unit, start_date, end_date,
+            sales_closed=sales_closed, checkin_closed=checkin_closed,
+            early_checkin_allowed=early_checkin_allowed, late_checkout_allowed=late_checkout_allowed,
         )

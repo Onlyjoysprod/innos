@@ -70,6 +70,7 @@ class StaffSerializer(UserSerializer):
     class Meta(UserSerializer.Meta):
         fields = UserSerializer.Meta.fields + [
             'restrict_to_assigned_locations', 'accessible_hotel_ids', 'accessible_unit_ids',
+            'manager_notification_categories',
         ]
 
     def get_accessible_hotel_ids(self, obj) -> list:
@@ -77,6 +78,15 @@ class StaffSerializer(UserSerializer):
 
     def get_accessible_unit_ids(self, obj) -> list:
         return list(obj.get_accessible_units().values_list('id', flat=True))
+
+    def validate_manager_notification_categories(self, value):
+        allowed = set(User.NOTIFICATION_CATEGORIES)
+        invalid = set(value) - allowed
+        if invalid:
+            raise ValidationError(
+                f'Недопустимые категории: {sorted(invalid)}. Разрешены только: {sorted(allowed)}'
+            )
+        return value
 
 
 class ChangePasswordSerializer(serializers.Serializer):
