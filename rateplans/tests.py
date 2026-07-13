@@ -820,3 +820,38 @@ class RatePlanRestrictionOverlapGuardTests(APITestCase):
         rows = list(RatePlanRestriction.objects.filter(rate_plan_unit=self.rpu).order_by('start_date'))
         for a, b in zip(rows, rows[1:]):
             self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')
+
+
+class RatePlanAttachHotelTests(APITestCase):
+    """attach_hotel — подключение тарифа сразу ко всем единицам отеля."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('attach_hotel_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
+        self.standalone_unit = Unit.objects.create(owner=self.owner, name='Standalone', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_attach_hotel_connects_all_units(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/attach_hotel/', {'hotel_id': self.hotel.id})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        connected_unit_ids = set(
+            RatePlanUnit.objects.filter(rate_plan=self.plan).values_list('unit_id', flat=True)
+        )
+        self.assertEqual(connected_unit_ids, {self.unit_a.id, self.unit_b.id})
+
+    def test_attach_hotel_skips_already_connected_units(self):
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_a)
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/attach_hotel/', {'hotel_id': self.hotel.id})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(RatePlanUnit.objects.filter(rate_plan=self.plan, unit=self.unit_a).count(), 1)
+
+    def test_attach_hotel_rejects_foreign_hotel(self):
+        other_owner = create_active_user('attach_hotel_other_owner', tariff=self.trial)
+        foreign_hotel = Hotel.objects.create(user=other_owner, name='F', address='A', city='C', country='C')
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/attach_hotel/', {'hotel_id': foreign_hotel.id})
+        self.assertEqual(resp.status_code, 404)

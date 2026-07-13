@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from core.permissions import HasActiveSubscription, IsAccountOwner
+from hotels.models import Hotel
 from units.models import Unit, UnitCategory
 from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
 from .serializers import (
@@ -67,6 +68,27 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         category = get_object_or_404(UnitCategory.objects.filter(hotel__user=owner), id=category_id)
 
         units = Unit.objects.filter(category=category)
+        already_connected = set(
+            RatePlanUnit.objects.filter(rate_plan=rate_plan, unit__in=units).values_list('unit_id', flat=True)
+        )
+        created = [
+            RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+            for unit in units if unit.id not in already_connected
+        ]
+        return Response(RatePlanUnitSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def attach_hotel(self, request, pk=None):
+        """Подключить тариф ко всем единицам отеля (hotel_id в теле запроса)."""
+        rate_plan = self.get_object()
+        hotel_id = request.data.get('hotel_id')
+        if not hotel_id:
+            raise ValidationError({'detail': 'Необходимо указать hotel_id'})
+
+        owner = request.user.effective_owner
+        hotel = get_object_or_404(Hotel.objects.filter(user=owner), id=hotel_id)
+
+        units = Unit.objects.filter(hotel=hotel)
         already_connected = set(
             RatePlanUnit.objects.filter(rate_plan=rate_plan, unit__in=units).values_list('unit_id', flat=True)
         )

@@ -304,7 +304,33 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f'  {created_count} platform commissions created'))
 
-    def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data):
+    def create_user_rate_plans(self, user):
+        """
+        Ровно 2 тарифа на владельца — «Стандартный» и «Со скидкой 20% от
+        3 суток» (производный от «Стандартный»). НЕ по одному тарифу на
+        юнит — так выглядело, будто RatePlan жёстко привязан к одной
+        единице, хотя на самом деле один тариф подключается сразу ко
+        многим юнитам через RatePlanUnit (см. attach_unit/attach_category/
+        attach_hotel в rateplans/views.py). Юниты подключаются к этим двум
+        общим тарифам в create_hotel_data/create_standalone_unit_data.
+        """
+        standard_plan = RatePlan.objects.create(
+            owner=user, name='Стандартный',
+            price_mode='manual', available_front_desk=True, available_booking_engine=True,
+        )
+        discount_plan = RatePlan.objects.create(
+            owner=user, name='Со скидкой 20% от 3 суток',
+            price_mode='derived', derived_from=standard_plan, price_adjustment_percent=20,
+            min_nights_mode='manual', min_nights=3,
+            available_front_desk=True, available_booking_engine=True,
+        )
+        self.stdout.write(self.style.SUCCESS(
+            f'  RatePlans created for {user.username}: {standard_plan.name}, {discount_plan.name}'
+        ))
+        return standard_plan, discount_plan
+
+    def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data,
+                           standard_plan, discount_plan):
         """
         Вспомогательный метод для создания отеля с данными
         """
@@ -336,7 +362,6 @@ class Command(BaseCommand):
 
         # Создаём единицы (номера)
         units = []
-        rate_plans = []
         for i, unit_data in enumerate(units_data):
             unit = Unit.objects.create(
                 hotel=hotel,
@@ -349,20 +374,15 @@ class Command(BaseCommand):
             units.append(unit)
             self.stdout.write(self.style.SUCCESS(f'  Unit created: {unit.name}'))
 
-            # Добавляем гибкие цены через тарифный план (RatePlan) — цена
-            # больше не задаётся напрямую на юнит, а через подключённый тариф.
-            # Плюс второй, производный тариф со скидкой 20% и мин. заездом
-            # от 3 суток — чтобы сразу продемонстрировать, как при бронях от
-            # 2 суток действует стандартный тариф, а от 3 суток дешевле
-            # выходит тариф со скидкой (виджет сам выбирает более дешёвый
-            # подходящий тариф).
-            rate_plan = None
+            # Подключаем юнит к двум общим тарифам владельца (создаются один
+            # раз в create_user_rate_plans, а не по одному на юнит). Цена
+            # задаётся через RatePlanPeriod на конкретном (rate_plan, unit) —
+            # у каждого юнита своя цена, даже если тариф общий. Юниты без
+            # 'prices' в unit_data подключаются без цены — демонстрирует
+            # предупреждение о непроставленных ценах в dashboard.stats.
+            rate_plan_unit = RatePlanUnit.objects.create(rate_plan=standard_plan, unit=unit)
+            RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
             if 'prices' in unit_data:
-                rate_plan = RatePlan.objects.create(
-                    owner=user, name=f'Стандартный — {unit.name}',
-                    price_mode='manual', available_front_desk=True, available_booking_engine=True,
-                )
-                rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
                 for price_data in unit_data['prices']:
                     RatePlanPeriod.objects.create(
                         rate_plan_unit=rate_plan_unit,
@@ -371,21 +391,9 @@ class Command(BaseCommand):
                         price=price_data['price'],
                         is_active=True
                     )
-                self.stdout.write(self.style.SUCCESS(
-                    f'  RatePlan created: {rate_plan.name}'
-                ))
-
-                discount_plan = RatePlan.objects.create(
-                    owner=user, name=f'Со скидкой 20% от 3 суток — {unit.name}',
-                    price_mode='derived', derived_from=rate_plan, price_adjustment_percent=20,
-                    min_nights_mode='manual', min_nights=3,
-                    available_front_desk=True, available_booking_engine=True,
-                )
-                RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
-                self.stdout.write(self.style.SUCCESS(
-                    f'  RatePlan created: {discount_plan.name}'
-                ))
-            rate_plans.append(rate_plan)
+                self.stdout.write(self.style.SUCCESS(f'  {unit.name} attached to {standard_plan.name}/{discount_plan.name} with prices'))
+            else:
+                self.stdout.write(self.style.SUCCESS(f'  {unit.name} attached to {standard_plan.name}/{discount_plan.name} without prices'))
 
         # Создаём услуги (без привязки к отелю, будут привязаны к единицам через UnitService)
         services = []
@@ -427,7 +435,7 @@ class Command(BaseCommand):
         # Создаём бронирование
         booking = Booking.objects.create(
             unit=units[booking_data['unit_index']],
-            rate_plan=rate_plans[booking_data['unit_index']],
+            rate_plan=standard_plan,
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
@@ -462,7 +470,7 @@ class Command(BaseCommand):
         return hotel
 
     def create_standalone_unit_data(self, user, unit_name, city, base_price, capacity, services_data, guests_data,
-                                     booking_data):
+                                     booking_data, standard_plan, discount_plan):
         """
         Вспомогательный метод для создания самостоятельной единицы (без отеля) с данными
         """
@@ -485,12 +493,12 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(f'  Standalone unit created: {unit.name}'))
 
-        # Добавляем сезонную цену через тарифный план
-        rate_plan = RatePlan.objects.create(
-            owner=user, name=f'Стандартный — {unit.name}',
-            price_mode='manual', available_front_desk=True, available_booking_engine=True,
-        )
-        rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+        # Подключаем единицу к тем же двум общим тарифам владельца, что и
+        # юниты отелей (создаются один раз в create_user_rate_plans) —
+        # сезонная цена задаётся через RatePlanPeriod на этой конкретной
+        # (rate_plan, unit)-связке, тариф остаётся общим.
+        rate_plan_unit = RatePlanUnit.objects.create(rate_plan=standard_plan, unit=unit)
+        RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
         RatePlanPeriod.objects.create(
             rate_plan_unit=rate_plan_unit,
             start_date=date(2026, 6, 1),
@@ -499,18 +507,7 @@ class Command(BaseCommand):
             is_active=True
         )
         self.stdout.write(self.style.SUCCESS(
-            f'  RatePlan created: {rate_plan.name} (летний сезон)'
-        ))
-
-        discount_plan = RatePlan.objects.create(
-            owner=user, name=f'Со скидкой 20% от 3 суток — {unit.name}',
-            price_mode='derived', derived_from=rate_plan, price_adjustment_percent=20,
-            min_nights_mode='manual', min_nights=3,
-            available_front_desk=True, available_booking_engine=True,
-        )
-        RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
-        self.stdout.write(self.style.SUCCESS(
-            f'  RatePlan created: {discount_plan.name}'
+            f'  {unit.name} attached to {standard_plan.name}/{discount_plan.name} (летний сезон)'
         ))
 
         # Создаём услуги (без привязки, будут привязаны к единице через UnitService)
@@ -552,7 +549,7 @@ class Command(BaseCommand):
         # Создаём бронирование
         booking = Booking.objects.create(
             unit=unit,
-            rate_plan=rate_plan,
+            rate_plan=standard_plan,
             guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
@@ -697,6 +694,8 @@ class Command(BaseCommand):
 
             self.stdout.write(self.style.SUCCESS(f'  Test user created: {username} (password: {password})'))
 
+            standard_plan, discount_plan = self.create_user_rate_plans(user)
+
             # Создаём отель
             hotel_data = {
                 'hotel_name': 'Гранд Отель',
@@ -769,7 +768,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_hotel_data(user, **hotel_data)
+            self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
 
             # Создаём апартаменты
             standalone_unit_data = {
@@ -820,7 +819,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_standalone_unit_data(user, **standalone_unit_data)
+            self.create_standalone_unit_data(user, **standalone_unit_data, standard_plan=standard_plan, discount_plan=discount_plan)
 
         else:
             self.stdout.write(self.style.WARNING(f'  Test user already exists: {username}'))
@@ -856,6 +855,8 @@ class Command(BaseCommand):
             )
 
             self.stdout.write(self.style.SUCCESS(f'  Test user created: {username} (password: {password})'))
+
+            standard_plan, discount_plan = self.create_user_rate_plans(user)
 
             # Создаём отель
             hotel_data = {
@@ -936,7 +937,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_hotel_data(user, **hotel_data)
+            self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
 
             # Создаём апартаменты
             standalone_unit_data = {
@@ -980,7 +981,7 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_standalone_unit_data(user, **standalone_unit_data)
+            self.create_standalone_unit_data(user, **standalone_unit_data, standard_plan=standard_plan, discount_plan=discount_plan)
 
         else:
             self.stdout.write(self.style.WARNING(f'  Test user already exists: {username}'))
