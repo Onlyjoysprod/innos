@@ -123,15 +123,28 @@ TEMPLATES = [
 WSGI_APPLICATION = 'innos.wsgi.application'
 ASGI_APPLICATION = 'innos.asgi.application'
 
-# Channel layer для in-app уведомлений (notifications/consumers.py). InMemory
-# подходит для dev/тестов и одного процесса; для продакшена с несколькими
-# воркерами нужен channels_redis.core.RedisChannelLayer — отдельная
-# инфраструктурная задача, не блокирует эту итерацию.
-CHANNEL_LAYERS = {
-    'default': {
-        'BACKEND': 'channels.layers.InMemoryChannelLayer',
-    },
-}
+# Channel layer для in-app уведомлений (notifications/consumers.py). Без
+# REDIS_URL (по умолчанию, dev/тесты) — InMemoryChannelLayer, работает только
+# в рамках одного процесса. На проде задать через .env: REDIS_URL=redis://host:6379/0 —
+# несколько воркеров тогда обмениваются событиями через общий Redis, а не
+# только в памяти своего процесса.
+REDIS_URL = os.getenv('REDIS_URL', '')
+
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {
+                'hosts': [REDIS_URL],
+            },
+        },
+    }
+else:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels.layers.InMemoryChannelLayer',
+        },
+    }
 
 
 # Database
