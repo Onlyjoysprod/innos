@@ -39,6 +39,16 @@ GUARANTEE_CHOICES = [
     ('prepayment', 'Предоплата'),
 ]
 
+GUARANTEE_PREPAYMENT_TYPE_CHOICES = [
+    ('fixed', 'Фиксированная сумма'),
+    ('percent', 'Процент'),
+]
+
+GUARANTEE_PREPAYMENT_BASE_CHOICES = [
+    ('first_night', 'От первой ночи'),
+    ('total', 'От всей стоимости бронирования'),
+]
+
 
 def round_price(amount, rounding):
     """
@@ -175,9 +185,23 @@ class RatePlan(models.Model):
     guarantee_type = models.CharField(
         max_length=10, choices=GUARANTEE_CHOICES, default='none', verbose_name='Гарантия бронирования'
     )
+    guarantee_prepayment_type = models.CharField(
+        max_length=10, choices=GUARANTEE_PREPAYMENT_TYPE_CHOICES, default='percent',
+        verbose_name='Предоплата — тип суммы',
+        help_text='Используется при guarantee_type=prepayment'
+    )
+    guarantee_prepayment_percent_base = models.CharField(
+        max_length=15, choices=GUARANTEE_PREPAYMENT_BASE_CHOICES, default='total',
+        verbose_name='Предоплата (%) — база расчёта',
+        help_text='Используется при guarantee_prepayment_type=percent'
+    )
     guarantee_prepayment_percent = models.DecimalField(
         max_digits=5, decimal_places=2, default=0, verbose_name='Предоплата (%)',
-        help_text='Используется при guarantee_type=prepayment'
+        help_text='Используется при guarantee_prepayment_type=percent'
+    )
+    guarantee_prepayment_fixed_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Предоплата — фиксированная сумма',
+        help_text='Используется при guarantee_prepayment_type=fixed'
     )
 
     # --- Релиз-период ---
@@ -390,6 +414,24 @@ class RatePlan(models.Model):
         if mode == 'hourly':
             return round_price((daily_rate / 24) * (hours or 0), self.price_rounding)
         return Decimal('0')
+
+    def calculate_guarantee_amount(self, unit, check_in, total_price):
+        """
+        Сумма, которую нужно оплатить сейчас, чтобы гарантировать бронь
+        (guarantee_type=prepayment) — 0, если гарантия не настроена.
+        Капается по total_price, чтобы фикс.сумма/процент никогда не
+        превышали саму стоимость брони.
+        """
+        if self.guarantee_type != 'prepayment':
+            return Decimal('0')
+        if self.guarantee_prepayment_type == 'fixed':
+            amount = self.guarantee_prepayment_fixed_amount
+        else:
+            base = total_price
+            if self.guarantee_prepayment_percent_base == 'first_night':
+                base = self.get_price_for_unit_date(unit, check_in) or Decimal('0')
+            amount = base * (self.guarantee_prepayment_percent / 100)
+        return round_price(min(amount, total_price), self.price_rounding)
 
 
 class RatePlanCancellationPeriod(models.Model):

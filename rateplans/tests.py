@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from rest_framework.test import APITestCase
@@ -855,3 +856,64 @@ class RatePlanAttachHotelTests(APITestCase):
         foreign_hotel = Hotel.objects.create(user=other_owner, name='F', address='A', city='C', country='C')
         resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/attach_hotel/', {'hotel_id': foreign_hotel.id})
         self.assertEqual(resp.status_code, 404)
+
+
+class GuaranteeAmountCalculationTests(APITestCase):
+    """RatePlan.calculate_guarantee_amount() — гарантия бронирования (предоплата)."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('guarantee_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+
+    def test_none_guarantee_returns_zero(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='P', guarantee_type='none')
+        amount = plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('1000'))
+        self.assertEqual(amount, Decimal('0'))
+
+    def test_fixed_capped_at_total_price(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', guarantee_type='prepayment',
+            guarantee_prepayment_type='fixed', guarantee_prepayment_fixed_amount=Decimal('2000'),
+        )
+        self.assertEqual(
+            plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('1000')), Decimal('1000.00')
+        )
+        self.assertEqual(
+            plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('5000')), Decimal('2000.00')
+        )
+
+    def test_percent_from_total(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', guarantee_type='prepayment',
+            guarantee_prepayment_type='percent', guarantee_prepayment_percent_base='total',
+            guarantee_prepayment_percent=Decimal('30'),
+        )
+        self.assertEqual(
+            plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('1000')), Decimal('300.00')
+        )
+
+    def test_percent_from_first_night(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', price_mode='manual', guarantee_type='prepayment',
+            guarantee_prepayment_type='percent', guarantee_prepayment_percent_base='first_night',
+            guarantee_prepayment_percent=Decimal('50'),
+        )
+        rpu = RatePlanUnit.objects.create(rate_plan=plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        # Общая цена брони (3 ночи) была бы 3000, но база — цена первой ночи (1000) -> 50% = 500
+        amount = plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('3000'))
+        self.assertEqual(amount, Decimal('500.00'))
+
+    def test_rounding_applied(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='P', guarantee_type='prepayment',
+            guarantee_prepayment_type='percent', guarantee_prepayment_percent_base='total',
+            guarantee_prepayment_percent=Decimal('33'), price_rounding='100',
+        )
+        # 33% от 1000 = 330, округление до 100 -> 300
+        amount = plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('1000'))
+        self.assertEqual(amount, Decimal('300.00'))

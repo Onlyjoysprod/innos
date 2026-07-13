@@ -352,3 +352,235 @@ class RefundTests(APITestCase):
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(float(resp.data['refund_penalty_amount']), 0.0)
         self.assertEqual(float(resp.data['refund_amount']), 3000.0)
+
+
+class BookingPaidAmountTests(APITestCase):
+    """Booking.get_paid_amount()/get_amount_due() — сколько оплачено и сколько осталось."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('paid_amount_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.booking = Booking.objects.create(
+            unit=self.unit, is_manual=True, total_price=1000,
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+
+    def test_zero_when_no_payments(self):
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('1000'))
+
+    def test_partial_payment_leaves_remainder(self):
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=400, payment_type='deposit',
+            status='paid', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('400'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('600'))
+
+    def test_pending_payments_do_not_count(self):
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=400, payment_type='deposit',
+            status='pending', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('1000'))
+
+    def test_fully_paid_leaves_zero_due(self):
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=1000, payment_type='full',
+            status='paid', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_amount_due(), Decimal('0'))
+
+
+class ManualBookingGuaranteePaymentTests(APITestCase):
+    """record_manual_booking_payment(payment_type='deposit'/'full') — гарантия тарифа."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('manual_guarantee_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-03', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        self.booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan, is_manual=True,
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+
+    def test_deposit_uses_guarantee_amount(self):
+        from payments.services import record_manual_booking_payment
+
+        payment = record_manual_booking_payment(self.booking, payment_type='deposit')
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.amount, self.booking.total_price * Decimal('0.4'))
+
+    def test_full_uses_total_price(self):
+        from payments.services import record_manual_booking_payment
+
+        payment = record_manual_booking_payment(self.booking, payment_type='full')
+        self.assertEqual(payment.amount, self.booking.total_price)
+
+    def test_deposit_rejected_without_guarantee(self):
+        from rest_framework.exceptions import ValidationError
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking
+        from payments.services import record_manual_booking_payment
+
+        plain_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-10-01', '2026-10-03', 1000)
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=plain_plan, is_manual=True,
+            check_in='2026-10-01', check_out='2026-10-03', guests_count=1,
+        )
+        with self.assertRaises(ValidationError):
+            record_manual_booking_payment(booking, payment_type='deposit')
+
+
+class WidgetBookingGuaranteePaymentTests(APITestCase):
+    """create_widget_booking_payment() — расчёт суммы deposit/full и защита от повторной оплаты."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking, Guest, BookingGuest
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('widget_guarantee_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-03', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        self.booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan, source='widget',
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='guest@test.local', phone='+1'
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_widget_guarantee_provider__',
+            defaults=dict(name='Widget Guarantee Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+
+    def test_deposit_amount_matches_guarantee(self):
+        from payments.services import create_widget_booking_payment
+
+        payment = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
+        self.assertEqual(payment.amount, self.booking.total_price * Decimal('0.4'))
+
+    def test_full_after_deposit_charges_remainder_only(self):
+        from payments.services import create_widget_booking_payment
+
+        deposit = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
+        deposit.mark_as_paid()
+
+        full = create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
+        self.assertEqual(full.amount, self.booking.total_price - deposit.amount)
+
+    def test_deposit_rejected_once_already_covered(self):
+        from rest_framework.exceptions import ValidationError
+        from payments.services import create_widget_booking_payment
+
+        deposit = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
+        deposit.mark_as_paid()
+
+        with self.assertRaises(ValidationError):
+            create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
+
+    def test_payment_rejected_once_fully_paid(self):
+        from rest_framework.exceptions import ValidationError
+        from payments.services import create_widget_booking_payment
+
+        full = create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
+        full.mark_as_paid()
+
+        with self.assertRaises(ValidationError):
+            create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
+
+    def test_deposit_rejected_without_guarantee(self):
+        from rest_framework.exceptions import ValidationError
+        from accounts.testing_utils import make_rate_plan_with_price
+        from bookings.models import Booking
+        from payments.services import create_widget_booking_payment
+
+        plain_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-10-01', '2026-10-03', 1000)
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=plain_plan, source='widget',
+            check_in='2026-10-01', check_out='2026-10-03', guests_count=1,
+        )
+        with self.assertRaises(ValidationError):
+            create_widget_booking_payment(booking, payment_type='deposit', provider=self.provider)
+
+
+class RecordAdditionalManualPaymentTests(APITestCase):
+    """record_additional_manual_payment() — доплата остатка (deposit->full или бронь вовсе без оплаты)."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('additional_payment_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.booking = Booking.objects.create(
+            unit=self.unit, is_manual=True, total_price=1000,
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+
+    def test_defaults_to_full_remainder(self):
+        from payments.services import record_additional_manual_payment
+
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=400, payment_type='manual',
+            status='paid', customer_email='guest@test.local',
+        )
+        payment = record_additional_manual_payment(self.booking)
+        self.assertEqual(payment.amount, Decimal('600'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('0'))
+
+    def test_partial_amount_leaves_remainder(self):
+        from payments.services import record_additional_manual_payment
+
+        payment = record_additional_manual_payment(self.booking, amount=Decimal('300'))
+        self.assertEqual(payment.amount, Decimal('300'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('700'))
+
+    def test_amount_over_due_rejected(self):
+        from rest_framework.exceptions import ValidationError
+        from payments.services import record_additional_manual_payment
+
+        with self.assertRaises(ValidationError):
+            record_additional_manual_payment(self.booking, amount=Decimal('2000'))
+
+    def test_already_fully_paid_rejected(self):
+        from rest_framework.exceptions import ValidationError
+        from payments.services import record_additional_manual_payment
+
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=1000, payment_type='manual',
+            status='paid', customer_email='guest@test.local',
+        )
+        with self.assertRaises(ValidationError):
+            record_additional_manual_payment(self.booking)

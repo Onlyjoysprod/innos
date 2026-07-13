@@ -317,6 +317,10 @@ class Command(BaseCommand):
         standard_plan = RatePlan.objects.create(
             owner=user, name='Стандартный',
             price_mode='manual', available_front_desk=True, available_booking_engine=True,
+            # Гарантия бронирования — предоплата 50% от стоимости первой
+            # ночи, чтобы функционал был виден и проверяем в демо-данных.
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='first_night', guarantee_prepayment_percent=50,
         )
         discount_plan = RatePlan.objects.create(
             owner=user, name='Со скидкой 20% от 3 суток',

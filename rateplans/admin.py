@@ -72,7 +72,10 @@ class RatePlanAdmin(admin.ModelAdmin):
             )
         }),
         ('Гарантия бронирования', {
-            'fields': ('guarantee_type', 'guarantee_prepayment_percent')
+            'fields': (
+                'guarantee_type', 'guarantee_prepayment_type', 'guarantee_prepayment_percent_base',
+                'guarantee_prepayment_percent', 'guarantee_prepayment_fixed_amount',
+            )
         }),
         ('Релиз-период', {
             'fields': (

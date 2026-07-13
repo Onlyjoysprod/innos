@@ -145,7 +145,7 @@ def create_subscription_payment(user, tariff, provider=None):
     return payment
 
 
-def record_manual_booking_payment(booking):
+def record_manual_booking_payment(booking, payment_type='full'):
     """
     Ручная бронь — гость платит владельцу напрямую, деньги мимо сервиса не
     проходят. Создаём учётный Payment (payment_type='manual', status='paid')
@@ -155,12 +155,58 @@ def record_manual_booking_payment(booking):
     считается через Payment.calculate_commission() и остаётся 0, если у
     владельца комиссия не активна или apply_to_manual_bookings выключен.
 
+    payment_type='full' (по умолчанию) — сумма равна total_price, как и
+    раньше. payment_type='deposit' — сумма считается по гарантии тарифа
+    (RatePlan.calculate_guarantee_amount); требует rate_plan с
+    guarantee_type=prepayment — эта же проверка уже сделана на уровне
+    BookingSerializer.validate(), но дублируется здесь на случай прямого
+    вызова в обход сериализатора.
+
     Баланс здесь не трогаем и не будем: баланс используется только для
     оплаты тарифа платформы. Взаиморасчёт по комиссии с ручных броней
     ведётся вручную, по договору с конкретным владельцем (не
     автоматизирован) — здесь всё только фиксируется в Payment для
     последующей отчётности.
     """
+    if payment_type == 'deposit':
+        if not (booking.rate_plan_id and booking.rate_plan.guarantee_type == 'prepayment'):
+            raise ValidationError({
+                'detail': 'У выбранного тарифа не настроена предоплата — доступна только полная оплата'
+            })
+        amount = booking.rate_plan.calculate_guarantee_amount(
+            booking.unit, booking.check_in, booking.total_price
+        )
+    else:
+        amount = booking.total_price
+
+    return _create_manual_payment(booking, amount)
+
+
+def record_additional_manual_payment(booking, amount=None):
+    """
+    Фиксирует дополнительную оффлайн-оплату по уже существующей брони —
+    например, гость доплатил остаток после внесённой предоплаты (или после
+    брони вовсе без оплаты, guarantee_type=none). amount по умолчанию — весь
+    текущий остаток (booking.get_amount_due()); можно передать частичную
+    сумму — закрывать долг полностью за один раз не обязательно. Не
+    привязано к is_manual — применимо к доплате по любой брони, если
+    владелец получил деньги напрямую, мимо обычного платёжного потока.
+    """
+    amount_due = booking.get_amount_due()
+    if amount_due <= 0:
+        raise ValidationError({'detail': 'Бронь уже полностью оплачена'})
+    if amount is None:
+        amount = amount_due
+    elif amount <= 0:
+        raise ValidationError({'detail': 'Сумма должна быть положительной'})
+    elif amount > amount_due:
+        raise ValidationError({'detail': f'Сумма превышает остаток к оплате ({amount_due})'})
+
+    return _create_manual_payment(booking, amount)
+
+
+def _create_manual_payment(booking, amount):
+    """Общая часть record_manual_booking_payment/record_additional_manual_payment — создание Payment-строки."""
     from django.utils import timezone
     from .models import Payment
 
@@ -179,7 +225,7 @@ def record_manual_booking_payment(booking):
     payment = Payment(
         user=owner,
         booking=booking,
-        amount=booking.total_price,
+        amount=amount,
         price_adjustment_type=booking.price_adjustment_type,
         price_adjustment_value=booking.price_adjustment_value,
         base_amount=base_amount,
@@ -212,6 +258,12 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
     брони, оформленных владельцем/менеджером напрямую; customer_* поля —
     контакты гостя. Идемпотентно: повторный вызов для той же брони и того
     же типа платежа возвращает уже существующий незавершённый платёж.
+
+    Сумма считается от остатка (booking.get_amount_due()), а не всегда от
+    total_price — иначе повторный payment_type='full' после уже внесённой
+    предоплаты задвоил бы сумму. 'deposit' доступен только если у тарифа
+    настроена гарантия (guarantee_type=prepayment); сумма — по
+    RatePlan.calculate_guarantee_amount, за вычетом уже оплаченного.
     """
     from .models import Payment, PaymentProvider
     from .handlers import get_handler
@@ -221,6 +273,27 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
     ).first()
     if existing:
         return existing
+
+    amount_due = booking.get_amount_due()
+    if amount_due <= 0:
+        raise ValidationError({'detail': 'Бронь уже полностью оплачена'})
+
+    if payment_type == 'full':
+        amount = amount_due
+    else:
+        if not (booking.rate_plan_id and booking.rate_plan.guarantee_type == 'prepayment'):
+            raise ValidationError({
+                'detail': 'Для этого тарифа предоплата не настроена — доступна только полная оплата'
+            })
+        guarantee_amount = booking.rate_plan.calculate_guarantee_amount(
+            booking.unit, booking.check_in, booking.total_price
+        )
+        already_paid = booking.get_paid_amount()
+        if already_paid >= guarantee_amount:
+            raise ValidationError({
+                'detail': 'Предоплата уже внесена — доступна доплата остатка (payment_type=full)'
+            })
+        amount = min(guarantee_amount - already_paid, amount_due)
 
     if not provider:
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
@@ -235,7 +308,7 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
         user=booking.unit.user,
         booking=booking,
         provider=provider,
-        amount=booking.total_price,
+        amount=amount,
         payment_type=payment_type,
         customer_email=guest.email if guest else '',
         customer_name=guest.get_full_name() if guest else '',

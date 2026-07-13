@@ -58,12 +58,19 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         help_text='Доступность и оценочная стоимость раннего заезда/позднего выезда — только '
                    'если в запросе переданы start_date и end_date (по ним определяется тариф).'
     )
+    guarantee = serializers.SerializerMethodField(
+        help_text='Гарантия бронирования выбранного тарифа — только если в запросе переданы '
+                   'start_date и end_date. {"type": "none"} — предоплата не настроена, доступна '
+                   'только полная оплата. {"type": "prepayment", "deposit_amount": ..., '
+                   '"full_amount": ...} — можно выбрать предоплату или полную оплату.'
+    )
 
     class Meta:
         model = Unit
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'capacity', 'area', 'floor',
             'effective', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
+            'guarantee',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -132,6 +139,24 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         if not rate_plan:
             return None
         return get_early_late_checkin_options(rate_plan, obj, start_date, end_date)
+
+    def get_guarantee(self, obj) -> dict | None:
+        start_date, end_date = self._parse_dates()
+        if not start_date:
+            return None
+        from bookings.utils import get_cheapest_eligible_rate_plan, calculate_price_for_period
+        rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+        if not rate_plan:
+            return None
+        if rate_plan.guarantee_type != 'prepayment':
+            return {'type': 'none'}
+        total_price = calculate_price_for_period(rate_plan, obj, start_date, end_date)
+        deposit_amount = rate_plan.calculate_guarantee_amount(obj, start_date, total_price)
+        return {
+            'type': 'prepayment',
+            'deposit_amount': str(deposit_amount),
+            'full_amount': str(total_price),
+        }
 
 
 class WidgetBookingCreateSerializer(serializers.Serializer):

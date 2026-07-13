@@ -186,6 +186,19 @@ class Booking(models.Model):
         from .utils import calculate_price_for_period
         return calculate_price_for_period(self.rate_plan, self.unit, self.check_in, self.check_out)
 
+    def get_paid_amount(self):
+        """Сколько уже реально оплачено по этой брони (Payment.status=paid)."""
+        from decimal import Decimal
+        from django.db.models import Sum
+        return self.payments.filter(
+            status='paid', payment_type__in=['deposit', 'full', 'manual']
+        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+
+    def get_amount_due(self):
+        """Остаток к оплате — total_price за вычетом уже оплаченного, не меньше 0."""
+        from decimal import Decimal
+        return max(self.total_price - self.get_paid_amount(), Decimal('0'))
+
 
 class BookingGuest(models.Model):
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='booking_guests')

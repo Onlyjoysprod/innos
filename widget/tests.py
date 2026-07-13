@@ -243,3 +243,29 @@ class WidgetServicesTests(APITestCase):
         options = results[0]['checkin_options']
         self.assertTrue(options['early_checkin']['available'])
         self.assertEqual(float(options['early_checkin']['estimated_fee']), 500.0)
+
+    def test_unit_list_shows_no_guarantee_by_default(self):
+        resp = self.client.get(
+            f'/api/widget/{self.owner.public_key}/units/'
+            f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
+        )
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(results[0]['guarantee'], {'type': 'none'})
+
+    def test_unit_list_shows_prepayment_guarantee(self):
+        self.rate_plan.guarantee_type = 'prepayment'
+        self.rate_plan.guarantee_prepayment_type = 'percent'
+        self.rate_plan.guarantee_prepayment_percent_base = 'total'
+        self.rate_plan.guarantee_prepayment_percent = 40
+        self.rate_plan.save()
+
+        resp = self.client.get(
+            f'/api/widget/{self.owner.public_key}/units/'
+            f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
+        )
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        guarantee = results[0]['guarantee']
+        self.assertEqual(guarantee['type'], 'prepayment')
+        # 3 ночи * 1000 = 3000, 40% = 1200
+        self.assertEqual(float(guarantee['deposit_amount']), 1200.0)
+        self.assertEqual(float(guarantee['full_amount']), 3000.0)

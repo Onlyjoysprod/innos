@@ -234,6 +234,47 @@ class ManualBookingTests(APITestCase):
         self.assertEqual(payment.base_amount, 4000)
         self.assertEqual(payment.amount, 3600)
 
+    def test_manual_booking_with_deposit_payment_type_charges_guarantee_amount(self):
+        """payment_type=deposit — сумма Payment по гарантии тарифа, остаток виден через amount_due."""
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=25,
+        )
+        guest_id = self._guest('manual_deposit@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'payment_type': 'deposit',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 ночи * 1000 = 4000, 25% предоплата = 1000
+        self.assertEqual(float(resp.data['total_price']), 4000.0)
+        self.assertEqual(float(resp.data['paid_amount']), 1000.0)
+        self.assertEqual(float(resp.data['amount_due']), 3000.0)
+
+        booking_id = resp.data['id']
+        pay_resp = self.client.post(f'/api/v1/bookings/{booking_id}/record_manual_payment/')
+        self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
+        self.assertEqual(float(pay_resp.data['amount']), 3000.0)
+
+        final = self.client.get(f'/api/v1/bookings/{booking_id}/')
+        self.assertEqual(float(final.data['amount_due']), 0.0)
+
+        from payments.models import Payment
+        deposit_payment = Payment.objects.get(user=self.user, payment_type='manual', amount=1000)
+        self.assertEqual(deposit_payment.amount, 1000)
+
+    def test_manual_booking_deposit_rejected_without_guarantee(self):
+        rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
+        guest_id = self._guest('manual_deposit_reject@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'payment_type': 'deposit',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
     def test_manual_booking_with_rate_plan_and_fixed_markup(self):
         """Наценка фикс. суммой — отрицательное значение = наценка (та же конвенция, что и у процента)."""
         rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)

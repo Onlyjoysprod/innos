@@ -1,5 +1,7 @@
 # bookings/serializers.py
 
+from decimal import Decimal
+
 from rest_framework import serializers
 from .models import Guest, Booking, BookingGuest, BookingService
 from services.models import Service
@@ -79,6 +81,15 @@ class BookingSerializer(serializers.ModelSerializer):
                    'на кол-во суток брони и добавляется к total_price. Бесплатные услуги юнита и '
                    'услуги, входящие в тариф, подключаются автоматически и здесь указывать не нужно.'
     )
+    payment_type = serializers.ChoiceField(
+        choices=[('deposit', 'Предоплата'), ('full', 'Полная оплата')], required=False, default='full',
+        write_only=True,
+        help_text='Только для ручных броней (is_manual=True) — как записать оплату при создании: '
+                   'по гарантии тарифа (deposit, требует rate_plan.guarantee_type=prepayment) или '
+                   'сразу целиком (full). Остаток отслеживается через amount_due.'
+    )
+    paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
+    amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
 
     unit_data = serializers.SerializerMethodField()
     booking_guests = BookingGuestSerializer(many=True, read_only=True)
@@ -91,11 +102,12 @@ class BookingSerializer(serializers.ModelSerializer):
         model = Booking
         fields = [
             'id', 'unit', 'unit_data', 'rate_plan',
-            'guest_ids', 'additional_service_ids',
+            'guest_ids', 'additional_service_ids', 'payment_type',
             'check_in', 'check_out', 'guests_count',
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price', 'status', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
+            'paid_amount', 'amount_due',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data',
             'created_at', 'updated_at'
@@ -156,6 +168,12 @@ class BookingSerializer(serializers.ModelSerializer):
             return GuestSerializer(main.guest).data
         return None
 
+    def get_paid_amount(self, obj) -> str:
+        return str(obj.get_paid_amount())
+
+    def get_amount_due(self, obj) -> str:
+        return str(obj.get_amount_due())
+
     def get_unit_data(self, obj) -> dict | None:
         """Получить данные бронируемой единицы"""
         if not obj.unit:
@@ -198,6 +216,20 @@ class BookingSerializer(serializers.ModelSerializer):
             )
 
         is_manual = data.get('is_manual', getattr(self.instance, 'is_manual', False))
+
+        # payment_type=deposit только для ручных броней с настроенной у
+        # тарифа гарантией — для обычной/виджет-брони способ оплаты
+        # выбирается отдельно, уже после создания (см. payments.services).
+        payment_type = data.get('payment_type', 'full')
+        if payment_type == 'deposit':
+            if not is_manual:
+                raise serializers.ValidationError(
+                    {'payment_type': 'Выбор способа оплаты доступен только для ручных броней'}
+                )
+            if not (rate_plan and rate_plan.guarantee_type == 'prepayment'):
+                raise serializers.ValidationError(
+                    {'payment_type': 'У выбранного тарифа не настроена предоплата — доступна только полная оплата'}
+                )
 
         if not is_manual:
             if self.instance is None and not rate_plan:
@@ -312,7 +344,8 @@ class BookingSerializer(serializers.ModelSerializer):
         from .utils import calculate_price_for_period
         from rateplans.models import round_price
 
-        # Извлекаем guest_ids/additional_service_ids
+        # Извлекаем guest_ids/additional_service_ids/payment_type — не поля модели
+        validated_data.pop('payment_type', None)
         guest_ids = validated_data.pop('guest_ids', [])
         additional_services = validated_data.pop('additional_service_ids', [])
 
@@ -379,3 +412,11 @@ class BookingSerializer(serializers.ModelSerializer):
             attach_additional_services(booking, additional_services)
 
         return booking
+
+
+class RecordManualPaymentSerializer(serializers.Serializer):
+    """Тело запроса для BookingViewSet.record_manual_payment — см. payments.services.record_additional_manual_payment."""
+    amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, min_value=Decimal('0.01'),
+        help_text='Сумма доплаты. Если не указана — вся текущая amount_due.'
+    )

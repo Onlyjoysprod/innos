@@ -9,7 +9,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
     GuestSerializer, BookingSerializer,
-    BookingGuestSerializer, BookingServiceSerializer
+    BookingGuestSerializer, BookingServiceSerializer, RecordManualPaymentSerializer,
 )
 from .filters_api import BookingFilter
 from .notifications import (
@@ -62,11 +62,14 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Вы не можете бронировать эту единицу'
             })
 
+        # payment_type читаем до save() — BookingSerializer.create() выкидывает
+        # его из validated_data перед вызовом Booking.objects.create()
+        payment_type = serializer.validated_data.get('payment_type', 'full')
         booking = serializer.save()
 
         if booking.is_manual:
             from payments.services import record_manual_booking_payment
-            record_manual_booking_payment(booking)
+            record_manual_booking_payment(booking, payment_type=payment_type)
 
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)
@@ -216,3 +219,20 @@ class BookingViewSet(viewsets.ModelViewSet):
         notify_guest_booking_canceled(booking)
         notify_owner_booking_canceled(booking)
         return Response({'status': 'canceled'})
+
+    @action(detail=True, methods=['post'])
+    def record_manual_payment(self, request, pk=None):
+        """
+        Зафиксировать дополнительную оффлайн-оплату по брони — например,
+        доплату остатка после внесённой предоплаты (или после брони вовсе
+        без оплаты). amount не обязателен — по умолчанию весь текущий
+        остаток (amount_due).
+        """
+        booking = self.get_object()
+        serializer = RecordManualPaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        from payments.services import record_additional_manual_payment
+        from payments.serializers import PaymentSerializer
+        payment = record_additional_manual_payment(booking, amount=serializer.validated_data.get('amount'))
+        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
