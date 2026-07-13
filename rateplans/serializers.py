@@ -2,7 +2,7 @@
 
 from rest_framework import serializers
 from services.models import Service
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
 
 
 class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
@@ -31,14 +31,15 @@ class RatePlanSerializer(serializers.ModelSerializer):
             'price_mode', 'derived_from', 'price_adjustment_percent', 'price_rounding',
             'min_nights_mode', 'min_nights', 'min_nights_source',
             'included_services',
-            'early_checkin_mode', 'early_checkin_percent',
-            'late_checkout_mode', 'late_checkout_percent',
+            'early_checkin_enabled', 'early_checkin_mode', 'early_checkin_percent', 'early_checkin_fixed_amount',
+            'late_checkout_enabled', 'late_checkout_mode', 'late_checkout_percent', 'late_checkout_fixed_amount',
             'free_cancellation_days_before', 'cancellation_penalty_type',
             'cancellation_penalty_percent', 'cancellation_penalty_amount', 'cancellation_comment',
             'guarantee_type', 'guarantee_prepayment_percent',
             'release_open_days_before', 'release_open_hours_before',
             'release_close_days_before', 'release_close_hours_before',
             'available_front_desk', 'available_booking_engine', 'available_ota',
+            'restrict_to_managers', 'allowed_managers',
             'is_active', 'unit_ids', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -54,6 +55,10 @@ class RatePlanSerializer(serializers.ModelSerializer):
         self.fields['derived_from'].queryset = RatePlan.objects.filter(owner=owner).exclude(id=instance_id)
         self.fields['min_nights_source'].queryset = RatePlan.objects.filter(owner=owner).exclude(id=instance_id)
         self.fields['included_services'].child_relation.queryset = Service.objects.filter(user=owner)
+        from accounts.models import User
+        self.fields['allowed_managers'].child_relation.queryset = User.objects.filter(
+            account_owner=owner, role='manager'
+        )
 
     def get_unit_ids(self, obj) -> list:
         return list(obj.rate_plan_units.values_list('unit_id', flat=True))
@@ -71,6 +76,25 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
         model = RatePlanPeriod
         fields = [
             'id', 'rate_plan_unit', 'start_date', 'end_date', 'price',
+            'is_active', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (user and user.is_authenticated) or user.is_superuser:
+            return
+        owner = user.effective_owner
+        self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
+
+
+class RatePlanRestrictionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RatePlanRestriction
+        fields = [
+            'id', 'rate_plan_unit', 'start_date', 'end_date',
             'sales_closed', 'checkin_closed', 'early_checkin_allowed', 'late_checkout_allowed',
             'is_active', 'created_at', 'updated_at',
         ]
@@ -84,3 +108,13 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
             return
         owner = user.effective_owner
         self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
+
+    def create(self, validated_data):
+        from .models import set_restriction
+        return set_restriction(
+            validated_data['rate_plan_unit'], validated_data['start_date'], validated_data['end_date'],
+            sales_closed=validated_data.get('sales_closed', False),
+            checkin_closed=validated_data.get('checkin_closed', False),
+            early_checkin_allowed=validated_data.get('early_checkin_allowed', False),
+            late_checkout_allowed=validated_data.get('late_checkout_allowed', False),
+        )

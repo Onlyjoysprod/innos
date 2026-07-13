@@ -1,14 +1,20 @@
 # rateplans/admin.py
 
 from django.contrib import admin
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
 
 
 class RatePlanPeriodInline(admin.TabularInline):
     model = RatePlanPeriod
     extra = 1
+    fields = ['start_date', 'end_date', 'price', 'is_active']
+
+
+class RatePlanRestrictionInline(admin.TabularInline):
+    model = RatePlanRestriction
+    extra = 0
     fields = [
-        'start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed',
+        'start_date', 'end_date', 'sales_closed', 'checkin_closed',
         'early_checkin_allowed', 'late_checkout_allowed', 'is_active',
     ]
 
@@ -38,7 +44,7 @@ class RatePlanAdmin(admin.ModelAdmin):
     list_display_links = ['id', 'name']
     readonly_fields = ['created_at', 'updated_at']
     autocomplete_fields = ['owner', 'derived_from', 'min_nights_source']
-    filter_horizontal = ['included_services']
+    filter_horizontal = ['included_services', 'allowed_managers']
     inlines = [RatePlanUnitInline, RatePlanCancellationPeriodInline]
     fieldsets = (
         ('Основное', {
@@ -51,7 +57,13 @@ class RatePlanAdmin(admin.ModelAdmin):
             'fields': ('min_nights_mode', 'min_nights', 'min_nights_source', 'included_services')
         }),
         ('Ранний заезд / поздний выезд', {
-            'fields': ('early_checkin_mode', 'early_checkin_percent', 'late_checkout_mode', 'late_checkout_percent')
+            'fields': (
+                'early_checkin_enabled', 'early_checkin_mode', 'early_checkin_percent', 'early_checkin_fixed_amount',
+                'late_checkout_enabled', 'late_checkout_mode', 'late_checkout_percent', 'late_checkout_fixed_amount',
+            )
+        }),
+        ('Доступ менеджеров', {
+            'fields': ('restrict_to_managers', 'allowed_managers')
         }),
         ('Правила аннуляции', {
             'fields': (
@@ -78,13 +90,22 @@ class RatePlanUnitAdmin(admin.ModelAdmin):
     search_fields = ['rate_plan__name', 'unit__name']
     list_display_links = ['id']
     autocomplete_fields = ['rate_plan', 'unit']
-    inlines = [RatePlanPeriodInline]
+    inlines = [RatePlanPeriodInline, RatePlanRestrictionInline]
 
 
 @admin.register(RatePlanPeriod)
 class RatePlanPeriodAdmin(admin.ModelAdmin):
+    list_display = ['id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'is_active']
+    list_filter = ['is_active']
+    search_fields = ['rate_plan_unit__rate_plan__name', 'rate_plan_unit__unit__name']
+    list_display_links = ['id']
+    autocomplete_fields = ['rate_plan_unit']
+
+
+@admin.register(RatePlanRestriction)
+class RatePlanRestrictionAdmin(admin.ModelAdmin):
     list_display = [
-        'id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'sales_closed', 'checkin_closed',
+        'id', 'rate_plan_unit', 'start_date', 'end_date', 'sales_closed', 'checkin_closed',
         'early_checkin_allowed', 'late_checkout_allowed', 'is_active',
     ]
     list_filter = ['sales_closed', 'checkin_closed', 'early_checkin_allowed', 'late_checkout_allowed', 'is_active']

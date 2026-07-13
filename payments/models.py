@@ -227,15 +227,21 @@ class Payment(models.Model):
         default=0,
         verbose_name='Сумма за вычетом комиссий'
     )
-    discount_percent = models.DecimalField(
-        max_digits=5, decimal_places=2, default=0, verbose_name='Скидка/наценка (%)',
+    price_adjustment_type = models.CharField(
+        max_length=10, choices=[('percent', 'Процент'), ('fixed', 'Фиксированная сумма')],
+        default='percent', verbose_name='Тип наценки/скидки',
+        help_text='Только для payment_type=manual (bookings.Booking.price_adjustment_type)'
+    )
+    price_adjustment_value = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Наценка/скидка',
         help_text='Только для payment_type=manual — скидка/наценка, применённая к цене тарифа '
-                   'при создании ручной брони (bookings.Booking.discount_percent)'
+                   'при создании ручной брони (bookings.Booking.price_adjustment_value). '
+                   'Положительное значение — скидка, отрицательное — наценка.'
     )
     base_amount = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Цена до скидки',
         help_text='Только для payment_type=manual с выбранным тарифом — цена за период по '
-                   'тарифу до применения discount_percent'
+                   'тарифу до применения наценки/скидки'
     )
     refund_penalty_amount = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Штраф за отмену',

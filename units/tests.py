@@ -228,7 +228,7 @@ class UnitCheckinOptionsApiTests(APITestCase):
         self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
         self.rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
-            early_checkin_mode='percent', early_checkin_percent=50,
+            early_checkin_enabled=True, early_checkin_mode='percent', early_checkin_percent=50,
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 

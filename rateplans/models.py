@@ -22,7 +22,7 @@ ROUNDING_CHOICES = [
 ]
 
 EARLY_LATE_MODE_CHOICES = [
-    ('manual', 'Фиксированная стоимость вручную при бронировании'),
+    ('fixed', 'Фиксированная сумма'),
     ('percent', 'Процент от суточной стоимости'),
     ('hourly', 'Почасовая доплата (стоимость суток / 24)'),
 ]
@@ -84,7 +84,7 @@ class RatePlan(models.Model):
         verbose_name='Скидка/наценка (%)',
         help_text='Положительное значение — скидка (уменьшает цену), отрицательное — наценка. '
                    'Применяется к цене тарифа-источника при price_mode=derived. Та же знаковая '
-                   'конвенция используется и для скидки на ручных бронях (bookings.Booking.discount_percent).'
+                   'конвенция используется и для скидки на ручных бронях (bookings.Booking.price_adjustment_value).'
     )
     price_rounding = models.CharField(
         max_length=4, choices=ROUNDING_CHOICES, default='none', verbose_name='Округление цены'
@@ -116,21 +116,38 @@ class RatePlan(models.Model):
     )
 
     # --- Ранний заезд / поздний выезд ---
+    # Опциональная функция тарифа: *_enabled=False означает, что тариф вообще
+    # не поддерживает её — тогда включить early_checkin_allowed/late_checkout_allowed
+    # на конкретном периоде (RatePlanRestriction) физически нельзя (см. её clean()).
     # Доп. плата считается по calculate_early_checkin_fee/calculate_late_checkout_fee
     # ниже и подключена к созданию брони (bookings.serializers.BookingSerializer).
+    early_checkin_enabled = models.BooleanField(
+        default=False, verbose_name='Поддерживается ранний заезд'
+    )
     early_checkin_mode = models.CharField(
-        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='manual', verbose_name='Ранний заезд'
+        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='fixed', verbose_name='Ранний заезд — тип доплаты'
     )
     early_checkin_percent = models.DecimalField(
         max_digits=5, decimal_places=2, default=0, verbose_name='Ранний заезд — % от суточной стоимости',
         help_text='Используется при early_checkin_mode=percent'
     )
+    early_checkin_fixed_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Ранний заезд — фиксированная сумма',
+        help_text='Используется при early_checkin_mode=fixed'
+    )
+    late_checkout_enabled = models.BooleanField(
+        default=False, verbose_name='Поддерживается поздний выезд'
+    )
     late_checkout_mode = models.CharField(
-        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='manual', verbose_name='Поздний выезд'
+        max_length=10, choices=EARLY_LATE_MODE_CHOICES, default='fixed', verbose_name='Поздний выезд — тип доплаты'
     )
     late_checkout_percent = models.DecimalField(
         max_digits=5, decimal_places=2, default=0, verbose_name='Поздний выезд — % от суточной стоимости',
         help_text='Используется при late_checkout_mode=percent'
+    )
+    late_checkout_fixed_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Поздний выезд — фиксированная сумма',
+        help_text='Используется при late_checkout_mode=fixed'
     )
 
     # --- Правила аннуляции ---
@@ -178,6 +195,18 @@ class RatePlan(models.Model):
     )
     release_close_hours_before = models.PositiveIntegerField(
         default=0, verbose_name='Закрыть продажу за N часов до заезда'
+    )
+
+    # --- Доступ менеджеров ---
+    restrict_to_managers = models.BooleanField(
+        default=False, verbose_name='Ограничить доступ менеджеров',
+        help_text='Если включено — тариф доступен при ручном создании брони только менеджерам '
+                   'из allowed_managers. По умолчанию (выключено) — доступен всем менеджерам владельца.'
+    )
+    allowed_managers = models.ManyToManyField(
+        'accounts.User', blank=True, related_name='allowed_rate_plans', verbose_name='Разрешённые менеджеры',
+        limit_choices_to={'role': 'manager'},
+        help_text='Используется только при restrict_to_managers=True'
     )
 
     is_active = models.BooleanField(default=True, verbose_name='Активен')
@@ -270,32 +299,35 @@ class RatePlan(models.Model):
 
         period = RatePlanPeriod.objects.filter(
             rate_plan_unit__rate_plan=self, rate_plan_unit__unit=unit,
-            start_date__lte=date, end_date__gte=date, is_active=True, sales_closed=False,
+            start_date__lte=date, end_date__gte=date, is_active=True,
         ).first()
         return period.price if period else None
 
-    def calculate_early_checkin_fee(self, unit, check_in, hours=None, manual_fee=None):
+    def calculate_early_checkin_fee(self, unit, check_in, hours=None):
         """
         Доплата за ранний заезд. Базовая суточная цена берётся за ночь
-        check_in (первую ночь брони). manual_fee обязателен и используется
-        как есть при early_checkin_mode=manual (вводится вручную при
-        бронировании) — тариф в этом режиме сам по себе цену не диктует.
+        check_in (первую ночь брони). При early_checkin_mode=fixed
+        используется early_checkin_fixed_amount тарифа — доп. ввод не нужен.
         """
-        return self._calculate_early_late_fee(self.early_checkin_mode, self.early_checkin_percent,
-                                               unit, check_in, hours, manual_fee)
+        return self._calculate_early_late_fee(
+            self.early_checkin_mode, self.early_checkin_percent, self.early_checkin_fixed_amount,
+            unit, check_in, hours,
+        )
 
-    def calculate_late_checkout_fee(self, unit, check_out, hours=None, manual_fee=None):
+    def calculate_late_checkout_fee(self, unit, check_out, hours=None):
         """
         Доплата за поздний выезд. Базовая суточная цена берётся за
         последнюю ночь брони (check_out - 1 день).
         """
         last_night = check_out - timedelta(days=1)
-        return self._calculate_early_late_fee(self.late_checkout_mode, self.late_checkout_percent,
-                                               unit, last_night, hours, manual_fee)
+        return self._calculate_early_late_fee(
+            self.late_checkout_mode, self.late_checkout_percent, self.late_checkout_fixed_amount,
+            unit, last_night, hours,
+        )
 
-    def _calculate_early_late_fee(self, mode, percent, unit, reference_date, hours, manual_fee):
-        if mode == 'manual':
-            return round_price(manual_fee or Decimal('0'), self.price_rounding)
+    def _calculate_early_late_fee(self, mode, percent, fixed_amount, unit, reference_date, hours):
+        if mode == 'fixed':
+            return round_price(fixed_amount, self.price_rounding)
 
         daily_rate = self.get_price_for_unit_date(unit, reference_date) or Decimal('0')
         if mode == 'percent':
@@ -360,7 +392,13 @@ class RatePlanUnit(models.Model):
 
 
 class RatePlanPeriod(models.Model):
-    """Цена (и флаги доступности) тарифа для единицы на период — заменяет units.UnitPrice."""
+    """Цена тарифа для единицы на период — заменяет units.UnitPrice.
+
+    Флаги доступности (запрет брони/заезда, ранний заезд/поздний выезд)
+    вынесены в отдельную сущность RatePlanRestriction — цена и ограничения
+    задаются независимыми диапазонами дат, чтобы можно было точечно
+    закрыть один день без разрезания ценового периода вручную.
+    """
     rate_plan_unit = models.ForeignKey(
         RatePlanUnit, on_delete=models.CASCADE, related_name='periods', verbose_name='Подключение тариф-единица'
     )
@@ -368,25 +406,7 @@ class RatePlanPeriod(models.Model):
     end_date = models.DateField(verbose_name='Дата окончания')
     price = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Цена за ночь',
-        help_text='Обязательна, если у тарифа price_mode=manual (и период не закрыт для продаж); '
-                   'игнорируется при price_mode=derived'
-    )
-    sales_closed = models.BooleanField(
-        default=False, verbose_name='Закрыть продажи',
-        help_text='Единица недоступна по этому тарифу на весь период — как если бы цены не было вовсе'
-    )
-    checkin_closed = models.BooleanField(
-        default=False, verbose_name='Закрыть на заезд',
-        help_text='Новые брони с датой заезда внутри периода запрещены; уже идущее проживание, '
-                   'начатое раньше, не затрагивается'
-    )
-    early_checkin_allowed = models.BooleanField(
-        default=True, verbose_name='Разрешён ранний заезд',
-        help_text='Даже если разрешён — фактически недоступен, если в этот же день выезжает другой гость'
-    )
-    late_checkout_allowed = models.BooleanField(
-        default=True, verbose_name='Разрешён поздний выезд',
-        help_text='Даже если разрешён — фактически недоступен, если в этот же день заезжает другой гость'
+        help_text='Обязательна, если у тарифа price_mode=manual; игнорируется при price_mode=derived'
     )
     is_active = models.BooleanField(default=True, verbose_name='Активен')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -409,9 +429,175 @@ class RatePlanPeriod(models.Model):
     def clean(self):
         if self.rate_plan_unit_id:
             price_mode = self.rate_plan_unit.rate_plan.price_mode
-            if price_mode == 'manual' and self.price is None and not self.sales_closed:
+            if price_mode == 'manual' and self.price is None:
                 raise ValidationError({'price': 'Цена обязательна для тарифа с price_mode=manual'})
 
     def save(self, *args, **kwargs):
         self.full_clean()
         super().save(*args, **kwargs)
+        ensure_default_restrictions(self.rate_plan_unit, self.start_date, self.end_date)
+
+
+class RatePlanRestriction(models.Model):
+    """
+    Флаги доступности тарифа для единицы на период — параллельно и
+    независимо от цены (RatePlanPeriod). Диапазон может не совпадать с
+    ценовыми периодами и может существовать даже там, где цены ещё нет
+    (тогда бронирование всё равно невозможно из-за отсутствия цены).
+
+    Не создавайте/редактируйте строки напрямую через .objects.create() —
+    используйте set_restriction()/ensure_default_restrictions() ниже,
+    чтобы диапазоны одного rate_plan_unit никогда не пересекались (иначе
+    закрывающая строка может быть "перекрыта" более широкой открытой).
+    """
+    rate_plan_unit = models.ForeignKey(
+        RatePlanUnit, on_delete=models.CASCADE, related_name='restrictions', verbose_name='Подключение тариф-единица'
+    )
+    start_date = models.DateField(verbose_name='Дата начала')
+    end_date = models.DateField(verbose_name='Дата окончания')
+    sales_closed = models.BooleanField(
+        default=False, verbose_name='Запрет на бронирование',
+        help_text='Единица недоступна по этому тарифу на весь период — как если бы цены не было вовсе'
+    )
+    checkin_closed = models.BooleanField(
+        default=False, verbose_name='Закрыть на заезд',
+        help_text='Новые брони с датой заезда внутри периода запрещены; уже идущее проживание, '
+                   'начатое раньше, не затрагивается'
+    )
+    early_checkin_allowed = models.BooleanField(
+        default=False, verbose_name='Разрешён ранний заезд',
+        help_text='Можно включить только если у тарифа early_checkin_enabled=True. Даже если '
+                   'разрешён — фактически недоступен, если в этот же день выезжает другой гость'
+    )
+    late_checkout_allowed = models.BooleanField(
+        default=False, verbose_name='Разрешён поздний выезд',
+        help_text='Можно включить только если у тарифа late_checkout_enabled=True. Даже если '
+                   'разрешён — фактически недоступен, если в этот же день заезжает другой гость'
+    )
+    is_active = models.BooleanField(default=True, verbose_name='Активен')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'rate_plan_restrictions'
+        verbose_name = 'Ограничение тарифа'
+        verbose_name_plural = 'Ограничения тарифа'
+        ordering = ['start_date']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['rate_plan_unit', 'start_date', 'end_date'], name='unique_rate_plan_restriction'
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.rate_plan_unit}: {self.start_date} - {self.end_date}'
+
+    def clean(self):
+        if self.rate_plan_unit_id:
+            rate_plan = self.rate_plan_unit.rate_plan
+            if self.early_checkin_allowed and not rate_plan.early_checkin_enabled:
+                raise ValidationError(
+                    {'early_checkin_allowed': 'Тариф не поддерживает ранний заезд (early_checkin_enabled=False)'}
+                )
+            if self.late_checkout_allowed and not rate_plan.late_checkout_enabled:
+                raise ValidationError(
+                    {'late_checkout_allowed': 'Тариф не поддерживает поздний выезд (late_checkout_enabled=False)'}
+                )
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
+def _default_restriction_flags(rate_plan):
+    return dict(
+        sales_closed=False, checkin_closed=False,
+        early_checkin_allowed=rate_plan.early_checkin_enabled,
+        late_checkout_allowed=rate_plan.late_checkout_enabled,
+    )
+
+
+def ensure_default_restrictions(rate_plan_unit, start_date, end_date):
+    """
+    Заполняет дефолтными флагами только те даты внутри [start_date, end_date],
+    где ещё нет вообще никакой строки RatePlanRestriction — вызывается
+    автоматически при сохранении RatePlanPeriod (создании/изменении цены).
+    Не трогает уже существующие (в т.ч. вручную закрытые) даты.
+    """
+    from django.db import transaction
+
+    rate_plan = rate_plan_unit.rate_plan
+    with transaction.atomic():
+        covering = RatePlanRestriction.objects.select_for_update().filter(
+            rate_plan_unit=rate_plan_unit, start_date__lte=end_date, end_date__gte=start_date,
+        ).order_by('start_date')
+
+        cursor = start_date
+        gaps = []
+        for row in covering:
+            if row.start_date > cursor:
+                gaps.append((cursor, row.start_date - timedelta(days=1)))
+            cursor = max(cursor, row.end_date + timedelta(days=1))
+            if cursor > end_date:
+                break
+        if cursor <= end_date:
+            gaps.append((cursor, end_date))
+
+        flags = _default_restriction_flags(rate_plan)
+        for gap_start, gap_end in gaps:
+            RatePlanRestriction.objects.create(
+                rate_plan_unit=rate_plan_unit, start_date=gap_start, end_date=gap_end, **flags,
+            )
+
+
+def set_restriction(rate_plan_unit, start_date, end_date, sales_closed=False, checkin_closed=False,
+                     early_checkin_allowed=False, late_checkout_allowed=False):
+    """
+    Явное редактирование флагов на диапазон (в т.ч. на 1 день). Обрезает/
+    разбивает/удаляет пересекающиеся существующие строки так, чтобы после
+    операции диапазоны снова не пересекались, затем создаёт новую строку
+    для ровно [start_date, end_date] с переданными флагами.
+    """
+    from django.db import transaction
+
+    rate_plan = rate_plan_unit.rate_plan
+    if early_checkin_allowed and not rate_plan.early_checkin_enabled:
+        raise ValidationError({'early_checkin_allowed': 'Тариф не поддерживает ранний заезд (early_checkin_enabled=False)'})
+    if late_checkout_allowed and not rate_plan.late_checkout_enabled:
+        raise ValidationError({'late_checkout_allowed': 'Тариф не поддерживает поздний выезд (late_checkout_enabled=False)'})
+
+    with transaction.atomic():
+        overlapping = RatePlanRestriction.objects.select_for_update().filter(
+            rate_plan_unit=rate_plan_unit, start_date__lte=end_date, end_date__gte=start_date,
+        )
+        for row in overlapping:
+            starts_before = row.start_date < start_date
+            ends_after = row.end_date > end_date
+            if starts_before and ends_after:
+                # Новый диапазон целиком внутри строки — режем на левый и
+                # правый остаток, сохраняя исходные флаги на обеих частях.
+                right_end = row.end_date
+                row.end_date = start_date - timedelta(days=1)
+                row.save()
+                RatePlanRestriction.objects.create(
+                    rate_plan_unit=rate_plan_unit,
+                    start_date=end_date + timedelta(days=1), end_date=right_end,
+                    sales_closed=row.sales_closed, checkin_closed=row.checkin_closed,
+                    early_checkin_allowed=row.early_checkin_allowed,
+                    late_checkout_allowed=row.late_checkout_allowed,
+                    is_active=row.is_active,
+                )
+            elif starts_before and not ends_after:
+                row.end_date = start_date - timedelta(days=1)
+                row.save()
+            elif ends_after and not starts_before:
+                row.start_date = end_date + timedelta(days=1)
+                row.save()
+            else:
+                row.delete()
+
+        return RatePlanRestriction.objects.create(
+            rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date,
+            sales_closed=sales_closed, checkin_closed=checkin_closed,
+            early_checkin_allowed=early_checkin_allowed, late_checkout_allowed=late_checkout_allowed,
+        )

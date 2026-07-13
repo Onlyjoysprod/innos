@@ -9,9 +9,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from core.permissions import HasActiveSubscription, IsAccountOwner
 from units.models import Unit, UnitCategory
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
 from .serializers import (
-    RatePlanSerializer, RatePlanUnitSerializer, RatePlanPeriodSerializer, RatePlanCancellationPeriodSerializer,
+    RatePlanSerializer, RatePlanUnitSerializer, RatePlanPeriodSerializer, RatePlanRestrictionSerializer,
+    RatePlanCancellationPeriodSerializer,
 )
 
 
@@ -95,6 +96,26 @@ class RatePlanPeriodViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return RatePlanPeriod.objects.all()
         return RatePlanPeriod.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)
+
+
+class RatePlanRestrictionViewSet(viewsets.ModelViewSet):
+    """
+    Флаги доступности тарифа по периодам (запрет брони/заезда, ранний
+    заезд/поздний выезд) — независимо от цены (RatePlanPeriodViewSet).
+    Создание/обновление всегда идёт через set_restriction() (в сериализаторе),
+    которая сама разбивает/обрезает пересекающиеся диапазоны.
+    """
+    serializer_class = RatePlanRestrictionSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
+    filterset_fields = ['rate_plan_unit']
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return RatePlanRestriction.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return RatePlanRestriction.objects.all()
+        return RatePlanRestriction.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)
 
 
 class RatePlanCancellationPeriodViewSet(viewsets.ModelViewSet):

@@ -223,9 +223,17 @@ class WidgetServicesTests(APITestCase):
         self.assertEqual(spa_bs.price_at_booking, 500)
 
     def test_unit_list_shows_checkin_options(self):
+        self.rate_plan.early_checkin_enabled = True
         self.rate_plan.early_checkin_mode = 'percent'
         self.rate_plan.early_checkin_percent = 50
         self.rate_plan.save()
+        # Тариф теперь поддерживает функцию, но уже существующий (созданный
+        # в setUp до этого) RatePlanRestriction по-прежнему хранит старый
+        # дефолт (early_checkin_allowed=False) — как и в реальном сценарии,
+        # владельцу нужно явно включить опцию на календаре для этого диапазона.
+        from rateplans.models import RatePlanUnit, set_restriction
+        rpu = RatePlanUnit.objects.get(rate_plan=self.rate_plan, unit=self.unit)
+        set_restriction(rpu, self.check_in, self.check_out, early_checkin_allowed=True)
 
         resp = self.client.get(
             f'/api/widget/{self.owner.public_key}/units/'

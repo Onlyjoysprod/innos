@@ -320,7 +320,7 @@ class Command(BaseCommand):
         )
         self.stdout.write(self.style.SUCCESS(f'  ✅ UnitCategory created: {category.name}'))
 
-        # Создаём единицы (номера)
+        # Создаём единицы (номера)Ч
         units = []
         rate_plans = []
         for i, unit_data in enumerate(units_data):

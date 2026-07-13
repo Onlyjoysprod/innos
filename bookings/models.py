@@ -85,13 +85,18 @@ class Booking(models.Model):
         related_name='bookings', verbose_name='Тарифный план',
         help_text='Обязателен для обычной брони (не ручной) — по нему считается цена. '
                    'Для ручной брони опционален — можно выбрать тариф, чтобы взять из него '
-                   'базовую цену и применить discount_percent, либо не указывать вовсе.'
+                   'базовую цену и применить price_adjustment_type/price_adjustment_value, либо не указывать вовсе.'
     )
-    discount_percent = models.DecimalField(
-        max_digits=5, decimal_places=2, default=0, verbose_name='Скидка/наценка (%)',
+    price_adjustment_type = models.CharField(
+        max_length=10, choices=[('percent', 'Процент'), ('fixed', 'Фиксированная сумма')],
+        default='percent', verbose_name='Тип наценки/скидки',
+    )
+    price_adjustment_value = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Наценка/скидка',
         help_text='Только для ручных броней с выбранным rate_plan. Положительное значение — '
                    'скидка (уменьшает цену), отрицательное — наценка — та же конвенция, что и у '
-                   'RatePlan.price_adjustment_percent.'
+                   'RatePlan.price_adjustment_percent. При price_adjustment_type=percent — проценты, '
+                   'при fixed — сумма в валюте.'
     )
     requested_early_checkin = models.BooleanField(default=False, verbose_name='Запрошен ранний заезд')
     early_checkin_hours = models.PositiveIntegerField(
@@ -100,7 +105,7 @@ class Booking(models.Model):
     )
     early_checkin_fee = models.DecimalField(
         max_digits=10, decimal_places=2, default=0, verbose_name='Доплата за ранний заезд',
-        help_text='При rate_plan.early_checkin_mode=manual вводится явно; иначе считается автоматически'
+        help_text='Считается автоматически по правилам тарифа (read-only)'
     )
     requested_late_checkout = models.BooleanField(default=False, verbose_name='Запрошен поздний выезд')
     late_checkout_hours = models.PositiveIntegerField(
@@ -109,7 +114,7 @@ class Booking(models.Model):
     )
     late_checkout_fee = models.DecimalField(
         max_digits=10, decimal_places=2, default=0, verbose_name='Доплата за поздний выезд',
-        help_text='При rate_plan.late_checkout_mode=manual вводится явно; иначе считается автоматически'
+        help_text='Считается автоматически по правилам тарифа (read-only)'
     )
     total_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Итоговая цена')
     guest_access_token = models.UUIDField(
@@ -141,7 +146,8 @@ class Booking(models.Model):
     def clean(self):
         """
         Единица должна явно продаваться по выбранному тарифу (иметь активный
-        RatePlanPeriod без sales_closed) на весь запрошенный период — иначе
+        RatePlanPeriod с ценой и не быть закрыта на бронь через
+        RatePlanRestriction.sales_closed) на весь запрошенный период — иначе
         бронь получится по цене 0₽ за непокрытые дни, что недопустимо. Это
         страховка на уровне модели: тот же чек уже есть в
         BookingSerializer.validate(), но здесь он защищает и прямое создание
@@ -157,14 +163,14 @@ class Booking(models.Model):
         if not self.rate_plan_id:
             raise ValidationError({'rate_plan': 'Для обычной брони нужно выбрать тарифный план'})
         if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
-            from .utils import find_unpriced_dates
-            unpriced = find_unpriced_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
-            if unpriced:
-                preview = ', '.join(d.isoformat() for d in unpriced[:5])
-                suffix = '...' if len(unpriced) > 5 else ''
+            from .utils import find_unavailable_dates
+            unavailable = find_unavailable_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
+            if unavailable:
+                preview = ', '.join(d.isoformat() for d in unavailable[:5])
+                suffix = '...' if len(unavailable) > 5 else ''
                 raise ValidationError(
                     f'«{self.unit.name}» не продаётся по тарифу «{self.rate_plan.name}» на выбранные '
-                    f'даты (нет цены на: {preview}{suffix})'
+                    f'даты (недоступны: {preview}{suffix})'
                 )
 
     def save(self, *args, **kwargs):

@@ -93,7 +93,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'id', 'unit', 'unit_data', 'rate_plan',
             'guest_ids', 'additional_service_ids',
             'check_in', 'check_out', 'guests_count',
-            'is_manual', 'discount_percent', 'total_price', 'status', 'comment',
+            'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price', 'status', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'booking_guests', 'booking_services',
@@ -113,11 +113,10 @@ class BookingSerializer(serializers.ModelSerializer):
             # Обязателен для обычной брони, необязателен для ручной —
             # проверяется в validate().
             'rate_plan': {'required': False},
-            # Обычно считаются автоматически по правилам тарифа — писать
-            # вручную нужно только при early/late_*_mode=manual (проверяется
-            # в validate()).
-            'early_checkin_fee': {'required': False},
-            'late_checkout_fee': {'required': False},
+            # Всегда считаются автоматически по правилам тарифа — ввести
+            # вручную нельзя (тариф сам определяет фикс/процент/почасовую доплату).
+            'early_checkin_fee': {'read_only': True},
+            'late_checkout_fee': {'read_only': True},
         }
 
     def __init__(self, *args, **kwargs):
@@ -134,12 +133,20 @@ class BookingSerializer(serializers.ModelSerializer):
             from django.db.models import Q
             from units.models import Unit
             from rateplans.models import RatePlan
-            owner = request.user.effective_owner
+            user = request.user
+            owner = user.effective_owner
             self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
                 Q(hotel__user=owner) | Q(owner=owner)
             )
-            self.fields['rate_plan'].queryset = RatePlan.objects.filter(owner=owner)
+            rate_plan_queryset = RatePlan.objects.filter(owner=owner)
+            if user.role == 'manager':
+                # Владелец может ограничить конкретному менеджеру список
+                # тарифов, доступных при ручном создании брони (restrict_to_managers).
+                rate_plan_queryset = rate_plan_queryset.filter(
+                    Q(restrict_to_managers=False) | Q(allowed_managers=user)
+                )
+            self.fields['rate_plan'].queryset = rate_plan_queryset
             self.fields['additional_service_ids'].child.queryset = Service.objects.filter(user=owner)
 
     def get_main_guest(self, obj) -> dict | None:
@@ -197,26 +204,24 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'rate_plan': 'Для обычной брони нужно выбрать тарифный план'}
                 )
-            if data.get('discount_percent'):
+            if data.get('price_adjustment_value'):
                 raise serializers.ValidationError(
-                    {'discount_percent': 'Скидка доступна только для ручных броней'}
+                    {'price_adjustment_value': 'Наценка/скидка доступна только для ручных броней'}
                 )
 
         # Проверка: доступность единицы (актуально всегда, в т.ч. для ручных
         # броней — физически номер нельзя сдать дважды на одни даты)
         if unit and check_in and check_out and check_out > check_in:
-            from .utils import is_available_for_dates, find_unpriced_dates, is_checkin_allowed
+            from .utils import is_available_for_dates, find_unavailable_dates, is_checkin_allowed
 
             if not is_available_for_dates(unit, check_in, check_out, self.instance):
                 raise serializers.ValidationError(
                     f'"{unit.name}" занята на выбранные даты'
                 )
 
-            # Бронь без цены на какой-то из дней недопустима — единица
-            # должна явно продаваться по тарифу (иметь активный
-            # RatePlanPeriod без sales_closed) на весь запрошенный период,
-            # иначе оплата будет 0₽ за эти дни. Для ручных броней не
-            # действует — там цена своя, вне тарифов.
+            # Бронь без цены (или явно закрытая через RatePlanRestriction.
+            # sales_closed) на какой-то из дней недопустима. Для ручных
+            # броней не действует — там цена своя, вне тарифов.
             if not is_manual:
                 nights = (check_out - check_in).days
                 min_nights = rate_plan.get_effective_min_nights()
@@ -232,13 +237,13 @@ class BookingSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         f'Тариф «{rate_plan.name}» сейчас не открыт для продажи на заезд {check_in.isoformat()}'
                     )
-                unpriced = find_unpriced_dates(rate_plan, unit, check_in, check_out)
-                if unpriced:
-                    preview = ', '.join(d.isoformat() for d in unpriced[:5])
-                    suffix = '...' if len(unpriced) > 5 else ''
+                unavailable = find_unavailable_dates(rate_plan, unit, check_in, check_out)
+                if unavailable:
+                    preview = ', '.join(d.isoformat() for d in unavailable[:5])
+                    suffix = '...' if len(unavailable) > 5 else ''
                     raise serializers.ValidationError(
                         f'"{unit.name}" не продаётся по тарифу «{rate_plan.name}» на выбранные '
-                        f'даты (нет цены на: {preview}{suffix})'
+                        f'даты (недоступны: {preview}{suffix})'
                     )
 
         if is_manual and self.instance is None and not rate_plan and not data.get('total_price'):
@@ -259,10 +264,6 @@ class BookingSerializer(serializers.ModelSerializer):
                 {'rate_plan': 'Ранний заезд/поздний выезд доступны только при выбранном тарифном плане'}
             )
         if requested_early_checkin and rate_plan:
-            if rate_plan.early_checkin_mode == 'manual' and not data.get('early_checkin_fee'):
-                raise serializers.ValidationError(
-                    {'early_checkin_fee': f'Тариф «{rate_plan.name}» требует указать стоимость раннего заезда вручную'}
-                )
             if rate_plan.early_checkin_mode == 'hourly' and not data.get('early_checkin_hours'):
                 raise serializers.ValidationError(
                     {'early_checkin_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
@@ -276,10 +277,6 @@ class BookingSerializer(serializers.ModelSerializer):
                                                      'выезжает другой гость'}
                     )
         if requested_late_checkout and rate_plan:
-            if rate_plan.late_checkout_mode == 'manual' and not data.get('late_checkout_fee'):
-                raise serializers.ValidationError(
-                    {'late_checkout_fee': f'Тариф «{rate_plan.name}» требует указать стоимость позднего выезда вручную'}
-                )
             if rate_plan.late_checkout_mode == 'hourly' and not data.get('late_checkout_hours'):
                 raise serializers.ValidationError(
                     {'late_checkout_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
@@ -322,37 +319,39 @@ class BookingSerializer(serializers.ModelSerializer):
         unit = validated_data.get('unit')
         rate_plan = validated_data.get('rate_plan')
         is_manual = validated_data.get('is_manual', False)
-        discount_percent = validated_data.get('discount_percent') or 0
+        price_adjustment_type = validated_data.get('price_adjustment_type') or 'percent'
+        price_adjustment_value = validated_data.get('price_adjustment_value') or 0
 
         # Рассчитываем цену — только если не задана явно. Обычная бронь
         # всегда считается по rate_plan; ручная бронь с выбранным rate_plan —
-        # базовая цена по нему минус/плюс discount_percent; ручная бронь без
-        # rate_plan приходит со своей ценой, указанной явно в total_price.
+        # базовая цена по нему с применением наценки/скидки (процент или
+        # фикс, положительное — скидка, отрицательное — наценка); ручная
+        # бронь без rate_plan приходит со своей ценой, указанной явно в total_price.
         if unit and rate_plan and not validated_data.get('total_price'):
             base_price = calculate_price_for_period(
                 rate_plan, unit, validated_data['check_in'], validated_data['check_out']
             )
-            if is_manual and discount_percent:
-                base_price = round_price(base_price * (1 - discount_percent / 100), rate_plan.price_rounding)
+            if is_manual and price_adjustment_value:
+                if price_adjustment_type == 'fixed':
+                    adjusted = base_price - price_adjustment_value
+                else:
+                    adjusted = base_price * (1 - price_adjustment_value / 100)
+                base_price = round_price(adjusted, rate_plan.price_rounding)
             validated_data['total_price'] = base_price
 
         # Доплата за ранний заезд/поздний выезд — по правилам тарифа, поверх
-        # стоимости проживания (при early/late_*_mode=manual берётся то, что
-        # ввели явно — calculate_*_fee() в этом режиме просто округляет его).
+        # стоимости проживания (полностью определяется тарифом — процент,
+        # фикс. сумма или почасовая доплата с введёнными часами).
         extra_fees = Decimal('0')
         if rate_plan and validated_data.get('requested_early_checkin'):
             fee = rate_plan.calculate_early_checkin_fee(
-                unit, validated_data['check_in'],
-                hours=validated_data.get('early_checkin_hours'),
-                manual_fee=validated_data.get('early_checkin_fee'),
+                unit, validated_data['check_in'], hours=validated_data.get('early_checkin_hours'),
             )
             validated_data['early_checkin_fee'] = fee
             extra_fees += fee
         if rate_plan and validated_data.get('requested_late_checkout'):
             fee = rate_plan.calculate_late_checkout_fee(
-                unit, validated_data['check_out'],
-                hours=validated_data.get('late_checkout_hours'),
-                manual_fee=validated_data.get('late_checkout_fee'),
+                unit, validated_data['check_out'], hours=validated_data.get('late_checkout_hours'),
             )
             validated_data['late_checkout_fee'] = fee
             extra_fees += fee

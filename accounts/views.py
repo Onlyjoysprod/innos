@@ -351,8 +351,8 @@ class RegisterView(generics.CreateAPIView):
             html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
         )
 
-        print(f"🔗 Ссылка для фронта: {confirm_url}")
-        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
+        print(f"Ссылка для фронта: {confirm_url}")
+        print(f"Прямая ссылка на API (для разработки): {api_url}")
 
         return Response({
             'id': user.id,
@@ -442,8 +442,8 @@ class ResendConfirmationView(APIView):
             html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
         )
 
-        print(f"🔗 Ссылка для фронта (перевыпуск): {confirm_url}")
-        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
+        print(f"Ссылка для фронта (перевыпуск): {confirm_url}")
+        print(f"Прямая ссылка на API (для разработки): {api_url}")
 
         return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
 
@@ -479,8 +479,8 @@ class PasswordResetRequestView(APIView):
             html_message=f'<p>Перейдите по ссылке для сброса пароля:</p><p><a href="{reset_url}">{reset_url}</a></p>'
         )
 
-        print(f"🔗 Ссылка для фронта: {reset_url}")
-        print(f"🔗 Прямая ссылка на API (для разработки): {api_url}")
+        print(f"Ссылка для фронта: {reset_url}")
+        print(f"Прямая ссылка на API (для разработки): {api_url}")
 
         return Response({'detail': 'Ссылка для сброса отправлена на email'}, status=status.HTTP_200_OK)
 

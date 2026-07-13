@@ -1,3 +1,5 @@
+from datetime import date
+
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -219,18 +221,31 @@ class ManualBookingTests(APITestCase):
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
-            'discount_percent': '10',
+            'price_adjustment_type': 'percent', 'price_adjustment_value': '10',
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
         # 4 ночи * 1000 = 4000, минус 10% скидки = 3600
         self.assertEqual(float(resp.data['total_price']), 3600.0)
-        self.assertEqual(resp.data['discount_percent'], '10.00')
+        self.assertEqual(resp.data['price_adjustment_value'], '10.00')
 
         from payments.models import Payment
         payment = Payment.objects.get(user=self.user, payment_type='manual')
-        self.assertEqual(payment.discount_percent, 10)
+        self.assertEqual(payment.price_adjustment_value, 10)
         self.assertEqual(payment.base_amount, 4000)
         self.assertEqual(payment.amount, 3600)
+
+    def test_manual_booking_with_rate_plan_and_fixed_markup(self):
+        """Наценка фикс. суммой — отрицательное значение = наценка (та же конвенция, что и у процента)."""
+        rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
+        guest_id = self._guest('manual_markup@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'price_adjustment_type': 'fixed', 'price_adjustment_value': '-500',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 ночи * 1000 = 4000, минус (-500) = 4500 (наценка)
+        self.assertEqual(float(resp.data['total_price']), 4500.0)
 
     def test_manual_booking_charges_commission_when_enabled(self):
         from payments.models import PlatformCommission
@@ -304,7 +319,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
     def test_early_checkin_percent_mode_adds_fee_to_total_price(self):
         rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
-            early_checkin_mode='percent', early_checkin_percent=50,
+            early_checkin_enabled=True, early_checkin_mode='percent', early_checkin_percent=50,
         )
         guest_id = self._guest('early1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -320,7 +335,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
     def test_late_checkout_hourly_mode_adds_fee(self):
         rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-05', 1200,
-            late_checkout_mode='hourly',
+            late_checkout_enabled=True, late_checkout_mode='hourly',
         )
         guest_id = self._guest('late1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -333,10 +348,10 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         self.assertEqual(float(resp.data['total_price']), 5000.0)
         self.assertEqual(float(resp.data['late_checkout_fee']), 200.0)
 
-    def test_early_checkin_manual_mode_requires_explicit_fee(self):
+    def test_early_checkin_fixed_mode_uses_tariff_amount_automatically(self):
         rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
-            early_checkin_mode='manual',
+            early_checkin_enabled=True, early_checkin_mode='fixed', early_checkin_fixed_amount=350,
         )
         guest_id = self._guest('early2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -344,22 +359,24 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn('early_checkin_fee', str(resp.data))
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(float(resp.data['total_price']), 4350.0)  # 4000 + 350
+        self.assertEqual(float(resp.data['early_checkin_fee']), 350.0)
 
-    def test_early_checkin_manual_mode_with_explicit_fee_succeeds(self):
+    def test_early_checkin_fee_field_in_request_is_ignored(self):
+        """early_checkin_fee — read-only, всегда считается по правилам тарифа."""
         rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
-            early_checkin_mode='manual',
+            early_checkin_enabled=True, early_checkin_mode='fixed', early_checkin_fixed_amount=350,
         )
         guest_id = self._guest('early3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
-            'requested_early_checkin': True, 'early_checkin_fee': '350.00',
+            'requested_early_checkin': True, 'early_checkin_fee': '9999.00',
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
-        self.assertEqual(float(resp.data['total_price']), 4350.0)  # 4000 + 350
+        self.assertEqual(float(resp.data['early_checkin_fee']), 350.0)  # не 9999 — поле игнорируется
 
     def test_requested_early_checkin_without_rate_plan_rejected(self):
         guest_id = self._guest('early4@test.local')
@@ -373,11 +390,12 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_early_checkin_blocked_when_period_disallows_it(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-05', 1000, early_checkin_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            early_checkin_enabled=True, early_checkin_mode='percent',
         )
-        from rateplans.models import RatePlanUnit, RatePlanPeriod
+        from rateplans.models import RatePlanUnit, set_restriction
         rpu = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=self.unit)
-        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(early_checkin_allowed=False)
+        set_restriction(rpu, date(2026, 8, 1), date(2026, 8, 5), early_checkin_allowed=False)
 
         guest_id = self._guest('early5@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -390,7 +408,8 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_early_checkin_blocked_when_previous_guest_departs_same_day(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, early_checkin_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            early_checkin_enabled=True, early_checkin_mode='percent',
         )
         guest_id = self._guest('early6@test.local')
         # Другая бронь того же юнита выезжает ровно в день заезда новой брони.
@@ -410,7 +429,8 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_early_checkin_allowed_when_no_departure_conflict(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, early_checkin_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            early_checkin_enabled=True, early_checkin_mode='percent',
         )
         guest_id = self._guest('early7@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -422,11 +442,12 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_late_checkout_blocked_when_period_disallows_it(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-05', 1000, late_checkout_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000,
+            late_checkout_enabled=True, late_checkout_mode='percent',
         )
-        from rateplans.models import RatePlanUnit, RatePlanPeriod
+        from rateplans.models import RatePlanUnit, set_restriction
         rpu = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=self.unit)
-        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(late_checkout_allowed=False)
+        set_restriction(rpu, date(2026, 8, 1), date(2026, 8, 5), late_checkout_allowed=False)
 
         guest_id = self._guest('late2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
@@ -439,7 +460,8 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_late_checkout_blocked_when_next_guest_arrives_same_day(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, late_checkout_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            late_checkout_enabled=True, late_checkout_mode='percent',
         )
         guest_id = self._guest('late3@test.local')
         # Другая бронь того же юнита заезжает ровно в день выезда новой брони.
@@ -459,7 +481,8 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def test_late_checkout_allowed_when_no_arrival_conflict(self):
         rate_plan = make_rate_plan_with_price(
-            self.user, self.unit, '2026-08-01', '2026-08-10', 1000, late_checkout_mode='percent',
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            late_checkout_enabled=True, late_checkout_mode='percent',
         )
         guest_id = self._guest('late4@test.local')
         resp = self.client.post('/api/v1/bookings/', data={

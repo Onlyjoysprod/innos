@@ -17,16 +17,29 @@ def get_price_for_unit_date(rate_plan, unit, date):
     return rate_plan.get_price_for_unit_date(unit, date)
 
 
-def find_unpriced_dates(rate_plan, unit, check_in, check_out):
+def is_sales_closed(rate_plan, unit, date):
+    """True, если на эту дату действует RatePlanRestriction.sales_closed=True."""
+    from rateplans.models import RatePlanRestriction
+    return RatePlanRestriction.objects.filter(
+        rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
+        start_date__lte=date, end_date__gte=date, is_active=True, sales_closed=True,
+    ).exists()
+
+
+def find_unavailable_dates(rate_plan, unit, check_in, check_out):
     """
-    Возвращает список дат внутри [check_in, check_out), на которые у тарифа
-    нет цены для этой единицы (закрыто на продажу или период не задан вовсе).
-    Пустой список означает, что весь период покрыт ценами.
+    Возвращает список дат внутри [check_in, check_out), на которые бронь по
+    тарифу невозможна — либо нет цены на эту дату, либо период явно закрыт
+    для бронирования (RatePlanRestriction.sales_closed=True). Цена и запрет
+    на бронь — независимые диапазоны, поэтому проверяются отдельно.
+    Пустой список означает, что весь период доступен для брони.
     """
     gaps = []
     current_date = check_in
     while current_date < check_out:
         if rate_plan.get_price_for_unit_date(unit, current_date) is None:
+            gaps.append(current_date)
+        elif is_sales_closed(rate_plan, unit, current_date):
             gaps.append(current_date)
         current_date += timedelta(days=1)
     return gaps
@@ -49,8 +62,8 @@ def is_checkin_allowed(rate_plan, unit, check_in_date):
     проживание, начатое раньше этой даты, при этом не затрагивается (это
     проверка только про допустимость НОВОГО заезда именно в этот день).
     """
-    from rateplans.models import RatePlanPeriod
-    return not RatePlanPeriod.objects.filter(
+    from rateplans.models import RatePlanRestriction
+    return not RatePlanRestriction.objects.filter(
         rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
         start_date__lte=check_in_date, end_date__gte=check_in_date,
         is_active=True, checkin_closed=True,
@@ -59,13 +72,16 @@ def is_checkin_allowed(rate_plan, unit, check_in_date):
 
 def is_early_checkin_allowed(rate_plan, unit, check_in_date, exclude_booking=None):
     """
-    Ранний заезд возможен, только если период тарифа на дату заезда это
-    разрешает (early_checkin_allowed=True) И в этот же день не выезжает
-    другой гость — иначе номер физически может быть ещё занят до
-    стандартного времени выезда.
+    Ранний заезд возможен, только если тариф вообще поддерживает эту функцию
+    (early_checkin_enabled=True) И период на дату заезда это разрешает
+    (early_checkin_allowed=True) И в этот же день не выезжает другой гость —
+    иначе номер физически может быть ещё занят до стандартного времени выезда.
     """
-    from rateplans.models import RatePlanPeriod
-    period_allows = RatePlanPeriod.objects.filter(
+    if not rate_plan.early_checkin_enabled:
+        return False
+
+    from rateplans.models import RatePlanRestriction
+    period_allows = RatePlanRestriction.objects.filter(
         rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
         start_date__lte=check_in_date, end_date__gte=check_in_date,
         is_active=True, early_checkin_allowed=True,
@@ -83,14 +99,18 @@ def is_early_checkin_allowed(rate_plan, unit, check_in_date, exclude_booking=Non
 
 def is_late_checkout_allowed(rate_plan, unit, check_out_date, exclude_booking=None):
     """
-    Поздний выезд возможен, только если период тарифа на последнюю ночь
-    брони это разрешает (late_checkout_allowed=True) И в этот же день не
-    заезжает другой гость — иначе номер понадобится раньше, чем гость
-    планирует его освободить.
+    Поздний выезд возможен, только если тариф вообще поддерживает эту
+    функцию (late_checkout_enabled=True) И период на последнюю ночь брони
+    это разрешает (late_checkout_allowed=True) И в этот же день не заезжает
+    другой гость — иначе номер понадобится раньше, чем гость планирует его
+    освободить.
     """
-    from rateplans.models import RatePlanPeriod
+    if not rate_plan.late_checkout_enabled:
+        return False
+
+    from rateplans.models import RatePlanRestriction
     last_night = check_out_date - timedelta(days=1)
-    period_allows = RatePlanPeriod.objects.filter(
+    period_allows = RatePlanRestriction.objects.filter(
         rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
         start_date__lte=last_night, end_date__gte=last_night,
         is_active=True, late_checkout_allowed=True,
@@ -112,20 +132,19 @@ def get_early_late_checkin_options(rate_plan, unit, check_in, check_out, exclude
     юнита/тарифа/дат — до создания брони, чтобы фронт мог сразу показать
     кнопку активной или серой, не дожидаясь отказа при самом бронировании.
 
-    estimated_fee заполняется только для mode='percent' (детерминированная
-    доплата, не зависящая от доп. ввода). Для 'hourly' нужен ввод часов, для
-    'manual' — цена вводится вручную при бронировании — в обоих случаях
+    estimated_fee заполняется для mode='percent' и mode='fixed' (обе полностью
+    определены тарифом, доп. ввод не нужен). Для 'hourly' нужен ввод часов —
     estimated_fee остаётся None, но available говорит, показывать ли поле ввода.
     """
     early_available = is_early_checkin_allowed(rate_plan, unit, check_in, exclude_booking)
     late_available = is_late_checkout_allowed(rate_plan, unit, check_out, exclude_booking)
 
     early = {'available': early_available, 'mode': rate_plan.early_checkin_mode, 'estimated_fee': None}
-    if early_available and rate_plan.early_checkin_mode == 'percent':
+    if early_available and rate_plan.early_checkin_mode in ('percent', 'fixed'):
         early['estimated_fee'] = rate_plan.calculate_early_checkin_fee(unit, check_in)
 
     late = {'available': late_available, 'mode': rate_plan.late_checkout_mode, 'estimated_fee': None}
-    if late_available and rate_plan.late_checkout_mode == 'percent':
+    if late_available and rate_plan.late_checkout_mode in ('percent', 'fixed'):
         late['estimated_fee'] = rate_plan.calculate_late_checkout_fee(unit, check_out)
 
     return {'early_checkin': early, 'late_checkout': late}
@@ -153,7 +172,7 @@ def get_eligible_rate_plans(unit, check_in, check_out, channel):
             continue
         if not rate_plan.is_within_release_window(check_in):
             continue
-        if find_unpriced_dates(rate_plan, unit, check_in, check_out):
+        if find_unavailable_dates(rate_plan, unit, check_in, check_out):
             continue
         eligible.append(rate_plan)
     return eligible

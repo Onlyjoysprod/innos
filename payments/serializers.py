@@ -26,7 +26,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'user', 'booking', 'tariff', 'provider', 'applied_commission',
             'amount', 'commission', 'amount_after_commission',
-            'discount_percent', 'base_amount', 'refund_penalty_amount', 'refund_amount',
+            'price_adjustment_type', 'price_adjustment_value', 'base_amount', 'refund_penalty_amount', 'refund_amount',
             'payment_type', 'status', 'external_id', 'external_status',
             'payment_url', 'payment_token', 'customer_email',
             'customer_name', 'customer_phone', 'metadata',

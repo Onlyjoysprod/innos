@@ -35,13 +35,13 @@ class UnitFilter(filters.FilterSet):
 
     def filter_min_price(self, queryset, name, value):
         unit_ids = RatePlanPeriod.objects.filter(
-            rate_plan_unit__unit=OuterRef('pk'), is_active=True, sales_closed=False, price__gte=value
+            rate_plan_unit__unit=OuterRef('pk'), is_active=True, price__gte=value
         ).values('rate_plan_unit__unit_id').distinct()
         return queryset.filter(id__in=Subquery(unit_ids))
 
     def filter_max_price(self, queryset, name, value):
         unit_ids = RatePlanPeriod.objects.filter(
-            rate_plan_unit__unit=OuterRef('pk'), is_active=True, sales_closed=False, price__lte=value
+            rate_plan_unit__unit=OuterRef('pk'), is_active=True, price__lte=value
         ).values('rate_plan_unit__unit_id').distinct()
         return queryset.filter(id__in=Subquery(unit_ids))
 

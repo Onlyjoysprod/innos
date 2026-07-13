@@ -6,7 +6,7 @@ from rest_framework.test import APITestCase
 from accounts.testing_utils import make_trial_tariff, create_active_user
 from hotels.models import Hotel
 from units.models import Unit
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanCancellationPeriod
+from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod, set_restriction
 
 
 class RatePlanPriceTests(APITestCase):
@@ -32,13 +32,21 @@ class RatePlanPriceTests(APITestCase):
         plan = self._standard_plan(price=1000)
         self.assertIsNone(plan.get_price_for_unit_date(self.unit, self.end + timedelta(days=1)))
 
-    def test_sales_closed_makes_price_none(self):
+    def test_sales_closed_does_not_affect_price_but_blocks_availability(self):
+        """
+        Цена (RatePlanPeriod) и запрет на бронь (RatePlanRestriction) —
+        независимые диапазоны: sales_closed больше не обнуляет цену, а
+        отдельно проверяется через is_sales_closed/find_unavailable_dates.
+        """
+        from bookings.utils import is_sales_closed, find_unavailable_dates
         plan = RatePlan.objects.create(owner=self.owner, name='Закрытый', price_mode='manual')
         rpu = RatePlanUnit.objects.create(rate_plan=plan, unit=self.unit)
-        RatePlanPeriod.objects.create(
-            rate_plan_unit=rpu, start_date=self.start, end_date=self.end, price=1000, sales_closed=True
-        )
-        self.assertIsNone(plan.get_price_for_unit_date(self.unit, self.start))
+        RatePlanPeriod.objects.create(rate_plan_unit=rpu, start_date=self.start, end_date=self.end, price=1000)
+        set_restriction(rpu, self.start, self.end, sales_closed=True)
+
+        self.assertEqual(plan.get_price_for_unit_date(self.unit, self.start), 1000)
+        self.assertTrue(is_sales_closed(plan, self.unit, self.start))
+        self.assertIn(self.start, find_unavailable_dates(plan, self.unit, self.start, self.end))
 
     def test_derived_plan_applies_discount_and_rounding(self):
         standard = self._standard_plan(price=1000)
@@ -133,7 +141,7 @@ class EligibleRatePlansTests(APITestCase):
         from bookings.utils import get_eligible_rate_plans
         plan = self._plan(name='ClosedArrival', available_booking_engine=True)
         rpu = RatePlanUnit.objects.get(rate_plan=plan, unit=self.unit)
-        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(checkin_closed=True)
+        set_restriction(rpu, self.start, self.end, checkin_closed=True)
 
         eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
         self.assertNotIn(plan, eligible)
@@ -218,16 +226,19 @@ class EarlyLateCheckinFeeTests(APITestCase):
         self.check_in = date(2026, 8, 1)
         self.check_out = date(2026, 8, 5)
 
-        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        self.plan = RatePlan.objects.create(
+            owner=self.owner, name='P', early_checkin_enabled=True, late_checkout_enabled=True,
+        )
         rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
         RatePlanPeriod.objects.create(
             rate_plan_unit=rpu, start_date=self.check_in, end_date=self.check_out, price=1000
         )
 
-    def test_early_checkin_manual_mode_uses_provided_fee(self):
-        self.plan.early_checkin_mode = 'manual'
+    def test_early_checkin_fixed_mode_uses_tariff_amount(self):
+        self.plan.early_checkin_mode = 'fixed'
+        self.plan.early_checkin_fixed_amount = 300
         self.plan.save()
-        fee = self.plan.calculate_early_checkin_fee(self.unit, self.check_in, manual_fee=300)
+        fee = self.plan.calculate_early_checkin_fee(self.unit, self.check_in)
         self.assertEqual(fee, 300)
 
     def test_early_checkin_percent_mode_based_on_first_night(self):
@@ -274,7 +285,8 @@ class EarlyLateCheckinOptionsPreviewTests(APITestCase):
         self.check_out = date(2026, 8, 8)
 
         self.plan = RatePlan.objects.create(
-            owner=self.owner, name='P', early_checkin_mode='percent', early_checkin_percent=50,
+            owner=self.owner, name='P', early_checkin_enabled=True, late_checkout_enabled=True,
+            early_checkin_mode='percent', early_checkin_percent=50,
             late_checkout_mode='hourly',
         )
         rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
@@ -297,7 +309,7 @@ class EarlyLateCheckinOptionsPreviewTests(APITestCase):
     def test_unavailable_when_period_disallows(self):
         from bookings.utils import get_early_late_checkin_options
         rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit)
-        RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(early_checkin_allowed=False)
+        set_restriction(rpu, date(2026, 8, 1), date(2026, 8, 10), early_checkin_allowed=False, late_checkout_allowed=True)
         options = get_early_late_checkin_options(self.plan, self.unit, self.check_in, self.check_out)
         self.assertFalse(options['early_checkin']['available'])
 
@@ -390,3 +402,176 @@ class CancellationPenaltyCalculationTests(APITestCase):
         )
         booking = self._booking(plan, check_in, total_price=1200)
         self.assertEqual(calculate_cancellation_penalty(booking), 400)
+
+
+class RatePlanRestrictionSplittingTests(APITestCase):
+    """set_restriction()/ensure_default_restrictions() — разбиение интервалов без пересечений."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('restriction_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.plan = RatePlan.objects.create(
+            owner=self.owner, name='P', early_checkin_enabled=True, late_checkout_enabled=True,
+        )
+        self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+
+    def _rows(self):
+        return list(RatePlanRestriction.objects.filter(rate_plan_unit=self.rpu).order_by('start_date'))
+
+    def test_ensure_default_fills_fully_uncovered_range(self):
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 10)))
+        self.assertFalse(rows[0].sales_closed)
+        self.assertTrue(rows[0].early_checkin_allowed)
+        self.assertTrue(rows[0].late_checkout_allowed)
+
+    def test_ensure_default_does_not_touch_existing_custom_row(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), sales_closed=True)
+        # Цена создаётся ПОСЛЕ кастомной строки — ensure_default_restrictions
+        # не должна её тронуть, т.к. вся дата уже покрыта.
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].sales_closed)
+
+    def test_ensure_default_fills_only_the_gap(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 5), sales_closed=True)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=self.rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000
+        )
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 5)))
+        self.assertTrue(rows[0].sales_closed)
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 6), date(2026, 9, 10)))
+        self.assertFalse(rows[1].sales_closed)
+
+    def test_set_restriction_on_empty_range_creates_one_row(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 5), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].sales_closed)
+
+    def test_set_restriction_containing_existing_row_deletes_it(self):
+        set_restriction(self.rpu, date(2026, 9, 3), date(2026, 9, 5), sales_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 10)))
+        self.assertTrue(rows[0].checkin_closed)
+        self.assertFalse(rows[0].sales_closed)
+
+    def test_set_restriction_inside_existing_row_splits_it(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 4), date(2026, 9, 6), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 3)))
+        self.assertTrue(rows[0].checkin_closed)
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 4), date(2026, 9, 6)))
+        self.assertTrue(rows[1].sales_closed)
+        self.assertEqual((rows[2].start_date, rows[2].end_date), (date(2026, 9, 7), date(2026, 9, 10)))
+        self.assertTrue(rows[2].checkin_closed)
+
+    def test_set_restriction_overlapping_only_start_trims_existing_row(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 8, 25), date(2026, 9, 3), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 8, 25), date(2026, 9, 3)))
+        self.assertTrue(rows[0].sales_closed)
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 4), date(2026, 9, 10)))
+        self.assertTrue(rows[1].checkin_closed)
+
+    def test_set_restriction_overlapping_only_end_trims_existing_row(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 8), date(2026, 9, 15), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 7)))
+        self.assertTrue(rows[0].checkin_closed)
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 8), date(2026, 9, 15)))
+        self.assertTrue(rows[1].sales_closed)
+
+    def test_set_restriction_exact_match_replaces_row(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].sales_closed)
+        self.assertFalse(rows[0].checkin_closed)
+
+    def test_set_restriction_adjacent_non_overlapping_row_untouched(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 10), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 11), date(2026, 9, 15), sales_closed=True)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 10)))
+        self.assertTrue(rows[0].checkin_closed)
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 11), date(2026, 9, 15)))
+        self.assertTrue(rows[1].sales_closed)
+
+    def test_set_restriction_rejects_early_checkin_when_tariff_does_not_support_it(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='NoEarly')
+        rpu = RatePlanUnit.objects.create(rate_plan=plan, unit=self.unit)
+        with self.assertRaises(ValidationError):
+            set_restriction(rpu, date(2026, 9, 1), date(2026, 9, 10), early_checkin_allowed=True)
+        self.assertEqual(RatePlanRestriction.objects.filter(rate_plan_unit=rpu).count(), 0)
+
+    def test_no_overlaps_survive_a_sequence_of_writes(self):
+        set_restriction(self.rpu, date(2026, 9, 1), date(2026, 9, 20), checkin_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 5), date(2026, 9, 8), sales_closed=True)
+        set_restriction(self.rpu, date(2026, 9, 15), date(2026, 9, 25), early_checkin_allowed=True)
+        set_restriction(self.rpu, date(2026, 9, 3), date(2026, 9, 3), checkin_closed=True)
+        rows = self._rows()
+        for a, b in zip(rows, rows[1:]):
+            self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')
+
+
+class ManagerScopedRatePlanTests(APITestCase):
+    """Ограничение доступа менеджера к тарифам при ручном создании брони."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('mgr_scope_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        from accounts.testing_utils import create_manager_user
+        self.manager = create_manager_user(self.owner, 'mgr_scope_manager')
+        self.open_plan = RatePlan.objects.create(owner=self.owner, name='Open')
+        self.restricted_plan = RatePlan.objects.create(owner=self.owner, name='ForFriends', restrict_to_managers=True)
+        RatePlanUnit.objects.create(rate_plan=self.open_plan, unit=self.unit)
+        RatePlanUnit.objects.create(rate_plan=self.restricted_plan, unit=self.unit)
+
+    def _rate_plan_queryset_for(self, user):
+        from bookings.serializers import BookingSerializer
+        from unittest.mock import Mock
+        request = Mock(user=user)
+        serializer = BookingSerializer(context={'request': request})
+        return serializer.fields['rate_plan'].queryset
+
+    def test_manager_sees_unrestricted_plan(self):
+        qs = self._rate_plan_queryset_for(self.manager)
+        self.assertIn(self.open_plan, qs)
+
+    def test_manager_does_not_see_restricted_plan_without_access(self):
+        qs = self._rate_plan_queryset_for(self.manager)
+        self.assertNotIn(self.restricted_plan, qs)
+
+    def test_manager_sees_restricted_plan_when_allowed(self):
+        self.restricted_plan.allowed_managers.add(self.manager)
+        qs = self._rate_plan_queryset_for(self.manager)
+        self.assertIn(self.restricted_plan, qs)
+
+    def test_owner_sees_all_plans_regardless_of_restriction(self):
+        qs = self._rate_plan_queryset_for(self.owner)
+        self.assertIn(self.open_plan, qs)
+        self.assertIn(self.restricted_plan, qs)

@@ -20,7 +20,9 @@ from payments.views import PaymentViewSet, PaymentProviderViewSet
 from payments.webhooks import payment_webhook
 from channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
 from channels.webhooks import channel_webhook
-from rateplans.views import RatePlanViewSet, RatePlanPeriodViewSet, RatePlanCancellationPeriodViewSet
+from rateplans.views import (
+    RatePlanViewSet, RatePlanPeriodViewSet, RatePlanRestrictionViewSet, RatePlanCancellationPeriodViewSet,
+)
 
 router = DefaultRouter()
 
@@ -40,6 +42,7 @@ router.register(r'unit-categories', UnitCategoryViewSet)
 # Тарифные планы (цены задаются здесь, а не напрямую на юнитах)
 router.register(r'rate-plans', RatePlanViewSet, basename='rate-plan')
 router.register(r'rate-plan-periods', RatePlanPeriodViewSet, basename='rate-plan-period')
+router.register(r'rate-plan-restrictions', RatePlanRestrictionViewSet, basename='rate-plan-restriction')
 router.register(r'rate-plan-cancellation-periods', RatePlanCancellationPeriodViewSet, basename='rate-plan-cancellation-period')
 
 # Services
