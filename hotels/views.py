@@ -24,7 +24,7 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         if self.request.user.is_superuser:
             return Hotel.objects.all()
-        return Hotel.objects.filter(user=self.request.user.effective_owner)
+        return self.request.user.get_accessible_hotels()
 
     def perform_create(self, serializer):
         user = self.request.user.effective_owner

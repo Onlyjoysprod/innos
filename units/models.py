@@ -211,3 +211,37 @@ class UnitService(models.Model):
 
     def __str__(self):
         return f"{self.unit.name} - {self.service.name}"
+
+
+class ManagerUnitAccess(models.Model):
+    """
+    Разрешение конкретному менеджеру работать с конкретной единицей — нужно
+    для самостоятельных единиц (без отеля, там нет ManagerHotelAccess) и как
+    точечное разрешение на отдельные номера внутри отеля, если владелец не
+    хочет открывать менеджеру весь отель целиком. Имеет смысл только когда у
+    менеджера включён User.restrict_to_assigned_locations (см. accounts/models.py).
+    """
+    manager = models.ForeignKey(
+        'accounts.User', on_delete=models.CASCADE, related_name='unit_access', verbose_name='Менеджер'
+    )
+    unit = models.ForeignKey(Unit, on_delete=models.CASCADE, related_name='manager_access', verbose_name='Единица')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'manager_unit_access'
+        verbose_name = 'Доступ менеджера к единице'
+        verbose_name_plural = 'Доступы менеджеров к единицам'
+        unique_together = ('manager', 'unit')
+
+    def __str__(self):
+        return f'{self.manager.username} → {self.unit.name}'
+
+    def clean(self):
+        if self.manager_id and self.manager.role != 'manager':
+            raise ValidationError({'manager': 'Доступ можно выдать только пользователю с ролью manager'})
+        if self.manager_id and self.unit_id and self.manager.account_owner_id != self.unit.user.id:
+            raise ValidationError('Менеджер должен принадлежать тому же владельцу, что и единица')
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)

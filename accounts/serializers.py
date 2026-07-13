@@ -58,6 +58,27 @@ class StaffCreateSerializer(serializers.ModelSerializer):
         return manager
 
 
+class StaffSerializer(UserSerializer):
+    """
+    Менеджер — как видит его владелец в списке персонала: та же карточка,
+    что и UserSerializer, плюс переключатель ограничения доступа и то, что
+    ему сейчас разрешено (для отображения текущих грантов на фронте).
+    """
+    accessible_hotel_ids = serializers.SerializerMethodField()
+    accessible_unit_ids = serializers.SerializerMethodField()
+
+    class Meta(UserSerializer.Meta):
+        fields = UserSerializer.Meta.fields + [
+            'restrict_to_assigned_locations', 'accessible_hotel_ids', 'accessible_unit_ids',
+        ]
+
+    def get_accessible_hotel_ids(self, obj) -> list:
+        return list(obj.get_accessible_hotels().values_list('id', flat=True))
+
+    def get_accessible_unit_ids(self, obj) -> list:
+        return list(obj.get_accessible_units().values_list('id', flat=True))
+
+
 class ChangePasswordSerializer(serializers.Serializer):
     old_password = serializers.CharField(required=True, style={'input_type': 'password'})
     new_password = serializers.CharField(required=True, validators=[validate_password], style={'input_type': 'password'})

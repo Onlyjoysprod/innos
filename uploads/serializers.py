@@ -3,6 +3,7 @@
 from django.contrib.auth import get_user_model
 from django.db.models import Q
 from rest_framework import serializers
+from core.utils import absolute_media_url
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory
 from .models import Upload
@@ -52,9 +53,7 @@ class UploadSerializer(serializers.ModelSerializer):
 
     def get_file_url(self, obj) -> str | None:
         """Получить URL файла"""
-        if obj.file:
-            return obj.file.url
-        return None
+        return absolute_media_url(obj.file)
 
     def get_parent_type(self, obj) -> str | None:
         """Получить тип родительского объекта"""

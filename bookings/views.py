@@ -5,7 +5,6 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
@@ -48,19 +47,14 @@ class BookingViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Booking.objects.all()
-
-        owner = user.effective_owner
-        return Booking.objects.filter(
-            Q(unit__hotel__user=owner) |
-            Q(unit__owner=owner)
-        ).distinct()
+        return Booking.objects.filter(unit__in=user.get_accessible_units()).distinct()
 
     def perform_create(self, serializer):
         """Создание бронирования"""
         unit = serializer.validated_data.get('unit')
-        owner = self.request.user.effective_owner
+        user = self.request.user
 
-        if unit and unit.user != owner:
+        if unit and unit not in user.get_accessible_units():
             raise ValidationError({
                 'detail': 'Вы не можете бронировать эту единицу'
             })

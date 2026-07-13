@@ -1,6 +1,7 @@
 # units/serializers.py
 
 from rest_framework import serializers
+from core.utils import absolute_media_url
 from hotels.models import Hotel
 from .models import Unit, UnitCategory, UnitService
 
@@ -58,10 +59,10 @@ class UnitSerializer(serializers.ModelSerializer):
         uploads = obj.get_effective_uploads()
         main_media = uploads.filter(is_main=True, media_type='image').first()
         if main_media and main_media.file:
-            return main_media.file.url
+            return absolute_media_url(main_media.file)
         first_image = uploads.filter(media_type='image').first()
         if first_image and first_image.file:
-            return first_image.file.url
+            return absolute_media_url(first_image.file)
         return None
 
     def get_media_count(self, obj) -> int:

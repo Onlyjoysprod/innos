@@ -17,6 +17,9 @@ def exception_handler(exc, context):
         try:
             detail = exc.message_dict
         except AttributeError:
-            detail = exc.messages
+            # Без словаря (например ValidationError('строка') в clean()) —
+            # exc.messages плоский список; заворачиваем в {'detail': [...]},
+            # чтобы ответ всегда был объектом, а не голым JSON-массивом.
+            detail = {'detail': exc.messages}
         exc = DRFValidationError(detail)
     return drf_exception_handler(exc, context)

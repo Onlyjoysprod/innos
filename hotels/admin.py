@@ -1,7 +1,7 @@
 # hotels/admin.py
 
 from django.contrib import admin
-from .models import Hotel
+from .models import Hotel, ManagerHotelAccess
 from .filters import HotelOwnerFilter
 from uploads.admin import UploadInline
 from units.admin import UnitInline
@@ -51,3 +51,11 @@ class HotelAdmin(admin.ModelAdmin):
         return Booking.objects.filter(unit__hotel=obj).count()
 
     booking_count.short_description = 'Бронирований'
+
+
+@admin.register(ManagerHotelAccess)
+class ManagerHotelAccessAdmin(admin.ModelAdmin):
+    list_display = ['id', 'manager', 'hotel', 'created_at']
+    search_fields = ['manager__username', 'hotel__name']
+    list_display_links = ['id']
+    autocomplete_fields = ['manager', 'hotel']

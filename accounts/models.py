@@ -5,6 +5,7 @@ from django.db import transaction as db_transaction
 from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
 from datetime import timedelta
+from core.utils import absolute_media_url
 
 inn_validator = RegexValidator(
     regex=r'^\d{10}(\d{2})?$',
@@ -75,6 +76,12 @@ class User(AbstractUser):
         related_name='staff_members',
         verbose_name='Владелец аккаунта (для сотрудника)',
         help_text='Заполняется только у менеджеров — чей это аккаунт по факту'
+    )
+    restrict_to_assigned_locations = models.BooleanField(
+        default=False, verbose_name='Ограничить менеджера назначенными отелями/юнитами',
+        help_text='Имеет смысл только для менеджера. По умолчанию (выключено) — доступ ко всем отелям/'
+                   'юнитам владельца, как сейчас. Включено — только к тем, что явно выданы через '
+                   'ManagerHotelAccess/ManagerUnitAccess.'
     )
 
     # Юридические/фискальные данные — нужны для чеков 54-ФЗ и реального эквайринга
@@ -161,6 +168,37 @@ class User(AbstractUser):
         """
         return self.account_owner or self
 
+    def get_accessible_hotels(self):
+        """
+        Отели, доступные пользователю. Владельцу (и менеджеру без
+        restrict_to_assigned_locations) — все отели effective_owner, как
+        сейчас. Ограниченному менеджеру — только явно выданные через
+        ManagerHotelAccess. Отложенный импорт hotels.models — чтобы accounts
+        не зависел от hotels на уровне модуля (зависимость и так уже есть в
+        обратную сторону, через Hotel.user).
+        """
+        from hotels.models import Hotel
+        owner = self.effective_owner
+        qs = Hotel.objects.filter(user=owner)
+        if self.role == 'manager' and self.restrict_to_assigned_locations:
+            qs = qs.filter(manager_access__manager=self)
+        return qs
+
+    def get_accessible_units(self):
+        """
+        Юниты, доступные пользователю — та же логика, что и у
+        get_accessible_hotels(), плюс: доступ к отелю даёт доступ ко всем
+        его юнитам, а самостоятельные (без отеля) юниты и точечные
+        разрешения внутри отеля выдаются напрямую через ManagerUnitAccess.
+        """
+        from django.db.models import Q
+        from units.models import Unit
+        owner = self.effective_owner
+        qs = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
+        if self.role == 'manager' and self.restrict_to_assigned_locations:
+            qs = qs.filter(Q(manager_access__manager=self) | Q(hotel__manager_access__manager=self)).distinct()
+        return qs
+
     def generate_public_key(self):
         """Генерирует (перевыпускает) публичный ключ для виджета бронирования."""
         self.public_key = uuid.uuid4().hex
@@ -170,7 +208,7 @@ class User(AbstractUser):
     @property
     def avatar_url(self):
         upload = self.uploads.filter(media_type='image').first()
-        return upload.file.url if upload and upload.file else None
+        return absolute_media_url(upload.file) if upload and upload.file else None
 
 
 class Transaction(models.Model):

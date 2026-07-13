@@ -1,10 +1,12 @@
 import os
 import shutil
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.contrib.auth import get_user_model
 from core.constants import CURRENCY_CHOICES, LANGUAGE_CHOICES, PROPERTY_TYPE_CHOICES
 from core.tz import validate_timezone_name
+from core.utils import absolute_media_url
 
 User = get_user_model()
 
@@ -66,7 +68,7 @@ class Hotel(models.Model):
     @property
     def logo_url(self):
         upload = self.uploads.filter(is_logo=True).first()
-        return upload.file.url if upload and upload.file else None
+        return absolute_media_url(upload.file) if upload and upload.file else None
 
     def delete(self, *args, **kwargs):
         """При удалении отеля удаляем все его изображения и папку"""
@@ -91,3 +93,39 @@ class Hotel(models.Model):
                 shutil.rmtree(folder_path)
         except Exception:
             pass
+
+
+class ManagerHotelAccess(models.Model):
+    """
+    Разрешение конкретному менеджеру работать с конкретным отелем — доступ
+    к отелю даёт доступ и ко всем его юнитам (см. User.get_accessible_units()
+    в accounts/models.py). Имеет смысл только когда у менеджера включён
+    User.restrict_to_assigned_locations — иначе (по умолчанию) менеджер и
+    так видит все отели своего владельца, вне зависимости от этой таблицы.
+    """
+    manager = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='hotel_access', verbose_name='Менеджер'
+    )
+    hotel = models.ForeignKey(
+        Hotel, on_delete=models.CASCADE, related_name='manager_access', verbose_name='Отель'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'manager_hotel_access'
+        verbose_name = 'Доступ менеджера к отелю'
+        verbose_name_plural = 'Доступы менеджеров к отелям'
+        unique_together = ('manager', 'hotel')
+
+    def __str__(self):
+        return f'{self.manager.username} → {self.hotel.name}'
+
+    def clean(self):
+        if self.manager_id and self.manager.role != 'manager':
+            raise ValidationError({'manager': 'Доступ можно выдать только пользователю с ролью manager'})
+        if self.manager_id and self.hotel_id and self.manager.account_owner_id != self.hotel.user_id:
+            raise ValidationError('Менеджер должен принадлежать тому же владельцу, что и отель')
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)

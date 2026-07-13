@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
@@ -43,6 +44,7 @@ def _get_widget_booking(public_key, pk, token):
     ).first()
 
 
+@extend_schema(description='Публичный список отелей владельца. Без пагинации — ответ это массив, не {results, count, ...}.')
 class WidgetHotelListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetHotelSerializer
@@ -53,11 +55,13 @@ class WidgetHotelListView(generics.ListAPIView):
         return Hotel.objects.filter(user=owner, is_active=True)
 
 
+@extend_schema(description='Публичный список бронируемых единиц владельца. Без пагинации — ответ это массив, не {results, count, ...} (как и остальной /api/widget/, в отличие от /api/v1/).')
 class WidgetUnitListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetUnitSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = UnitFilter
+    pagination_class = None
 
     def get_queryset(self):
         owner = _get_owner(self.kwargs['public_key'])

@@ -3,7 +3,7 @@
 from django.contrib import admin
 from uploads.admin import UploadInline
 from .filters import UnitHotelFilter, UnitOwnerFilter
-from .models import Unit, UnitCategory, UnitService
+from .models import Unit, UnitCategory, UnitService, ManagerUnitAccess
 
 
 class UnitInline(admin.TabularInline):
@@ -79,3 +79,11 @@ class UnitServiceAdmin(admin.ModelAdmin):
         return obj.unit.user.username if obj.unit.user else '-'
 
     get_owner.short_description = 'Владелец'
+
+
+@admin.register(ManagerUnitAccess)
+class ManagerUnitAccessAdmin(admin.ModelAdmin):
+    list_display = ['id', 'manager', 'unit', 'created_at']
+    search_fields = ['manager__username', 'unit__name']
+    list_display_links = ['id']
+    autocomplete_fields = ['manager', 'unit']

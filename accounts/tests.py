@@ -411,3 +411,131 @@ class StaffManagerLimitTests(APITestCase):
             'username': 'mgr3', 'email': 'mgr3@test.local', 'password': 'TestPass123!'
         }, format='json')
         self.assertEqual(resp.status_code, 400)
+
+
+class ManagerLocationAccessTests(APITestCase):
+    """Гибкие права менеджера: по умолчанию доступ полный, ограничение — по отелям/юнитам."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+
+        self.trial = make_tariff('__test_location_access_trial__', is_trial=True, duration_days=7, price=0, max_managers=5)
+        self.owner = create_active_user('loc_owner', tariff=self.trial)
+        self.manager = create_manager_user(self.owner, 'loc_manager')
+
+        self.hotel_a = Hotel.objects.create(user=self.owner, name='Hotel A', address='A', city='C', country='C')
+        self.hotel_b = Hotel.objects.create(user=self.owner, name='Hotel B', address='A', city='C', country='C')
+        self.unit_a = Unit.objects.create(hotel=self.hotel_a, name='Room A', capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel_b, name='Room B', capacity=2)
+        self.standalone = Unit.objects.create(
+            owner=self.owner, name='Standalone', capacity=2, city='C', address='A', country='C'
+        )
+
+    def _as_manager(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.manager))
+
+    def _as_owner(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_default_manager_sees_everything(self):
+        self._as_manager()
+        hotel_ids = {h['id'] for h in self.client.get('/api/v1/hotels/').data['results']}
+        self.assertEqual(hotel_ids, {self.hotel_a.id, self.hotel_b.id})
+        unit_ids = {u['id'] for u in self.client.get('/api/v1/units/').data['results']}
+        self.assertEqual(unit_ids, {self.unit_a.id, self.unit_b.id, self.standalone.id})
+
+    def test_restricted_manager_sees_only_granted_hotel_and_its_units(self):
+        self.manager.restrict_to_assigned_locations = True
+        self.manager.save()
+        self._as_owner()
+        resp = self.client.post(f'/api/v1/staff/{self.manager.id}/set_hotel_access/', data={
+            'hotel_ids': [self.hotel_a.id]
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        self._as_manager()
+        hotel_ids = {h['id'] for h in self.client.get('/api/v1/hotels/').data['results']}
+        self.assertEqual(hotel_ids, {self.hotel_a.id})
+        unit_ids = {u['id'] for u in self.client.get('/api/v1/units/').data['results']}
+        self.assertEqual(unit_ids, {self.unit_a.id})
+
+    def test_restricted_manager_sees_only_granted_standalone_unit(self):
+        self.manager.restrict_to_assigned_locations = True
+        self.manager.save()
+        self._as_owner()
+        resp = self.client.post(f'/api/v1/staff/{self.manager.id}/set_unit_access/', data={
+            'unit_ids': [self.standalone.id]
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        self._as_manager()
+        unit_ids = {u['id'] for u in self.client.get('/api/v1/units/').data['results']}
+        self.assertEqual(unit_ids, {self.standalone.id})
+
+    def test_restricted_manager_without_any_grant_sees_nothing(self):
+        self.manager.restrict_to_assigned_locations = True
+        self.manager.save()
+        self._as_manager()
+        self.assertEqual(self.client.get('/api/v1/hotels/').data['count'], 0)
+        self.assertEqual(self.client.get('/api/v1/units/').data['count'], 0)
+
+    def test_restricted_manager_cannot_book_unit_without_access(self):
+        from accounts.testing_utils import make_rate_plan_with_price
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit_b, '2026-09-01', '2026-09-05', 1000)
+        self.manager.restrict_to_assigned_locations = True
+        self.manager.save()
+        self._as_owner()
+        self.client.post(f'/api/v1/staff/{self.manager.id}/set_hotel_access/', data={
+            'hotel_ids': [self.hotel_a.id]
+        }, format='json')
+
+        self._as_manager()
+        guest_id = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'locg@test.local', 'phone': '+1'
+        }, format='json').data['id']
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit_b.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_set_hotel_access_rejects_foreign_hotel(self):
+        other_owner = create_active_user('loc_other_owner', tariff=self.trial)
+        from hotels.models import Hotel
+        foreign_hotel = Hotel.objects.create(user=other_owner, name='Foreign', address='A', city='C', country='C')
+        self._as_owner()
+        resp = self.client.post(f'/api/v1/staff/{self.manager.id}/set_hotel_access/', data={
+            'hotel_ids': [foreign_hotel.id]
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_set_hotel_access_replaces_previous_grants(self):
+        self.manager.restrict_to_assigned_locations = True
+        self.manager.save()
+        self._as_owner()
+        self.client.post(f'/api/v1/staff/{self.manager.id}/set_hotel_access/', data={
+            'hotel_ids': [self.hotel_a.id, self.hotel_b.id]
+        }, format='json')
+        resp = self.client.post(f'/api/v1/staff/{self.manager.id}/set_hotel_access/', data={
+            'hotel_ids': [self.hotel_b.id]
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(set(resp.data['accessible_hotel_ids']), {self.hotel_b.id})
+
+    def test_manager_hotel_access_rejects_cross_owner_via_model(self):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from hotels.models import Hotel, ManagerHotelAccess
+        other_owner = create_active_user('loc_other_owner2', tariff=self.trial)
+        foreign_hotel = Hotel.objects.create(user=other_owner, name='Foreign2', address='A', city='C', country='C')
+        with self.assertRaises(DjangoValidationError):
+            ManagerHotelAccess.objects.create(manager=self.manager, hotel=foreign_hotel)
+
+    def test_owner_can_toggle_restriction_via_patch(self):
+        self._as_owner()
+        resp = self.client.patch(f'/api/v1/staff/{self.manager.id}/', data={
+            'restrict_to_assigned_locations': True
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.manager.refresh_from_db()
+        self.assertTrue(self.manager.restrict_to_assigned_locations)

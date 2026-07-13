@@ -99,3 +99,66 @@ class DashboardStatsTests(APITestCase):
         self.assertEqual(float(resp.data['revenue']['total_combined']), 5000.0)
         self.assertEqual(float(resp.data['revenue']['this_month_combined']), 5000.0)
         self.assertEqual(float(resp.data['revenue']['commission_from_manual_bookings']), 200.0)
+
+
+class DashboardOccupancyAndWarningsTests(APITestCase):
+    """stats: occupancy (% занятости) и warnings.unpriced_units (нет цены на ближайшие дни)."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('occupancy_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_occupancy_percent_reflects_partial_booking(self):
+        from datetime import date, timedelta
+        unit = Unit.objects.create(hotel=self.hotel, name='R1', capacity=2)
+        today = date.today()
+        rate_plan = make_rate_plan_with_price(self.user, unit, today, today + timedelta(days=10), 1000)
+        Booking.objects.create(
+            unit=unit, rate_plan=rate_plan, check_in=today, check_out=today + timedelta(days=2), guests_count=1
+        )
+
+        resp = self.client.get('/api/v1/dashboard/stats/?days=10')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        occupancy = resp.data['occupancy']
+        self.assertEqual(occupancy['horizon_days'], 10)
+        self.assertEqual(occupancy['total_unit_nights'], 10)  # 1 юнит * 10 дней
+        self.assertEqual(occupancy['occupied_unit_nights'], 2)
+        self.assertEqual(float(occupancy['percent']), 20.0)
+
+    def test_occupancy_zero_when_no_units(self):
+        resp = self.client.get('/api/v1/dashboard/stats/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(float(resp.data['occupancy']['percent']), 0.0)
+
+    def test_unpriced_unit_flagged_when_price_has_gap(self):
+        from datetime import date, timedelta
+        unit = Unit.objects.create(hotel=self.hotel, name='Gappy', capacity=2)
+        today = date.today()
+        # Цена есть только на первые 3 дня из 10 — остаток горизонта не покрыт.
+        make_rate_plan_with_price(self.user, unit, today, today + timedelta(days=3), 1000, available_front_desk=True)
+
+        resp = self.client.get('/api/v1/dashboard/stats/?days=10')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        unpriced_ids = {u['id'] for u in resp.data['warnings']['unpriced_units']}
+        self.assertIn(unit.id, unpriced_ids)
+
+    def test_fully_priced_unit_not_flagged(self):
+        from datetime import date, timedelta
+        unit = Unit.objects.create(hotel=self.hotel, name='FullyPriced', capacity=2)
+        today = date.today()
+        make_rate_plan_with_price(
+            self.user, unit, today, today + timedelta(days=10), 1000, available_front_desk=True
+        )
+
+        resp = self.client.get('/api/v1/dashboard/stats/?days=10')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        unpriced_ids = {u['id'] for u in resp.data['warnings']['unpriced_units']}
+        self.assertNotIn(unit.id, unpriced_ids)
+
+    def test_days_must_be_positive_integer(self):
+        resp = self.client.get('/api/v1/dashboard/stats/?days=0')
+        self.assertEqual(resp.status_code, 400)
+        resp = self.client.get('/api/v1/dashboard/stats/?days=abc')
+        self.assertEqual(resp.status_code, 400)

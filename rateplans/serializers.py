@@ -2,7 +2,10 @@
 
 from rest_framework import serializers
 from services.models import Service
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
+from .models import (
+    RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod,
+    set_price_period,
+)
 
 
 class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
@@ -88,6 +91,12 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
             return
         owner = user.effective_owner
         self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
+
+    def create(self, validated_data):
+        return set_price_period(
+            validated_data['rate_plan_unit'], validated_data['start_date'], validated_data['end_date'],
+            price=validated_data.get('price'),
+        )
 
 
 class RatePlanRestrictionSerializer(serializers.ModelSerializer):

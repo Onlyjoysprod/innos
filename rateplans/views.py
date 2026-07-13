@@ -1,5 +1,7 @@
 # rateplans/views.py
 
+from datetime import datetime
+
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, status
@@ -81,6 +83,36 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan_unit = get_object_or_404(RatePlanUnit, rate_plan=rate_plan, unit_id=unit_id)
         rate_plan_unit.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['get'])
+    def calendar(self, request, pk=None):
+        """
+        Календарь тарифа для единицы: цена + флаги ограничений + занятость
+        по дням за диапазон дат — чтобы фронт не собирал это вручную из 3
+        отдельных списков. Параметры (обязательны): unit_id, start_date,
+        end_date (YYYY-MM-DD).
+        """
+        rate_plan = self.get_object()
+        unit_id = request.query_params.get('unit_id')
+        start_date_str = request.query_params.get('start_date')
+        end_date_str = request.query_params.get('end_date')
+        if not (unit_id and start_date_str and end_date_str):
+            raise ValidationError({'detail': 'Необходимо указать unit_id, start_date и end_date'})
+
+        owner = request.user.effective_owner
+        unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
+        if not RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
+            raise ValidationError({'detail': 'Тариф не подключён к этой единице'})
+
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+        if end_date < start_date:
+            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+
+        return Response(rate_plan.get_calendar(unit, start_date, end_date))
 
 
 class RatePlanPeriodViewSet(viewsets.ModelViewSet):

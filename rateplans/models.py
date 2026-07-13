@@ -303,6 +303,61 @@ class RatePlan(models.Model):
         ).first()
         return period.price if period else None
 
+    def get_calendar(self, unit, start_date, end_date):
+        """
+        Календарь тарифа для единицы за диапазон [start_date, end_date]
+        (обе даты включительно): цена, флаги ограничений (RatePlanRestriction)
+        и занятость (Booking) на каждый день — одним запросом на каждую из
+        involved таблиц, а не по одному запросу на день (в отличие от
+        bookings.utils.find_unavailable_dates, который для длинного диапазона
+        дал бы N+1).
+        """
+        from bookings.models import Booking
+
+        periods = list(RatePlanPeriod.objects.filter(
+            rate_plan_unit__rate_plan=self, rate_plan_unit__unit=unit,
+            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
+        )) if self.price_mode == 'manual' else []
+
+        restrictions = list(RatePlanRestriction.objects.filter(
+            rate_plan_unit__rate_plan=self, rate_plan_unit__unit=unit,
+            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
+        ))
+
+        bookings = Booking.objects.filter(
+            unit=unit, status__in=['pending', 'confirmed', 'completed'],
+            check_in__lte=end_date, check_out__gt=start_date,
+        )
+        occupied_dates = set()
+        for booking in bookings:
+            day = booking.check_in
+            while day < booking.check_out:
+                if start_date <= day <= end_date:
+                    occupied_dates.add(day)
+                day += timedelta(days=1)
+
+        result = {}
+        current = start_date
+        while current <= end_date:
+            if self.price_mode == 'manual':
+                price_row = next((p for p in periods if p.start_date <= current <= p.end_date), None)
+                price = price_row.price if price_row else None
+            else:
+                # derived-тариф не имеет собственных RatePlanPeriod — цена
+                # считается рекурсивно через derived_from на каждый день.
+                price = self.get_price_for_unit_date(unit, current)
+            restriction_row = next((r for r in restrictions if r.start_date <= current <= r.end_date), None)
+            result[current.isoformat()] = {
+                'price': price,
+                'sales_closed': restriction_row.sales_closed if restriction_row else False,
+                'checkin_closed': restriction_row.checkin_closed if restriction_row else False,
+                'early_checkin_allowed': restriction_row.early_checkin_allowed if restriction_row else False,
+                'late_checkout_allowed': restriction_row.late_checkout_allowed if restriction_row else False,
+                'occupied': current in occupied_dates,
+            }
+            current += timedelta(days=1)
+        return result
+
     def calculate_early_checkin_fee(self, unit, check_in, hours=None):
         """
         Доплата за ранний заезд. Базовая суточная цена берётся за ночь
@@ -548,6 +603,49 @@ def ensure_default_restrictions(rate_plan_unit, start_date, end_date):
             RatePlanRestriction.objects.create(
                 rate_plan_unit=rate_plan_unit, start_date=gap_start, end_date=gap_end, **flags,
             )
+
+
+def set_price_period(rate_plan_unit, start_date, end_date, price=None):
+    """
+    Явное редактирование цены на диапазон (в т.ч. на 1 день). Тот же принцип,
+    что и у set_restriction ниже — обрезает/разбивает/удаляет пересекающиеся
+    существующие RatePlanPeriod так, чтобы диапазоны не пересекались, затем
+    создаёт новую строку для ровно [start_date, end_date] с переданной ценой.
+    Каждое затронутое сохранение идёт через обычный RatePlanPeriod.save(),
+    поэтому ensure_default_restrictions() срабатывает как обычно.
+    """
+    from django.db import transaction
+
+    with transaction.atomic():
+        overlapping = RatePlanPeriod.objects.select_for_update().filter(
+            rate_plan_unit=rate_plan_unit, start_date__lte=end_date, end_date__gte=start_date,
+        )
+        for row in overlapping:
+            starts_before = row.start_date < start_date
+            ends_after = row.end_date > end_date
+            if starts_before and ends_after:
+                # Новый диапазон целиком внутри строки — режем на левый и
+                # правый остаток, сохраняя исходную цену на обеих частях.
+                right_end = row.end_date
+                row.end_date = start_date - timedelta(days=1)
+                row.save()
+                RatePlanPeriod.objects.create(
+                    rate_plan_unit=rate_plan_unit,
+                    start_date=end_date + timedelta(days=1), end_date=right_end,
+                    price=row.price, is_active=row.is_active,
+                )
+            elif starts_before and not ends_after:
+                row.end_date = start_date - timedelta(days=1)
+                row.save()
+            elif ends_after and not starts_before:
+                row.start_date = end_date + timedelta(days=1)
+                row.save()
+            else:
+                row.delete()
+
+        return RatePlanPeriod.objects.create(
+            rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date, price=price,
+        )
 
 
 def set_restriction(rate_plan_unit, start_date, end_date, sales_closed=False, checkin_closed=False,

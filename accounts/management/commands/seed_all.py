@@ -18,7 +18,7 @@ class Command(BaseCommand):
     help = 'Seed all initial data for the application'
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.WARNING('🌱 Seeding all data...'))
+        self.stdout.write(self.style.WARNING('Seeding all data...'))
 
         # 1. Создаём тарифы
         self.seed_tariffs()
@@ -42,7 +42,7 @@ class Command(BaseCommand):
         # 6. Создаём тестовые платежи
         self.seed_test_payments()
 
-        self.stdout.write(self.style.SUCCESS('✅ All data seeded successfully!'))
+        self.stdout.write(self.style.SUCCESS('All data seeded successfully!'))
 
     def seed_tariffs(self):
         """Создание тарифов"""
@@ -136,11 +136,11 @@ class Command(BaseCommand):
             )
             if created:
                 created_count += 1
-                self.stdout.write(self.style.SUCCESS(f'  ✅ Tariff created: {tariff.name}'))
+                self.stdout.write(self.style.SUCCESS(f'  Tariff created: {tariff.name}'))
             else:
-                self.stdout.write(self.style.WARNING(f'  ⚠️ Tariff already exists: {tariff.name}'))
+                self.stdout.write(self.style.WARNING(f'  Tariff already exists: {tariff.name}'))
 
-        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} tariffs created'))
+        self.stdout.write(self.style.SUCCESS(f'  {created_count} tariffs created'))
 
     def seed_payment_providers(self):
         """Создание платёжных провайдеров"""
@@ -204,28 +204,42 @@ class Command(BaseCommand):
             )
             if created:
                 created_count += 1
-                self.stdout.write(self.style.SUCCESS(f'  ✅ PaymentProvider created: {provider.name}'))
+                self.stdout.write(self.style.SUCCESS(f'  PaymentProvider created: {provider.name}'))
             else:
-                self.stdout.write(self.style.WARNING(f'  ⚠️ PaymentProvider already exists: {provider.name}'))
+                self.stdout.write(self.style.WARNING(f'  PaymentProvider already exists: {provider.name}'))
 
-        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} payment providers created'))
+        self.stdout.write(self.style.SUCCESS(f'  {created_count} payment providers created'))
 
     def seed_sales_channels(self):
-        """Справочник каналов продаж (скелет — реальных интеграций пока нет)"""
+        """
+        Справочник каналов продаж — реальных интеграций пока нет ни у одного
+        (кроме тестового), но список должен показывать все возможные каналы,
+        а не только уже реализованные, чтобы фронт мог строить пикер каналов
+        заранее. is_active=True у всех — именно "показан в списке", а не
+        "интеграция готова"; при пустом handler_class get_handler()
+        (channels/handlers.py) сам подставляет TestChannelHandler-заглушку.
+        """
         channels_data = [
-            {'name': 'Яндекс.Путешествия', 'slug': 'yandex-travel', 'is_active': False, 'handler_class': ''},
+            {'name': 'Яндекс.Путешествия', 'slug': 'yandex-travel', 'is_active': True, 'handler_class': ''},
+            {'name': 'Booking.com', 'slug': 'booking-com', 'is_active': True, 'handler_class': ''},
+            {'name': 'Airbnb', 'slug': 'airbnb', 'is_active': True, 'handler_class': ''},
+            {'name': 'Островок', 'slug': 'ostrovok', 'is_active': True, 'handler_class': ''},
+            {'name': 'Суточно.ру', 'slug': 'sutochno', 'is_active': True, 'handler_class': ''},
+            {'name': '101 Отель', 'slug': '101-hotels', 'is_active': True, 'handler_class': ''},
             {'name': 'Тестовый канал', 'slug': 'test-channel', 'is_active': True,
              'handler_class': 'channels.handlers.TestChannelHandler'},
         ]
         created_count = 0
+        updated_count = 0
         for data in channels_data:
-            channel, created = SalesChannel.objects.get_or_create(slug=data['slug'], defaults=data)
+            channel, created = SalesChannel.objects.update_or_create(slug=data['slug'], defaults=data)
             if created:
                 created_count += 1
-                self.stdout.write(self.style.SUCCESS(f'  ✅ SalesChannel created: {channel.name}'))
+                self.stdout.write(self.style.SUCCESS(f'  SalesChannel created: {channel.name}'))
             else:
-                self.stdout.write(self.style.WARNING(f'  ⚠️ SalesChannel already exists: {channel.name}'))
-        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} sales channels created'))
+                updated_count += 1
+                self.stdout.write(self.style.WARNING(f'  SalesChannel updated: {channel.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  {created_count} sales channels created, {updated_count} updated'))
 
     def seed_superuser(self):
         """Создание суперпользователя"""
@@ -239,9 +253,9 @@ class Command(BaseCommand):
                 email=email,
                 password=password
             )
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Superuser created: {username} (password: {password})'))
+            self.stdout.write(self.style.SUCCESS(f'  Superuser created: {username} (password: {password})'))
         else:
-            self.stdout.write(self.style.WARNING(f'  ⚠️ Superuser already exists: {username}'))
+            self.stdout.write(self.style.WARNING(f'  Superuser already exists: {username}'))
 
     def seed_platform_commissions(self):
         """Создание справочника комиссий платформы"""
@@ -284,11 +298,11 @@ class Command(BaseCommand):
             )
             if created:
                 created_count += 1
-                self.stdout.write(self.style.SUCCESS(f'  ✅ PlatformCommission created: {commission.name}'))
+                self.stdout.write(self.style.SUCCESS(f'  PlatformCommission created: {commission.name}'))
             else:
-                self.stdout.write(self.style.WARNING(f'  ⚠️ PlatformCommission already exists: {commission.name}'))
+                self.stdout.write(self.style.WARNING(f'  PlatformCommission already exists: {commission.name}'))
 
-        self.stdout.write(self.style.SUCCESS(f'  📊 {created_count} platform commissions created'))
+        self.stdout.write(self.style.SUCCESS(f'  {created_count} platform commissions created'))
 
     def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data):
         """
@@ -307,7 +321,7 @@ class Command(BaseCommand):
             website=f'https://{city.lower()}-hotel.com',
             is_active=True
         )
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Hotel created: {hotel.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  Hotel created: {hotel.name}'))
 
         # Категория для демонстрации общих фото/видео на несколько
         # одинаковых номеров (use_shared_media) — сюда попадёт первый номер
@@ -318,9 +332,9 @@ class Command(BaseCommand):
             description='Номера с одинаковой отделкой и фотографиями',
             use_shared_media=True,
         )
-        self.stdout.write(self.style.SUCCESS(f'  ✅ UnitCategory created: {category.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  UnitCategory created: {category.name}'))
 
-        # Создаём единицы (номера)Ч
+        # Создаём единицы (номера)
         units = []
         rate_plans = []
         for i, unit_data in enumerate(units_data):
@@ -333,7 +347,7 @@ class Command(BaseCommand):
                 is_active=unit_data.get('is_available', True)
             )
             units.append(unit)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Unit created: {unit.name}'))
+            self.stdout.write(self.style.SUCCESS(f'  Unit created: {unit.name}'))
 
             # Добавляем гибкие цены через тарифный план (RatePlan) — цена
             # больше не задаётся напрямую на юнит, а через подключённый тариф.
@@ -358,7 +372,7 @@ class Command(BaseCommand):
                         is_active=True
                     )
                 self.stdout.write(self.style.SUCCESS(
-                    f'  ✅ RatePlan created: {rate_plan.name}'
+                    f'  RatePlan created: {rate_plan.name}'
                 ))
 
                 discount_plan = RatePlan.objects.create(
@@ -369,7 +383,7 @@ class Command(BaseCommand):
                 )
                 RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
                 self.stdout.write(self.style.SUCCESS(
-                    f'  ✅ RatePlan created: {discount_plan.name}'
+                    f'  RatePlan created: {discount_plan.name}'
                 ))
             rate_plans.append(rate_plan)
 
@@ -384,7 +398,7 @@ class Command(BaseCommand):
                 is_active=True
             )
             services.append(service)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
+            self.stdout.write(self.style.SUCCESS(f'  Service created: {service.name}'))
 
         # Привязываем услуги к единицам через UnitService
         for unit in units:
@@ -394,7 +408,7 @@ class Command(BaseCommand):
                     service=service,
                     is_available=True
                 )
-        self.stdout.write(self.style.SUCCESS('  ✅ Unit services linked successfully!'))
+        self.stdout.write(self.style.SUCCESS('  Unit services linked successfully!'))
 
         # Создаём гостей
         guests = []
@@ -408,7 +422,7 @@ class Command(BaseCommand):
                 comment=guest_data.get('comment', '')
             )
             guests.append(guest)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Guest created: {guest}'))
+            self.stdout.write(self.style.SUCCESS(f'  Guest created: {guest}'))
 
         # Создаём бронирование
         booking = Booking.objects.create(
@@ -442,7 +456,7 @@ class Command(BaseCommand):
         # Пересчитываем цену
         booking.save()
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ Booking created: {booking} (total: {booking.total_price} ₽)'
+            f'  Booking created: {booking} (total: {booking.total_price} ₽)'
         ))
 
         return hotel
@@ -469,7 +483,7 @@ class Command(BaseCommand):
             check_out_time='12:00:00',
             is_active=True
         )
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Standalone unit created: {unit.name}'))
+        self.stdout.write(self.style.SUCCESS(f'  Standalone unit created: {unit.name}'))
 
         # Добавляем сезонную цену через тарифный план
         rate_plan = RatePlan.objects.create(
@@ -485,7 +499,7 @@ class Command(BaseCommand):
             is_active=True
         )
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ RatePlan created: {rate_plan.name} (летний сезон)'
+            f'  RatePlan created: {rate_plan.name} (летний сезон)'
         ))
 
         discount_plan = RatePlan.objects.create(
@@ -496,7 +510,7 @@ class Command(BaseCommand):
         )
         RatePlanUnit.objects.create(rate_plan=discount_plan, unit=unit)
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ RatePlan created: {discount_plan.name}'
+            f'  RatePlan created: {discount_plan.name}'
         ))
 
         # Создаём услуги (без привязки, будут привязаны к единице через UnitService)
@@ -510,7 +524,7 @@ class Command(BaseCommand):
                 is_active=True
             )
             services.append(service)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Service created: {service.name}'))
+            self.stdout.write(self.style.SUCCESS(f'  Service created: {service.name}'))
 
         # Привязываем услуги к единице через UnitService
         for service in services:
@@ -519,7 +533,7 @@ class Command(BaseCommand):
                 service=service,
                 is_available=True
             )
-        self.stdout.write(self.style.SUCCESS('  ✅ Unit services linked successfully!'))
+        self.stdout.write(self.style.SUCCESS('  Unit services linked successfully!'))
 
         # Создаём гостей
         guests = []
@@ -533,7 +547,7 @@ class Command(BaseCommand):
                 comment=guest_data.get('comment', '')
             )
             guests.append(guest)
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Guest created: {guest}'))
+            self.stdout.write(self.style.SUCCESS(f'  Guest created: {guest}'))
 
         # Создаём бронирование
         booking = Booking.objects.create(
@@ -566,7 +580,7 @@ class Command(BaseCommand):
 
         booking.save()
         self.stdout.write(self.style.SUCCESS(
-            f'  ✅ Booking for standalone unit created: {booking} (total: {booking.total_price} ₽)'
+            f'  Booking for standalone unit created: {booking} (total: {booking.total_price} ₽)'
         ))
 
         return unit
@@ -575,19 +589,19 @@ class Command(BaseCommand):
         """Создание тестовых платежей"""
         user = User.objects.filter(username='test').first()
         if not user:
-            self.stdout.write(self.style.WARNING('  ⚠️ Test user not found, skipping payments'))
+            self.stdout.write(self.style.WARNING('  Test user not found, skipping payments'))
             return
 
         # Берём первого гостя и бронирование
         guest = Guest.objects.first()
         booking = Booking.objects.first()
         if not guest or not booking:
-            self.stdout.write(self.style.WARNING('  ⚠️ Guest or booking not found, skipping payments'))
+            self.stdout.write(self.style.WARNING('  Guest or booking not found, skipping payments'))
             return
 
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
         if not provider:
-            self.stdout.write(self.style.WARNING('  ⚠️ Payment provider not found, skipping payments'))
+            self.stdout.write(self.style.WARNING('  Payment provider not found, skipping payments'))
             return
 
         # 1. Тестовый платёж за бронирование (оплачен)
@@ -606,7 +620,7 @@ class Command(BaseCommand):
         )
         payment.calculate_commission()
         payment.save()
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Test payment created: {payment}'))
+        self.stdout.write(self.style.SUCCESS(f'  Test payment created: {payment}'))
 
         # 2. Тестовый платёж на пополнение баланса (оплачен)
         balance_payment = Payment.objects.create(
@@ -624,7 +638,7 @@ class Command(BaseCommand):
         )
         balance_payment.calculate_commission()
         balance_payment.save()
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Balance payment created: {balance_payment}'))
+        self.stdout.write(self.style.SUCCESS(f'  Balance payment created: {balance_payment}'))
 
         # 3. Платёж в статусе 'pending'
         pending_payment = Payment.objects.create(
@@ -641,7 +655,7 @@ class Command(BaseCommand):
         )
         pending_payment.calculate_commission()
         pending_payment.save()
-        self.stdout.write(self.style.SUCCESS(f'  ✅ Pending payment created: {pending_payment}'))
+        self.stdout.write(self.style.SUCCESS(f'  Pending payment created: {pending_payment}'))
 
     def seed_test_user_1(self):
         """Создание первого тестового пользователя с отелем и апартаментами"""
@@ -672,7 +686,7 @@ class Command(BaseCommand):
                 user.platform_commission = default_commission
                 user.save()
                 self.stdout.write(
-                    self.style.SUCCESS(f'  ✅ PlatformCommission assigned to {username}: {default_commission.name}'))
+                    self.style.SUCCESS(f'  PlatformCommission assigned to {username}: {default_commission.name}'))
 
             Transaction.objects.create(
                 user=user,
@@ -681,7 +695,7 @@ class Command(BaseCommand):
                 description='Начальный баланс для тестирования'
             )
 
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Test user created: {username} (password: {password})'))
+            self.stdout.write(self.style.SUCCESS(f'  Test user created: {username} (password: {password})'))
 
             # Создаём отель
             hotel_data = {
@@ -809,7 +823,7 @@ class Command(BaseCommand):
             self.create_standalone_unit_data(user, **standalone_unit_data)
 
         else:
-            self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))
+            self.stdout.write(self.style.WARNING(f'  Test user already exists: {username}'))
 
     def seed_test_user_2(self):
         """Создание второго тестового пользователя с отелем и апартаментами"""
@@ -841,7 +855,7 @@ class Command(BaseCommand):
                 description='Начальный баланс для тестирования'
             )
 
-            self.stdout.write(self.style.SUCCESS(f'  ✅ Test user created: {username} (password: {password})'))
+            self.stdout.write(self.style.SUCCESS(f'  Test user created: {username} (password: {password})'))
 
             # Создаём отель
             hotel_data = {
@@ -969,4 +983,4 @@ class Command(BaseCommand):
             self.create_standalone_unit_data(user, **standalone_unit_data)
 
         else:
-            self.stdout.write(self.style.WARNING(f'  ⚠️ Test user already exists: {username}'))
+            self.stdout.write(self.style.WARNING(f'  Test user already exists: {username}'))

@@ -235,3 +235,60 @@ def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):
         bookings = bookings.exclude(id=exclude_booking.id)
 
     return not bookings.exists()
+
+
+def get_units_without_full_price_coverage(units, start_date, end_date):
+    """
+    Из units — те, у которых НИ ОДИН активный тариф с available_front_desk=True
+    не покрывает без пробелов диапазон [start_date, end_date] (обе даты
+    включительно). Для дашборда — предупредить владельца, что скоро не будет
+    цены на какие-то даты, до того, как гость упрётся в отказ при брони.
+
+    Один bulk-запрос на каждую из RatePlanUnit/RatePlanPeriod вместо проверки
+    день-в-день на каждый юнит по отдельности (в отличие от find_unavailable_dates,
+    рассчитанной на один юнит/один тариф за раз — для дашборда по многим
+    юнитам это было бы N+1). Учитывает только price_mode='manual' тарифы —
+    у 'derived' тарифов нет собственных RatePlanPeriod, их покрытие зависит
+    от тарифа-источника и в этот bulk-запрос не разворачивается (сознательное
+    упрощение: юнит, продающийся только по derived-тарифу, может попасть в
+    список предупреждений, даже если фактически покрыт через источник).
+    """
+    from rateplans.models import RatePlanUnit, RatePlanPeriod
+
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        return units.none()
+
+    rpus = list(RatePlanUnit.objects.filter(
+        unit_id__in=unit_ids, rate_plan__is_active=True,
+        rate_plan__available_front_desk=True, rate_plan__price_mode='manual',
+    ).values('id', 'unit_id'))
+    rpu_to_unit = {r['id']: r['unit_id'] for r in rpus}
+
+    periods = RatePlanPeriod.objects.filter(
+        rate_plan_unit_id__in=list(rpu_to_unit.keys()),
+        start_date__lte=end_date, end_date__gte=start_date, is_active=True,
+    ).values('rate_plan_unit_id', 'start_date', 'end_date')
+
+    intervals_by_rpu = {}
+    for p in periods:
+        intervals_by_rpu.setdefault(p['rate_plan_unit_id'], []).append((p['start_date'], p['end_date']))
+
+    def is_fully_covered(intervals):
+        cursor = start_date
+        for interval_start, interval_end in sorted(intervals):
+            if interval_start > cursor:
+                return False
+            cursor = max(cursor, interval_end + timedelta(days=1))
+            if cursor > end_date:
+                return True
+        return cursor > end_date
+
+    covered_unit_ids = set()
+    for rpu_id, intervals in intervals_by_rpu.items():
+        unit_id = rpu_to_unit[rpu_id]
+        if unit_id not in covered_unit_ids and is_fully_covered(intervals):
+            covered_unit_ids.add(unit_id)
+
+    uncovered_ids = [uid for uid in unit_ids if uid not in covered_unit_ids]
+    return units.filter(id__in=uncovered_ids)

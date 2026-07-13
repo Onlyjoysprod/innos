@@ -8,6 +8,7 @@ from datetime import datetime
 
 from rest_framework import serializers
 
+from core.utils import absolute_media_url
 from bookings.models import Booking
 from hotels.models import Hotel
 from units.models import Unit
@@ -31,9 +32,9 @@ class WidgetHotelSerializer(serializers.ModelSerializer):
     def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()
         if main_media and main_media.file:
-            return main_media.file.url
+            return absolute_media_url(main_media.file)
         first_image = obj.uploads.filter(media_type='image').first()
-        return first_image.file.url if first_image and first_image.file else None
+        return absolute_media_url(first_image.file) if first_image and first_image.file else None
 
 
 class WidgetUnitSerializer(serializers.ModelSerializer):
@@ -72,9 +73,9 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         uploads = obj.get_effective_uploads()
         main_media = uploads.filter(is_main=True, media_type='image').first()
         if main_media and main_media.file:
-            return main_media.file.url
+            return absolute_media_url(main_media.file)
         first_image = uploads.filter(media_type='image').first()
-        return first_image.file.url if first_image and first_image.file else None
+        return absolute_media_url(first_image.file) if first_image and first_image.file else None
 
     def get_media_count(self, obj) -> int:
         return obj.get_effective_uploads().count()

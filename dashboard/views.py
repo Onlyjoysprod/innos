@@ -6,12 +6,10 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from datetime import datetime, timedelta
-from django.db.models import Prefetch, Q, Sum, Count
+from django.db.models import Sum, Count
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 
-from hotels.models import Hotel
-from units.models import Unit
 from services.models import Service
 from bookings.models import Booking
 from bookings.serializers import BookingSerializer
@@ -50,21 +48,21 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if end_date < start_date:
             raise ValidationError({'detail': 'end_date должен быть >= start_date'})
 
-        user = request.user.effective_owner
+        # get_accessible_units() уже учитывает ограниченный доступ менеджера
+        # (см. accounts.models.User.get_accessible_units) — группируем по
+        # юнитам, а не по отелям целиком, чтобы корректно показать и случай
+        # точечного доступа к одной единице внутри отеля, к которому у
+        # менеджера нет доступа на уровне всего отеля.
+        accessible_units = request.user.get_accessible_units().filter(is_active=True)
         result = {}
 
         # ---------- Отели и их единицы ----------
         if obj_type is None or obj_type == 'hotel':
-            hotels_qs = Hotel.objects.filter(user=user)
+            hotel_units_qs = accessible_units.filter(hotel__isnull=False).select_related('hotel')
             if hotel_id:
-                hotels_qs = hotels_qs.filter(id=hotel_id)
+                hotel_units_qs = hotel_units_qs.filter(hotel_id=hotel_id)
 
-            # Предварительно загружаем единицы (только активные)
-            hotels_qs = hotels_qs.prefetch_related(
-                Prefetch('units', queryset=Unit.objects.filter(is_active=True))
-            )
-
-            unit_ids = Unit.objects.filter(hotel__in=hotels_qs, is_active=True).values_list('id', flat=True)
+            unit_ids = list(hotel_units_qs.values_list('id', flat=True))
 
             bookings_unit = Booking.objects.filter(
                 unit_id__in=unit_ids,
@@ -77,30 +75,25 @@ class DashboardViewSet(viewsets.GenericViewSet):
             for b in bookings_unit:
                 bookings_by_unit.setdefault(b.unit_id, []).append(b)
 
-            hotel_data = []
-            for hotel in hotels_qs:
-                units_data = []
-                for unit in hotel.units.all():
-                    availability = self._compute_availability(
-                        bookings_by_unit.get(unit.id, []),
-                        start_date,
-                        end_date
-                    )
-                    units_data.append({
-                        'id': unit.id,
-                        'name': unit.name,
-                        'availability': availability
-                    })
-                hotel_data.append({
-                    'id': hotel.id,
-                    'name': hotel.name,
-                    'units': units_data
+            hotels_map = {}
+            for unit in hotel_units_qs:
+                hotel = unit.hotel
+                hotel_entry = hotels_map.setdefault(hotel.id, {'id': hotel.id, 'name': hotel.name, 'units': []})
+                availability = self._compute_availability(
+                    bookings_by_unit.get(unit.id, []),
+                    start_date,
+                    end_date
+                )
+                hotel_entry['units'].append({
+                    'id': unit.id,
+                    'name': unit.name,
+                    'availability': availability
                 })
-            result['hotels'] = hotel_data
+            result['hotels'] = list(hotels_map.values())
 
         # ---------- Самостоятельные единицы (без отеля) ----------
         if obj_type is None or obj_type == 'standalone':
-            standalone_qs = Unit.objects.filter(owner=user, hotel__isnull=True)
+            standalone_qs = accessible_units.filter(hotel__isnull=True)
 
             standalone_ids = standalone_qs.values_list('id', flat=True)
 
@@ -139,17 +132,30 @@ class DashboardViewSet(viewsets.GenericViewSet):
     def stats(self, request):
         """
         Общая сводка для владельца: статус подписки, счётчики объектов,
-        брони по статусам, выручка от гостей (без учёта оплаты подписки).
+        брони по статусам, выручка от гостей (без учёта оплаты подписки),
+        занятость и предупреждение о непроставленных ценах на ближайшие
+        days дней (по умолчанию 30).
         """
+        try:
+            horizon_days = int(request.query_params.get('days', 30))
+        except ValueError:
+            raise ValidationError({'detail': 'days должен быть целым числом'})
+        if horizon_days <= 0:
+            raise ValidationError({'detail': 'days должен быть положительным числом'})
+
         user = request.user.effective_owner
+        accessible_units = request.user.get_accessible_units()
 
         counts = {
-            'hotels': Hotel.objects.filter(user=user).count(),
-            'units': Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count(),
+            'hotels': request.user.get_accessible_hotels().count(),
+            'units': accessible_units.count(),
+            # Услуги владельца не привязаны к конкретному отелю/юниту напрямую
+            # (см. services.Service) — счётчик общий для аккаунта, без
+            # ограничения менеджера по отелям/юнитам.
             'services': Service.objects.filter(user=user).count(),
         }
 
-        bookings_qs = Booking.objects.filter(Q(unit__hotel__user=user) | Q(unit__owner=user))
+        bookings_qs = Booking.objects.filter(unit__in=accessible_units)
         counts_by_status = {
             row['status']: row['count']
             for row in bookings_qs.values('status').annotate(count=Count('id'))
@@ -206,6 +212,36 @@ class DashboardViewSet(viewsets.GenericViewSet):
         expires_at = user.subscription_expires_at
         days_remaining = max((expires_at - now).days, 0) if expires_at else None
 
+        # ---------- Занятость и предупреждение о непроставленных ценах ----------
+        today = now.date()
+        horizon_end = today + timedelta(days=horizon_days)  # исключая (как в upcoming/calendar)
+        active_units = accessible_units.filter(is_active=True)
+        unit_count = active_units.count()
+        total_unit_nights = unit_count * horizon_days
+
+        occupied_bookings = Booking.objects.filter(
+            unit__in=active_units, status__in=['pending', 'confirmed', 'completed'],
+            check_in__lt=horizon_end, check_out__gt=today,
+        )
+        occupied_unit_nights = sum(
+            (min(b.check_out, horizon_end) - max(b.check_in, today)).days for b in occupied_bookings
+        )
+        occupancy = {
+            'percent': round(occupied_unit_nights / total_unit_nights * 100, 1) if total_unit_nights else 0.0,
+            'occupied_unit_nights': occupied_unit_nights,
+            'total_unit_nights': total_unit_nights,
+            'horizon_days': horizon_days,
+        }
+
+        from bookings.utils import get_units_without_full_price_coverage
+        unpriced_units = get_units_without_full_price_coverage(
+            active_units, today, horizon_end - timedelta(days=1)
+        )
+        warnings = {
+            'unpriced_units': [{'id': u.id, 'name': u.name} for u in unpriced_units],
+            'horizon_days': horizon_days,
+        }
+
         data = {
             'subscription': {
                 'tariff': user.tariff.name if user.tariff else None,
@@ -218,6 +254,8 @@ class DashboardViewSet(viewsets.GenericViewSet):
             'counts': counts,
             'bookings': booking_counts,
             'revenue': revenue,
+            'occupancy': occupancy,
+            'warnings': warnings,
         }
         return Response(DashboardStatsSerializer(data).data)
 
@@ -235,12 +273,11 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if days <= 0:
             raise ValidationError({'detail': 'days должен быть положительным числом'})
 
-        user = request.user.effective_owner
         today = timezone.now().date()
         horizon = today + timedelta(days=days)
 
         bookings_qs = Booking.objects.filter(
-            Q(unit__hotel__user=user) | Q(unit__owner=user),
+            unit__in=request.user.get_accessible_units(),
             status__in=['pending', 'confirmed'],
         )
         check_ins = bookings_qs.filter(check_in__gte=today, check_in__lte=horizon).order_by('check_in')

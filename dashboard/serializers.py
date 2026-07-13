@@ -76,6 +76,29 @@ class RevenueSerializer(serializers.Serializer):
     commission_from_manual_bookings = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
+class OccupancySerializer(serializers.Serializer):
+    """Занятость доступных пользователю юнитов за ближайшее окно (horizon_days)."""
+    percent = serializers.FloatField()
+    occupied_unit_nights = serializers.IntegerField()
+    total_unit_nights = serializers.IntegerField()
+    horizon_days = serializers.IntegerField()
+
+
+class UnpricedUnitSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class DashboardWarningsSerializer(serializers.Serializer):
+    """
+    unpriced_units — юниты, у которых ни один активный тариф "от стойки" не
+    покрывает ценой весь горизонт (bookings.utils.get_units_without_full_price_coverage) —
+    сигнал владельцу проставить цены заранее, до того как гость упрётся в отказ.
+    """
+    unpriced_units = UnpricedUnitSerializer(many=True)
+    horizon_days = serializers.IntegerField()
+
+
 class DashboardStatsSerializer(serializers.Serializer):
     """Общая сводка для владельца: подписка, счётчики объектов, брони, выручка."""
     subscription = SubscriptionStatusSerializer()
@@ -83,6 +106,8 @@ class DashboardStatsSerializer(serializers.Serializer):
     counts = ResourceCountsSerializer()
     bookings = BookingCountsSerializer()
     revenue = RevenueSerializer()
+    occupancy = OccupancySerializer()
+    warnings = DashboardWarningsSerializer()
 
 
 class UpcomingBookingsSerializer(serializers.Serializer):

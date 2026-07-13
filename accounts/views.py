@@ -31,6 +31,7 @@ from .serializers import (
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
     CustomTokenObtainPairSerializer, ResendConfirmationSerializer, StaffCreateSerializer,
+    StaffSerializer,
 )
 import uuid
 from django.utils import timezone
@@ -190,12 +191,12 @@ class StaffViewSet(viewsets.ModelViewSet):
     это не самостоятельная регистрация, поэтому без email-подтверждения.
     """
     permission_classes = [IsAuthenticated, IsAccountOwner]
-    http_method_names = ['get', 'post', 'delete']
+    http_method_names = ['get', 'post', 'patch', 'delete']
 
     def get_serializer_class(self):
         if self.action == 'create':
             return StaffCreateSerializer
-        return UserSerializer
+        return StaffSerializer
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
@@ -213,6 +214,59 @@ class StaffViewSet(viewsets.ModelViewSet):
                               f'Максимум: {tariff.max_managers}.'
                 })
         serializer.save()
+
+    @action(detail=True, methods=['post'])
+    def set_hotel_access(self, request, pk=None):
+        """
+        Заменить полный список отелей, доступных менеджеру (только для
+        restrict_to_assigned_locations=True — иначе доступ и так полный).
+        Тело: {"hotel_ids": [1, 2, ...]}.
+        """
+        from hotels.models import Hotel, ManagerHotelAccess
+        manager = self.get_object()
+        hotel_ids = request.data.get('hotel_ids', [])
+        if not isinstance(hotel_ids, list):
+            raise ValidationError({'detail': 'hotel_ids должен быть списком'})
+
+        owner = request.user
+        hotels = Hotel.objects.filter(id__in=hotel_ids, user=owner)
+        if len(hotels) != len(set(hotel_ids)):
+            found_ids = set(hotels.values_list('id', flat=True))
+            missing = [hid for hid in hotel_ids if hid not in found_ids]
+            raise ValidationError({'detail': f'Отели с ID {missing} не найдены или не принадлежат вам'})
+
+        ManagerHotelAccess.objects.filter(manager=manager).delete()
+        ManagerHotelAccess.objects.bulk_create([
+            ManagerHotelAccess(manager=manager, hotel=hotel) for hotel in hotels
+        ])
+        return Response(StaffSerializer(manager).data)
+
+    @action(detail=True, methods=['post'])
+    def set_unit_access(self, request, pk=None):
+        """
+        Заменить полный список единиц, доступных менеджеру напрямую (для
+        самостоятельных единиц без отеля, либо точечно внутри отеля).
+        Тело: {"unit_ids": [1, 2, ...]}.
+        """
+        from django.db.models import Q
+        from units.models import Unit, ManagerUnitAccess
+        manager = self.get_object()
+        unit_ids = request.data.get('unit_ids', [])
+        if not isinstance(unit_ids, list):
+            raise ValidationError({'detail': 'unit_ids должен быть списком'})
+
+        owner = request.user
+        units = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), id__in=unit_ids)
+        if len(units) != len(set(unit_ids)):
+            found_ids = set(units.values_list('id', flat=True))
+            missing = [uid for uid in unit_ids if uid not in found_ids]
+            raise ValidationError({'detail': f'Единицы с ID {missing} не найдены или не принадлежат вам'})
+
+        ManagerUnitAccess.objects.filter(manager=manager).delete()
+        ManagerUnitAccess.objects.bulk_create([
+            ManagerUnitAccess(manager=manager, unit=unit) for unit in units
+        ])
+        return Response(StaffSerializer(manager).data)
 
 
 class CustomTokenObtainPairView(TokenObtainPairView):

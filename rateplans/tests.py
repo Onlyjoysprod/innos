@@ -2,11 +2,19 @@ from datetime import date, timedelta
 
 from django.core.exceptions import ValidationError
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import make_trial_tariff, create_active_user
 from hotels.models import Hotel
 from units.models import Unit
-from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod, set_restriction
+from .models import (
+    RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod,
+    set_restriction, set_price_period,
+)
+
+
+def auth_header(user):
+    return f'Bearer {RefreshToken.for_user(user).access_token}'
 
 
 class RatePlanPriceTests(APITestCase):
@@ -536,6 +544,70 @@ class RatePlanRestrictionSplittingTests(APITestCase):
             self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')
 
 
+class RatePlanCalendarApiTests(APITestCase):
+    """GET /rate-plans/{id}/calendar/ — цена + ограничения + занятость одним ответом."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('calendar_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P', early_checkin_enabled=True)
+        self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_requires_query_params(self):
+        resp = self.client.get(f'/api/v1/rate-plans/{self.plan.id}/calendar/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_rejects_unconnected_unit(self):
+        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', capacity=2)
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{self.plan.id}/calendar/'
+            f'?unit_id={other_unit.id}&start_date=2026-09-01&end_date=2026-09-05'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_returns_price_restrictions_and_occupancy_per_day(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_restriction(self.rpu, date(2026, 9, 5), date(2026, 9, 5), sales_closed=True)
+        from bookings.models import Booking
+        Booking.objects.create(
+            unit=self.unit, rate_plan=self.plan, check_in=date(2026, 9, 3), check_out=date(2026, 9, 4),
+            guests_count=1,
+        )
+
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{self.plan.id}/calendar/'
+            f'?unit_id={self.unit.id}&start_date=2026-09-01&end_date=2026-09-06'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        day1 = resp.data['2026-09-01']
+        self.assertEqual(float(day1['price']), 1000.0)
+        self.assertFalse(day1['sales_closed'])
+        self.assertTrue(day1['early_checkin_allowed'])
+        self.assertFalse(day1['occupied'])
+
+        self.assertTrue(resp.data['2026-09-03']['occupied'])
+        self.assertFalse(resp.data['2026-09-04']['occupied'])
+        self.assertTrue(resp.data['2026-09-05']['sales_closed'])
+
+    def test_derived_plan_price_computed_via_source(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        derived = RatePlan.objects.create(
+            owner=self.owner, name='Derived', price_mode='derived',
+            derived_from=self.plan, price_adjustment_percent=10,
+        )
+        RatePlanUnit.objects.create(rate_plan=derived, unit=self.unit)
+
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{derived.id}/calendar/'
+            f'?unit_id={self.unit.id}&start_date=2026-09-01&end_date=2026-09-02'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['2026-09-01']['price']), 900.0)
+
+
 class ManagerScopedRatePlanTests(APITestCase):
     """Ограничение доступа менеджера к тарифам при ручном создании брони."""
 
@@ -575,3 +647,89 @@ class ManagerScopedRatePlanTests(APITestCase):
         qs = self._rate_plan_queryset_for(self.owner)
         self.assertIn(self.open_plan, qs)
         self.assertIn(self.restricted_plan, qs)
+
+
+class RatePlanPeriodSplittingTests(APITestCase):
+    """set_price_period() — та же логика разбиения интервалов, что и у restrictions, но для цены."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('period_split_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P')
+        self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+
+    def _rows(self):
+        return list(RatePlanPeriod.objects.filter(rate_plan_unit=self.rpu).order_by('start_date'))
+
+    def test_on_empty_range_creates_one_row(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 5), price=1000)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].price, 1000)
+
+    def test_containing_existing_row_deletes_it(self):
+        set_price_period(self.rpu, date(2026, 9, 3), date(2026, 9, 5), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=2000)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 10)))
+        self.assertEqual(rows[0].price, 2000)
+
+    def test_inside_existing_row_splits_it(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 4), date(2026, 9, 6), price=2000)
+        rows = self._rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0].start_date, rows[0].end_date, rows[0].price), (date(2026, 9, 1), date(2026, 9, 3), 1000))
+        self.assertEqual((rows[1].start_date, rows[1].end_date, rows[1].price), (date(2026, 9, 4), date(2026, 9, 6), 2000))
+        self.assertEqual((rows[2].start_date, rows[2].end_date, rows[2].price), (date(2026, 9, 7), date(2026, 9, 10), 1000))
+
+    def test_overlapping_only_start_trims_existing_row(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 8, 25), date(2026, 9, 3), price=500)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date, rows[0].price), (date(2026, 8, 25), date(2026, 9, 3), 500))
+        self.assertEqual((rows[1].start_date, rows[1].end_date, rows[1].price), (date(2026, 9, 4), date(2026, 9, 10), 1000))
+
+    def test_overlapping_only_end_trims_existing_row(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 8), date(2026, 9, 15), price=500)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date, rows[0].price), (date(2026, 9, 1), date(2026, 9, 7), 1000))
+        self.assertEqual((rows[1].start_date, rows[1].end_date, rows[1].price), (date(2026, 9, 8), date(2026, 9, 15), 500))
+
+    def test_exact_match_replaces_row(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=2000)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].price, 2000)
+
+    def test_adjacent_non_overlapping_row_untouched(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 11), date(2026, 9, 15), price=2000)
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0].start_date, rows[0].end_date), (date(2026, 9, 1), date(2026, 9, 10)))
+        self.assertEqual((rows[1].start_date, rows[1].end_date), (date(2026, 9, 11), date(2026, 9, 15)))
+
+    def test_price_resolution_reflects_latest_split(self):
+        """Проверка через get_price_for_unit_date — не только сырые строки, но и реальный расчёт цены."""
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 4), date(2026, 9, 6), price=2000)
+        self.assertEqual(self.plan.get_price_for_unit_date(self.unit, date(2026, 9, 2)), 1000)
+        self.assertEqual(self.plan.get_price_for_unit_date(self.unit, date(2026, 9, 5)), 2000)
+        self.assertEqual(self.plan.get_price_for_unit_date(self.unit, date(2026, 9, 9)), 1000)
+
+    def test_no_overlaps_survive_a_sequence_of_writes(self):
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 20), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 5), date(2026, 9, 8), price=2000)
+        set_price_period(self.rpu, date(2026, 9, 15), date(2026, 9, 25), price=3000)
+        set_price_period(self.rpu, date(2026, 9, 3), date(2026, 9, 3), price=4000)
+        rows = self._rows()
+        for a, b in zip(rows, rows[1:]):
+            self.assertLess(a.end_date, b.start_date, f'overlap between {a} and {b}')

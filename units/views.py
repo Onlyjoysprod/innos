@@ -30,8 +30,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         user = self.request.user
         if user.is_superuser:
             return Unit.objects.all()
-        owner = user.effective_owner
-        return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
+        return user.get_accessible_units()
 
     def perform_create(self, serializer):
         user = self.request.user.effective_owner

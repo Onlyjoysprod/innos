@@ -3,6 +3,15 @@
 import os
 import sys
 
+# На Windows консоль по умолчанию использует локальную кодовую страницу
+# (напр. cp1251), которая не содержит ни эмодзи, ни даже знак ₽ — любой
+# print()/self.stdout.write() с такими символами падает с UnicodeEncodeError.
+# Принудительно переключаем stdout/stderr на UTF-8, чтобы не охотиться за
+# отдельными символами по всему проекту.
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
 
 def main():
     """Run administrative tasks."""
