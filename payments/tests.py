@@ -112,6 +112,31 @@ class BalanceTopUpTests(APITestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.balance, before + payment.amount_after_commission)
 
+    def test_no_commission_charged_even_with_nonzero_provider_and_platform_commission(self):
+        """Пополнение баланса — оплата владельца платформе напрямую, комиссии (эквайринга и платформы)
+        здесь неприменимы, как и у payment_type=subscription."""
+        from payments.models import PlatformCommission
+
+        provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_topup_provider_with_fee__',
+            defaults=dict(name='Topup Provider With Fee', config={}, is_active=True, is_default=False,
+                          commission_percent=Decimal('2.9'), commission_fixed=Decimal('30'), handler_class='')
+        )
+        provider = PaymentProvider.objects.get(slug='__test_topup_provider_with_fee__')
+        commission = PlatformCommission.objects.create(
+            name='__test_topup_platform_commission__', commission_percent=Decimal('5'), is_active=True,
+        )
+        self.user.platform_commission = commission
+        self.user.save()
+
+        payment = Payment.objects.create(
+            user=self.user, provider=provider, amount=Decimal('1000'), payment_type='balance',
+            status='created', customer_email=self.user.email,
+        )
+        payment.calculate_commission()
+        self.assertEqual(payment.commission, Decimal('0'))
+        self.assertEqual(payment.amount_after_commission, Decimal('1000'))
+
 
 class SubscriptionBalancePaymentTests(APITestCase):
     """Оплата/автопродление тарифа с баланса, когда средств достаточно."""
