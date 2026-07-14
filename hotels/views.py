@@ -3,6 +3,7 @@
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
+from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Hotel
 from .serializers import HotelSerializer
@@ -18,8 +19,9 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
     # Создание/изменение/удаление отеля — только владелец, не менеджер;
     # чтение доступно обоим (IsAccountOwner пропускает SAFE_METHODS).
     permission_classes = [IsAuthenticated, HasActiveSubscription, IsAccountOwner]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = HotelFilter
+    ordering_fields = ['name', 'star_rating', 'created_at']
 
     def get_queryset(self):
         if self.request.user.is_superuser:

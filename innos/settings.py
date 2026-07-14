@@ -282,6 +282,16 @@ SPECTACULAR_SETTINGS = {
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
+    # Одни и те же choices переиспользуются на нескольких полях (early_checkin_mode/
+    # late_checkout_mode; guarantee_prepayment_type появляется отдельно ещё и в
+    # Request/Response вариантах из-за COMPONENT_SPLIT_REQUEST) — без этого
+    # генератор схемы даёт им разные авто-имена (EarlyCheckinModeEnum vs
+    # LateCheckoutModeEnum и т.п.) для одного и того же набора значений, что
+    # плодит лишние дублирующиеся типы в авто-сгенерированном TS-клиенте.
+    'ENUM_NAME_OVERRIDES': {
+        'EarlyLateModeEnum': 'rateplans.models.EARLY_LATE_MODE_CHOICES',
+        'GuaranteePrepaymentTypeEnum': 'rateplans.models.GUARANTEE_PREPAYMENT_TYPE_CHOICES',
+    },
 }
 
 # Время жизни токенов. Дефолты — как было для разработки (длинные, для
@@ -290,6 +300,13 @@ SPECTACULAR_SETTINGS = {
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '1440'))),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '30'))),
+    # При каждом POST /token/refresh/ выдаётся новый refresh-токен, а
+    # использованный сразу попадает в blacklist (rest_framework_simplejwt.token_blacklist,
+    # уже подключён — им же пользуется LogoutView) — старый refresh больше
+    # не работает. Фронт должен сохранять refresh из каждого ответа
+    # /token/refresh/, а не хранить один и тот же токен всю сессию.
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
 }
 
 # Бэкенд аутентификации с поддержкой axes

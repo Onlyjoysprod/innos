@@ -882,3 +882,54 @@ class BookingExportCsvTests(APITestCase):
         self.assertEqual(resp['Content-Type'], 'text/csv')
         content = b''.join(resp.streaming_content) if resp.streaming else resp.content
         self.assertIn(self.unit.name.encode('utf-8'), content)
+
+
+class GuestSearchAndOrderingTests(APITestCase):
+    """Автокомплит гостей (search) и сортировка списков (?ordering=)."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('guest_search_user', tariff=self.trial)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        Guest.objects.create(
+            created_by=self.user, first_name='Алексей', last_name='Смирнов',
+            email='smirnov@test.local', phone='+79990001122',
+        )
+        Guest.objects.create(
+            created_by=self.user, first_name='Ольга', last_name='Иванова',
+            email='ivanova@test.local', phone='+79990003344',
+        )
+
+    def test_guest_search_by_last_name(self):
+        resp = self.client.get('/api/v1/guests/?search=Смирнов')
+        self.assertEqual(resp.status_code, 200)
+        names = [g['last_name'] for g in resp.data['results']]
+        self.assertEqual(names, ['Смирнов'])
+
+    def test_guest_search_by_email(self):
+        resp = self.client.get('/api/v1/guests/?search=ivanova')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 1)
+        self.assertEqual(resp.data['results'][0]['email'], 'ivanova@test.local')
+
+    def test_guest_ordering_by_last_name(self):
+        resp = self.client.get('/api/v1/guests/?ordering=last_name')
+        self.assertEqual(resp.status_code, 200)
+        names = [g['last_name'] for g in resp.data['results']]
+        self.assertEqual(names, ['Иванова', 'Смирнов'])
+
+    def test_booking_ordering_by_total_price(self):
+        hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        Booking.objects.create(
+            unit=unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 2),
+            guests_count=1, is_manual=True, total_price=5000, status='confirmed',
+        )
+        Booking.objects.create(
+            unit=unit, check_in=date(2026, 8, 3), check_out=date(2026, 8, 4),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+        resp = self.client.get('/api/v1/bookings/?ordering=total_price')
+        self.assertEqual(resp.status_code, 200)
+        prices = [float(b['total_price']) for b in resp.data['results']]
+        self.assertEqual(prices, [1000.0, 5000.0])

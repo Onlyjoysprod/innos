@@ -4,6 +4,7 @@ from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
+from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from core.permissions import IsAccountOwner
 from .models import Payment, PaymentProvider
@@ -16,8 +17,9 @@ class PaymentViewSet(viewsets.ModelViewSet):
     # но создавать/повторять/отменять/возвращать платежи не может —
     # IsAccountOwner пропускает только чтение для не-владельца.
     permission_classes = [permissions.IsAuthenticated, IsAccountOwner]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = PaymentFilter
+    ordering_fields = ['created_at', 'paid_at', 'amount', 'status']
 
     def get_serializer_class(self):
         if self.action == 'create':

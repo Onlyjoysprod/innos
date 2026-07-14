@@ -118,9 +118,11 @@ class LogoutBlacklistTests(APITestCase):
         self.assertEqual(token_resp.status_code, 200)
         access, refresh = token_resp.data['access'], token_resp.data['refresh']
 
-        # refresh ещё живой
+        # refresh ещё живой; ROTATE_REFRESH_TOKENS=True — использованный refresh
+        # сразу блокируется, дальше нужно использовать новый из ответа
         r = self.client.post('/api/v1/token/refresh/', data={'refresh': refresh}, format='json')
         self.assertEqual(r.status_code, 200)
+        refresh = r.data['refresh']
 
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
         logout_resp = self.client.post('/api/v1/logout/', data={'refresh': refresh}, format='json')
@@ -128,6 +130,25 @@ class LogoutBlacklistTests(APITestCase):
 
         r = self.client.post('/api/v1/token/refresh/', data={'refresh': refresh}, format='json')
         self.assertEqual(r.status_code, 401)
+
+    def test_refresh_token_rotates_and_old_one_is_rejected(self):
+        token_resp = self.client.post('/api/v1/token/', data={
+            'username': 'logoutuser', 'password': 'TestPass123!'
+        }, format='json')
+        old_refresh = token_resp.data['refresh']
+
+        first = self.client.post('/api/v1/token/refresh/', data={'refresh': old_refresh}, format='json')
+        self.assertEqual(first.status_code, 200)
+        self.assertIn('refresh', first.data)
+        self.assertNotEqual(first.data['refresh'], old_refresh)
+
+        # Старый refresh уже заблокирован ротацией — повторно использовать нельзя
+        second = self.client.post('/api/v1/token/refresh/', data={'refresh': old_refresh}, format='json')
+        self.assertEqual(second.status_code, 401)
+
+        # А новый — рабочий
+        third = self.client.post('/api/v1/token/refresh/', data={'refresh': first.data['refresh']}, format='json')
+        self.assertEqual(third.status_code, 200)
 
 
 class TariffSubscribeTests(APITestCase):

@@ -539,7 +539,14 @@ class PasswordResetRequestView(APIView):
         return Response({'detail': 'Ссылка для сброса отправлена на email'}, status=status.HTTP_200_OK)
 
 
-class PasswordResetConfirmView(APIView):
+class PasswordResetConfirmCheckView(APIView):
+    """
+    GET-проверка токена по ссылке из письма — отдельный класс от
+    PasswordResetConfirmView (POST), хотя раньше оба метода жили в одном
+    классе на двух разных путях: это давало коллизию operationId в
+    OpenAPI-схеме (один и тот же класс на двух путях с разным набором
+    методов) и мешало сгенерировать чистый typed-клиент на фронте.
+    """
     permission_classes = [permissions.AllowAny]
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
@@ -564,6 +571,10 @@ class PasswordResetConfirmView(APIView):
             {'valid': True, 'detail': 'Токен действителен. Отправьте POST с новым паролем.'},
             status=status.HTTP_200_OK
         )
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [permissions.AllowAny]
 
     @extend_schema(request=PasswordResetConfirmSerializer, responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):

@@ -66,7 +66,7 @@ class Hotel(models.Model):
         return self.name
 
     @property
-    def logo_url(self):
+    def logo_url(self) -> str | None:
         upload = self.uploads.filter(is_logo=True).first()
         return absolute_media_url(upload.file) if upload and upload.file else None
 

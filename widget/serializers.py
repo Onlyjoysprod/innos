@@ -263,6 +263,17 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         return booking
 
 
+class WidgetBookingPayRequestSerializer(serializers.Serializer):
+    """Тело запроса WidgetBookingPayView — задокументировано отдельно для OpenAPI-схемы."""
+    token = serializers.UUIDField(
+        required=False,
+        help_text='guest_access_token брони. Можно передать в query-параметре ?token= вместо тела.'
+    )
+    payment_type = serializers.ChoiceField(
+        choices=[('deposit', 'Предоплата'), ('full', 'Полная оплата')], required=False, default='full',
+    )
+
+
 class WidgetBookingResultSerializer(serializers.ModelSerializer):
     """Что видит гость по своей брони (по guest_access_token)."""
     unit_name = serializers.CharField(source='unit.name', read_only=True)

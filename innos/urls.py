@@ -9,8 +9,8 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
-                            PasswordResetRequestView, PasswordResetConfirmView, CustomTokenObtainPairView,
-                            LogoutView, ResendConfirmationView, StaffViewSet)
+                            PasswordResetRequestView, PasswordResetConfirmView, PasswordResetConfirmCheckView,
+                            CustomTokenObtainPairView, LogoutView, ResendConfirmationView, StaffViewSet)
 from hotels.views import HotelViewSet
 from units.views import UnitViewSet, UnitCategoryViewSet
 from services.views import ServiceViewSet
@@ -92,7 +92,7 @@ v1_patterns = [
     # Восстановление пароля
     path('password-reset/', PasswordResetRequestView.as_view(), name='password-reset'),
     # GET-проверка токена (со ссылкой из письма)
-    path('password-reset/confirm/<str:uidb64>/<str:token>/', PasswordResetConfirmView.as_view(),
+    path('password-reset/confirm/<str:uidb64>/<str:token>/', PasswordResetConfirmCheckView.as_view(),
          name='password-reset-confirm'),
     # POST-установка нового пароля (без параметров в URL)
     path('password-reset/confirm/', PasswordResetConfirmView.as_view(), name='password-reset-confirm-post'),

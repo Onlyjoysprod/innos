@@ -6,6 +6,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -23,8 +24,9 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = Unit.objects.none()
     serializer_class = UnitSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = UnitFilter
+    ordering_fields = ['name', 'capacity', 'created_at']
 
     def get_queryset(self):
         user = self.request.user
@@ -333,8 +335,9 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = UnitCategory.objects.none()
     serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['hotel', 'is_active']
+    ordering_fields = ['name', 'created_at']
 
     def get_queryset(self):
         user = self.request.user

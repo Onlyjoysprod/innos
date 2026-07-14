@@ -5,13 +5,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
     GuestSerializer, BookingSerializer,
     BookingGuestSerializer, BookingServiceSerializer, RecordManualPaymentSerializer,
 )
-from .filters_api import BookingFilter
+from .filters_api import BookingFilter, GuestFilter
 from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
@@ -24,7 +25,9 @@ class GuestViewSet(viewsets.ModelViewSet):
     queryset = Guest.objects.none()
     serializer_class = GuestSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_class = GuestFilter
+    ordering_fields = ['last_name', 'first_name', 'created_at']
 
     def get_queryset(self):
         user = self.request.user
@@ -43,8 +46,9 @@ class BookingViewSet(viewsets.ModelViewSet):
     queryset = Booking.objects.none()
     serializer_class = BookingSerializer
     permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = BookingFilter
+    ordering_fields = ['check_in', 'check_out', 'created_at', 'total_price', 'status']
 
     def get_queryset(self):
         user = self.request.user

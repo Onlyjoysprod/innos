@@ -19,11 +19,12 @@ from rest_framework.views import APIView
 
 from bookings.models import Booking
 from hotels.models import Hotel
+from payments.serializers import PaymentSerializer
 from units.filters_api import UnitFilter
 from units.models import Unit
 from .serializers import (
     WidgetHotelSerializer, WidgetUnitSerializer,
-    WidgetBookingCreateSerializer, WidgetBookingResultSerializer,
+    WidgetBookingCreateSerializer, WidgetBookingResultSerializer, WidgetBookingPayRequestSerializer,
 )
 from .throttles import WidgetBookingThrottle
 
@@ -48,6 +49,9 @@ def _get_widget_booking(public_key, pk, token):
 class WidgetHotelListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetHotelSerializer
+    # Только для генерации OpenAPI-схемы (там public_key недоступен) —
+    # в реальных запросах всегда переопределяется get_queryset() ниже.
+    queryset = Hotel.objects.none()
     pagination_class = None
 
     def get_queryset(self):
@@ -61,6 +65,9 @@ class WidgetUnitListView(generics.ListAPIView):
     serializer_class = WidgetUnitSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = UnitFilter
+    # Только для генерации OpenAPI-схемы (там public_key недоступен) —
+    # в реальных запросах всегда переопределяется get_queryset() ниже.
+    queryset = Unit.objects.none()
     pagination_class = None
 
     def get_queryset(self):
@@ -99,6 +106,10 @@ class WidgetBookingDetailView(APIView):
     """GET — гость смотрит статус своей брони по guest_access_token."""
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        description='Статус брони гостя. Параметр запроса: token (guest_access_token).',
+        responses=WidgetBookingResultSerializer,
+    )
     def get(self, request, public_key, pk):
         token = request.query_params.get('token')
         booking = _get_widget_booking(public_key, pk, token)
@@ -111,6 +122,7 @@ class WidgetBookingPayView(APIView):
     """POST — гость инициирует оплату своей брони по guest_access_token."""
     permission_classes = [AllowAny]
 
+    @extend_schema(request=WidgetBookingPayRequestSerializer, responses=PaymentSerializer)
     def post(self, request, public_key, pk):
         token = request.query_params.get('token') or request.data.get('token')
         booking = _get_widget_booking(public_key, pk, token)
@@ -121,7 +133,6 @@ class WidgetBookingPayView(APIView):
         if payment_type not in ['deposit', 'full']:
             raise ValidationError({'detail': 'payment_type должен быть deposit или full'})
 
-        from payments.serializers import PaymentSerializer
         from payments.services import create_widget_booking_payment
         payment = create_widget_booking_payment(booking, payment_type=payment_type)
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
