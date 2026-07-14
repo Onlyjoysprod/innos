@@ -14,12 +14,14 @@ __pycache__/
 
 # Django
 *.log
-db.sqlite3
+*.sqlite3
 media/
+staticfiles/
 
 # IDE
 .vscode/
 .idea/
+.DS_Store
 
 # Git
 *.orig
@@ -32,6 +34,17 @@ media/
 # Backup files
 *.backup
 *.bak
+
+# Секреты/сертификаты — не должны попадать в образ или в git
+*.pem
+*.key
+
+# Тесты/покрытие
+.coverage
+htmlcov/
+
+# Docker — локальные оверрайды docker-compose (у каждого разработчика свои)
+docker-compose.override.yml
 
 # claude code
 .claude/

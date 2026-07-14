@@ -109,5 +109,11 @@ urlpatterns = [
     path('api/v1/', include(v1_patterns)),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# Раньше отдавалось только при DEBUG=True — на проде (DEBUG=False) без
+# отдельного nginx/CDN перед медиа это означало 404 на все загруженные фото.
+# django.views.static.serve не самый быстрый способ отдавать файлы под
+# нагрузкой, но для MVP-деплоя (без отдельного nginx для /media/) это
+# сильно проще, чем требовать reverse-proxy с самого начала. Когда
+# трафика/файлов станет много — заменить на nginx location /media/ или
+# S3-совместимое хранилище с CDN, эндпоинты приложения менять не придётся.
+urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

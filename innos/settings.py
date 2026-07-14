@@ -23,6 +23,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('SECRET_KEY')
+if not SECRET_KEY:
+    # Без явной проверки отсутствие SECRET_KEY проявляется не сразу и не
+    # очевидной ошибкой (падает где-то в подписи сессии/JWT) — лучше
+    # остановиться сразу при старте с понятным сообщением.
+    raise RuntimeError('SECRET_KEY не задан — проверьте .env (см. .env.example)')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
@@ -94,6 +99,10 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    # Отдаёт /static/ прямо из Django-процесса (с кэш-заголовками и сжатием) —
+    # без отдельного nginx/CDN только под статику. Работает и при DEBUG=True
+    # (просто раздаёт файлы из STATIC_ROOT после collectstatic), и в проде.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -218,6 +227,19 @@ DATETIME_INPUT_FORMATS = [
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+# CompressedStaticFilesStorage (не ManifestStatic...) — сжимает файлы
+# (gzip/brotli), но не требует, чтобы каждая ссылка в шаблонах точно
+# резолвилась на этапе collectstatic — с манифест-версией сборка падает
+# на первом же отсутствующем/битом статическом файле.
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
+
 # Media files
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
@@ -231,6 +253,23 @@ CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True' if DEBUG els
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()
 ]
+
+# HTTPS/безопасность — на dev всегда False/0 (сайт по http), на проде за
+# реальным https включить через .env. SECURE_SSL_REDIRECT редиректит
+# http→https; включать только когда https уже реально работает (иначе
+# редирект-петля). SECURE_PROXY_SSL_HEADER нужен, если Django стоит за
+# nginx/другим reverse-proxy, который сам терминирует https и проксирует
+# на контейнер уже по http — без этого Django думает, что соединение
+# всегда http, и секьюрные cookie/редирект работают неправильно.
+SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'False') == 'True'
+SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', 'False') == 'True'
+CSRF_COOKIE_SECURE = os.getenv('CSRF_COOKIE_SECURE', 'False') == 'True'
+SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '0'))
+if SECURE_HSTS_SECONDS:
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Django REST Framework settings
 REST_FRAMEWORK = {
