@@ -107,6 +107,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price', 'status', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
+            'actual_check_in_at', 'actual_check_out_at',
             'paid_amount', 'amount_due',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data',
@@ -129,6 +130,9 @@ class BookingSerializer(serializers.ModelSerializer):
             # вручную нельзя (тариф сам определяет фикс/процент/почасовую доплату).
             'early_checkin_fee': {'read_only': True},
             'late_checkout_fee': {'read_only': True},
+            # Проставляются только через POST /bookings/{id}/check_in|check_out/.
+            'actual_check_in_at': {'read_only': True},
+            'actual_check_out_at': {'read_only': True},
         }
 
     def __init__(self, *args, **kwargs):

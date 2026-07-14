@@ -202,23 +202,95 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
-        """Подтвердить бронирование"""
+        """Подтвердить бронирование (только из статуса pending)"""
         booking = self.get_object()
-        booking.status = 'confirmed'
-        booking.save()
+        from .services import confirm_booking
+        confirm_booking(booking)
         notify_guest_booking_confirmed(booking)
         notify_owner_booking_confirmed(booking)
         return Response({'status': 'confirmed'})
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
-        """Отменить бронирование"""
+        """
+        Отменить бронирование (только из pending/confirmed). Для не ручных
+        броней сразу запускает автоматический возврат через эквайринг на
+        сумму preview['refund_via_platform'] — см. bookings.services.cancel_booking.
+        """
         booking = self.get_object()
-        booking.status = 'canceled'
-        booking.save()
+        from .services import cancel_booking
+        booking, preview, refunded_payments = cancel_booking(booking)
         notify_guest_booking_canceled(booking)
         notify_owner_booking_canceled(booking)
-        return Response({'status': 'canceled'})
+        preview = {k: v for k, v in preview.items() if k != 'penalty_on_platform'}
+        return Response({
+            'status': 'canceled',
+            **preview,
+            'refunded_payment_ids': [p.id for p in refunded_payments],
+        })
+
+    @action(detail=True, methods=['get'])
+    def cancellation_preview(self, request, pk=None):
+        """
+        Предпросмотр отмены — сколько вернётся автоматически через эквайринг
+        и сколько владелец должен вернуть гостю сам, без реальной отмены брони.
+        """
+        booking = self.get_object()
+        from .services import get_cancellation_preview
+        preview = {k: v for k, v in get_cancellation_preview(booking).items() if k != 'penalty_on_platform'}
+        return Response(preview)
+
+    @action(detail=True, methods=['post'])
+    def check_in(self, request, pk=None):
+        """Отметить фактическое заселение гостя (только для подтверждённой брони)."""
+        from django.utils import timezone
+        booking = self.get_object()
+        if booking.status != 'confirmed':
+            raise ValidationError({'detail': 'Заселить можно только подтверждённую бронь'})
+        if booking.actual_check_in_at:
+            raise ValidationError({'detail': 'Гость уже заселён'})
+        booking.actual_check_in_at = timezone.now()
+        booking.save()
+        return Response(BookingSerializer(booking, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def check_out(self, request, pk=None):
+        """Отметить фактическое выселение гостя и завершить бронь."""
+        from django.utils import timezone
+        booking = self.get_object()
+        if not booking.actual_check_in_at:
+            raise ValidationError({'detail': 'Гость ещё не заселён'})
+        if booking.actual_check_out_at:
+            raise ValidationError({'detail': 'Гость уже выселен'})
+        booking.actual_check_out_at = timezone.now()
+        booking.status = 'completed'
+        booking.save()
+        return Response(BookingSerializer(booking, context={'request': request}).data)
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """CSV-выгрузка броней с учётом текущих фильтров/прав (те же query-параметры, что и у списка)."""
+        import csv
+        from django.http import HttpResponse
+
+        queryset = self.filter_queryset(self.get_queryset()).select_related('unit', 'unit__hotel', 'guest')
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = 'attachment; filename="bookings.csv"'
+        response.write('﻿')
+        writer = csv.writer(response)
+        writer.writerow([
+            'ID', 'Объект', 'Гость', 'Заезд', 'Выезд', 'Статус',
+            'Сумма', 'Оплачено', 'Остаток', 'Создано',
+        ])
+        for booking in queryset:
+            writer.writerow([
+                booking.id, booking.unit.name,
+                booking.guest.get_full_name() if booking.guest else '',
+                booking.check_in, booking.check_out, booking.get_status_display(),
+                booking.total_price, booking.get_paid_amount(), booking.get_amount_due(),
+                booking.created_at,
+            ])
+        return response
 
     @action(detail=True, methods=['post'])
     def record_manual_payment(self, request, pk=None):

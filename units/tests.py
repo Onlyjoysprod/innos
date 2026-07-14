@@ -260,3 +260,31 @@ class UnitCheckinOptionsApiTests(APITestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.data['early_checkin']['available'])
+
+
+class UnitDuplicateTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('duplicate_unit_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Original', capacity=3, description='Desc')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_duplicate_copies_fields_with_copy_suffix(self):
+        resp = self.client.post(f'/api/v1/units/{self.unit.id}/duplicate/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['name'], 'Original (копия)')
+        self.assertEqual(resp.data['capacity'], 3)
+        self.assertNotEqual(resp.data['id'], self.unit.id)
+
+    def test_duplicate_accepts_custom_name(self):
+        resp = self.client.post(f'/api/v1/units/{self.unit.id}/duplicate/', {'name': 'Другое имя'})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['name'], 'Другое имя')
+
+    def test_duplicate_rejected_over_tariff_unit_limit(self):
+        limited_tariff = make_tariff('__test_duplicate_limit__', max_units=1)
+        self.user.tariff = limited_tariff
+        self.user.save()
+        resp = self.client.post(f'/api/v1/units/{self.unit.id}/duplicate/')
+        self.assertEqual(resp.status_code, 400)

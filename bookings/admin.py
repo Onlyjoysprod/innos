@@ -59,7 +59,7 @@ class BookingAdmin(admin.ModelAdmin):
         'comment'
     ]
     list_display_links = ['id']
-    readonly_fields = ['total_price', 'created_at', 'updated_at']
+    readonly_fields = ['total_price', 'actual_check_in_at', 'actual_check_out_at', 'created_at', 'updated_at']
     ordering = ['-created_at']
     inlines = [BookingGuestInline, BookingServiceInline]
     autocomplete_fields = ['guest', 'unit']
@@ -72,7 +72,7 @@ class BookingAdmin(admin.ModelAdmin):
             'fields': ('total_price',)
         }),
         ('Статус', {
-            'fields': ('status', 'comment')
+            'fields': ('status', 'actual_check_in_at', 'actual_check_out_at', 'comment')
         }),
         ('Системная информация', {
             'fields': ('created_at', 'updated_at'),

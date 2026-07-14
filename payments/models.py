@@ -250,7 +250,12 @@ class Payment(models.Model):
     )
     refund_amount = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Сумма возврата гостю',
-        help_text='amount - refund_penalty_amount, заполняется при возврате'
+        help_text='amount - refund_penalty_amount - refund_provider_fee_amount, заполняется при возврате'
+    )
+    refund_provider_fee_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Комиссия эквайринга при возврате',
+        help_text='Невозвратная комиссия провайдера (PaymentProvider.commission_percent/commission_fixed) '
+                   'от суммы платежа — удерживается отдельно от штрафа за отмену, заполняется при возврате'
     )
     payment_type = models.CharField(
         max_length=20,
@@ -411,28 +416,45 @@ class Payment(models.Model):
                 data={'payment_id': self.id},
             )
 
-    def process_refund(self):
+    def process_refund(self, penalty_amount=None):
         """
         Возвращает деньги гостю через провайдера, у которого была принята
         оплата. Деньги гостя не проходят через баланс платформы (симметрично
         тому, что mark_as_paid() их туда для deposit/full и не заводил),
         поэтому Transaction здесь не создаётся.
 
-        Штраф за отмену считается по правилам аннуляции тарифа брони
-        (bookings.utils.calculate_cancellation_penalty) на текущий момент —
-        и удерживается из суммы возврата (refund_amount = amount - penalty).
-        Без booking/rate_plan штраф — 0, возвращается вся сумма.
+        penalty_amount — штраф за отмену. Если не передан явно, считается по
+        правилам аннуляции тарифа брони (bookings.utils.calculate_cancellation_penalty)
+        на текущий момент — это старое поведение, для ручного возврата одного
+        платежа (POST /payments/{id}/refund/). Явно передаётся при оркестрации
+        возврата по всей брони сразу несколькими платежами
+        (bookings.services._refund_platform_payments) — там штраф на бронь
+        считается один раз и распределяется по платежам, а не пересчитывается
+        заново на каждый (иначе задвоился бы при 2+ платежах через сервис).
+
+        Комиссия эквайринга (PaymentProvider.commission_percent/commission_fixed —
+        та же, что уже списывается при оплате через Payment.calculate_commission())
+        не возвращается провайдером — удерживается из суммы возврата отдельно
+        от штрафа и сохраняется в refund_provider_fee_amount для отчётности.
         """
         from decimal import Decimal
         from .handlers import get_handler
 
-        penalty = Decimal('0')
-        if self.booking_id:
-            from bookings.utils import calculate_cancellation_penalty
-            penalty = calculate_cancellation_penalty(self.booking)
+        if penalty_amount is None:
+            penalty_amount = Decimal('0')
+            if self.booking_id:
+                from bookings.utils import calculate_cancellation_penalty
+                penalty_amount = min(calculate_cancellation_penalty(self.booking), self.amount)
 
-        self.refund_penalty_amount = penalty
-        self.refund_amount = max(self.amount - penalty, Decimal('0'))
+        provider_fee_amount = Decimal('0')
+        if self.provider_id:
+            provider_fee_amount = self.amount * (self.provider.commission_percent / 100) + self.provider.commission_fixed
+        # Штраф + комиссия эквайринга вместе не могут превышать сумму платежа.
+        provider_fee_amount = min(provider_fee_amount, max(self.amount - penalty_amount, Decimal('0')))
+
+        self.refund_penalty_amount = penalty_amount
+        self.refund_provider_fee_amount = provider_fee_amount
+        self.refund_amount = max(self.amount - penalty_amount - provider_fee_amount, Decimal('0'))
 
         get_handler(self.provider).refund_payment(self)
         self.status = 'refunded'

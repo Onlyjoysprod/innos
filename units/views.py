@@ -252,6 +252,35 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         from bookings.utils import get_early_late_checkin_options
         return Response(get_early_late_checkin_options(rate_plan, unit, check_in, check_out))
 
+    @action(detail=True, methods=['post'])
+    def duplicate(self, request, pk=None):
+        """
+        Копирует базовые характеристики единицы (название, вместимость,
+        описание и т.п.) в новую единицу — без фото и без тарифных
+        привязок (их нужно подключить отдельно, см. RatePlanViewSet.attach_unit).
+        Имя — с суффиксом «(копия)», можно переопределить через body {"name": "..."}.
+        """
+        unit = self.get_object()
+        user = request.user.effective_owner
+        tariff = user.tariff
+        if tariff:
+            unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
+            if unit_count >= tariff.max_units:
+                raise ValidationError({
+                    'detail': f'Вы достигли лимита бронируемых единиц по вашему тарифу "{tariff.name}". '
+                              f'Максимум: {tariff.max_units}.'
+                })
+
+        exclude = {'id', 'created_at', 'updated_at'}
+        data = {
+            f.name: getattr(unit, f.name)
+            for f in unit._meta.fields
+            if f.name not in exclude
+        }
+        data['name'] = request.data.get('name') or f'{unit.name} (копия)'
+        new_unit = Unit.objects.create(**data)
+        return Response(UnitSerializer(new_unit, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=['get'])
     def availability(self, request, pk=None):
         """
@@ -304,6 +333,8 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = UnitCategory.objects.none()
     serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['hotel', 'is_active']
 
     def get_queryset(self):
         user = self.request.user

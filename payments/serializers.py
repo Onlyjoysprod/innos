@@ -26,7 +26,8 @@ class PaymentSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'user', 'booking', 'tariff', 'provider', 'applied_commission',
             'amount', 'commission', 'amount_after_commission',
-            'price_adjustment_type', 'price_adjustment_value', 'base_amount', 'refund_penalty_amount', 'refund_amount',
+            'price_adjustment_type', 'price_adjustment_value', 'base_amount',
+            'refund_penalty_amount', 'refund_provider_fee_amount', 'refund_amount',
             'payment_type', 'status', 'external_id', 'external_status',
             'payment_url', 'payment_token', 'customer_email',
             'customer_name', 'customer_phone', 'metadata',
@@ -93,6 +94,12 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         if payment_type in ['deposit', 'full'] and not booking:
             raise serializers.ValidationError(
                 {"detail": "Для оплаты бронирования необходимо указать booking_id"}
+            )
+        if payment_type in ['deposit', 'full'] and booking and booking.is_manual:
+            raise serializers.ValidationError(
+                {"detail": "Для ручных броней оплата фиксируется через "
+                            "POST /bookings/{id}/record_manual_payment/, а не через этот эндпоинт — "
+                            "деньги по ручной брони не проходят через сервис/эквайринг"}
             )
         if payment_type != 'subscription' and not data.get('amount'):
             raise serializers.ValidationError({"detail": "Необходимо указать amount"})

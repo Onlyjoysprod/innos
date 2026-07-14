@@ -38,6 +38,29 @@ class PaymentViewSet(viewsets.ModelViewSet):
         payment = serializer.save()
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        """CSV-выгрузка платежей с учётом текущих фильтров/прав (те же query-параметры, что и у списка)."""
+        import csv
+        from django.http import HttpResponse
+
+        queryset = self.filter_queryset(self.get_queryset()).select_related('user', 'provider')
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = 'attachment; filename="payments.csv"'
+        response.write('﻿')
+        writer = csv.writer(response)
+        writer.writerow([
+            'ID', 'Пользователь', 'Тип', 'Статус', 'Сумма', 'Комиссия',
+            'Провайдер', 'Создан', 'Оплачен',
+        ])
+        for payment in queryset:
+            writer.writerow([
+                payment.id, str(payment.user), payment.get_payment_type_display(),
+                payment.get_status_display(), payment.amount, payment.commission,
+                payment.provider.name if payment.provider else '', payment.created_at, payment.paid_at,
+            ])
+        return response
+
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):
         """Повторно создать платёж у провайдера (если статус created или failed)."""

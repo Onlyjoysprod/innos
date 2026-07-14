@@ -1,0 +1,132 @@
+# bookings/services.py
+"""
+Смена статуса брони (подтверждение/отмена) и всё, что связано с расчётом
+возврата при отмене — по аналогии с payments/services.py.
+"""
+from decimal import Decimal
+
+from rest_framework.exceptions import ValidationError
+
+
+def get_cancellation_preview(booking) -> dict:
+    """
+    Полная раскладка «что будет при отмене прямо сейчас».
+
+    Бронь может быть оплачена двумя путями: через сервис (Payment с
+    payment_type in deposit/full, деньги реально у нас на счету через
+    эквайринг) и напрямую владельцу (payment_type=manual — наличные/перевод
+    в обход сервиса, см. payments.services.record_additional_manual_payment).
+    Штраф за отмену сначала «съедает» ручную часть (она и так у владельца на
+    руках, для её учёта не нужна реальная транзакция), остаток штрафа — уже
+    платёжную часть через сервис. На то, что в итоге возвращается через
+    сервис, дополнительно накладывается невозвратная комиссия эквайринга
+    (PaymentProvider.commission_percent/commission_fixed — та же, что и при
+    списании) — её не получает ни гость, ни владелец, это издержка транзакции.
+
+    Возвращает:
+    - total_paid / platform_paid / manual_paid — сколько оплачено всего /
+      через сервис / напрямую владельцу
+    - penalty_amount — штраф за отмену по правилам тарифа (capped по total_paid)
+    - acquiring_fee_amount — сколько потеряется на комиссии эквайринга
+    - refund_via_platform — сколько будет возвращено АВТОМАТИЧЕСКИ через эквайринг
+    - owner_settlement_amount — сколько владелец должен вернуть гостю САМ
+    - penalty_on_platform — служебное поле для cancel_booking(), не для фронта
+    """
+    from .utils import calculate_cancellation_penalty
+
+    platform_payments = list(
+        booking.payments.filter(status='paid', payment_type__in=['deposit', 'full']).order_by('created_at')
+    )
+    platform_paid = sum((p.amount for p in platform_payments), Decimal('0'))
+    manual_paid = booking.get_manual_paid_amount()
+    total_paid = platform_paid + manual_paid
+
+    penalty_amount = Decimal('0')
+    if booking.rate_plan_id:
+        penalty_amount = min(calculate_cancellation_penalty(booking), total_paid)
+
+    owner_settlement_amount = max(manual_paid - penalty_amount, Decimal('0'))
+    penalty_on_platform = max(penalty_amount - manual_paid, Decimal('0'))
+
+    # Тот же порядок платежей и та же формула, что и в реальном
+    # _refund_platform_payments()/Payment.process_refund() — preview 1-в-1
+    # совпадает с тем, что случится при реальной отмене.
+    remaining_penalty = penalty_on_platform
+    acquiring_fee_amount = Decimal('0')
+    refund_via_platform = Decimal('0')
+    for payment in platform_payments:
+        payment_penalty = min(remaining_penalty, payment.amount)
+        remaining_penalty -= payment_penalty
+        fee = Decimal('0')
+        if payment.provider_id:
+            fee = payment.amount * (payment.provider.commission_percent / 100) + payment.provider.commission_fixed
+        fee = min(fee, max(payment.amount - payment_penalty, Decimal('0')))
+        acquiring_fee_amount += fee
+        refund_via_platform += max(payment.amount - payment_penalty - fee, Decimal('0'))
+
+    return {
+        'total_paid': total_paid, 'platform_paid': platform_paid, 'manual_paid': manual_paid,
+        'penalty_amount': penalty_amount, 'acquiring_fee_amount': acquiring_fee_amount,
+        'refund_via_platform': refund_via_platform, 'owner_settlement_amount': owner_settlement_amount,
+        'penalty_on_platform': penalty_on_platform,
+    }
+
+
+def confirm_booking(booking):
+    """Переход pending → confirmed. Из любого другого статуса — ошибка."""
+    if booking.status != 'pending':
+        raise ValidationError({'detail': f'Нельзя подтвердить бронь в статусе «{booking.get_status_display()}»'})
+    booking.status = 'confirmed'
+    booking.save()
+    return booking
+
+
+def cancel_booking(booking):
+    """
+    Переход pending/confirmed → canceled. Из любого другого статуса — ошибка.
+
+    Если бронь не ручная (is_manual=False) — сразу запускает автоматический
+    возврат через существующую заглушку эквайринга (payments.handlers,
+    тот же механизм, что и у ручного POST /payments/{id}/refund/) по всем её
+    платежам через сервис, на сумму preview['refund_via_platform'].
+    Ручные брони (is_manual=True) никогда не запускают автовозврат — там
+    деньги не проходили через сервис, взаиморасчёт полностью на владельце.
+
+    Возвращает (booking, preview, refunded_payments).
+    """
+    if booking.status not in ('pending', 'confirmed'):
+        raise ValidationError({'detail': f'Нельзя отменить бронь в статусе «{booking.get_status_display()}»'})
+
+    preview = get_cancellation_preview(booking)
+
+    booking.status = 'canceled'
+    booking.save()
+
+    refunded_payments = []
+    if not booking.is_manual:
+        refunded_payments = _refund_platform_payments(booking, preview['penalty_on_platform'])
+
+    return booking, preview, refunded_payments
+
+
+def _refund_platform_payments(booking, penalty_on_platform):
+    """
+    Распределяет penalty_on_platform по платежам booking.payments
+    (payment_type in deposit/full, status=paid), по порядку created_at — тот
+    же порядок и та же логика распределения, что и в get_cancellation_preview
+    выше. На каждый платёж — своя доля штрафа, передаётся в
+    Payment.process_refund(penalty_amount=...) явно, чтобы штраф не
+    пересчитывался (и не задваивался) на каждый платёж по отдельности.
+    Комиссию эквайринга process_refund() считает сам.
+    """
+    payments = list(
+        booking.payments.filter(status='paid', payment_type__in=['deposit', 'full']).order_by('created_at')
+    )
+    remaining_penalty = penalty_on_platform
+    refunded = []
+    for payment in payments:
+        payment_penalty = min(remaining_penalty, payment.amount)
+        remaining_penalty -= payment_penalty
+        payment.process_refund(penalty_amount=payment_penalty)
+        refunded.append(payment)
+    return refunded

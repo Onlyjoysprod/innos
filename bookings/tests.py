@@ -1,5 +1,8 @@
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 
+from django.core.management import call_command
+from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -8,7 +11,8 @@ from accounts.testing_utils import (
 )
 from hotels.models import Hotel
 from units.models import Unit
-from bookings.models import Guest
+from bookings.models import Guest, Booking, BookingGuest
+from payments.models import Payment, PaymentProvider
 
 
 def auth_header(user):
@@ -594,3 +598,287 @@ class AdditionalServicesBookingApiTests(APITestCase):
             'additional_service_ids': [foreign_service.id],
         }, format='json')
         self.assertEqual(resp.status_code, 400)
+
+
+class BookingStateMachineTests(APITestCase):
+    """confirm/cancel — переходы разрешены только из ожидаемых статусов."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('state_machine_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=True, total_price=1000, status='pending',
+        )
+
+    def test_confirm_from_pending_succeeds(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')
+
+    def test_confirm_from_confirmed_rejected(self):
+        self.booking.status = 'confirmed'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_confirm_from_canceled_rejected(self):
+        self.booking.status = 'canceled'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_cancel_from_pending_succeeds(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'canceled')
+
+    def test_cancel_already_canceled_rejected(self):
+        self.booking.status = 'canceled'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_cancel_completed_rejected(self):
+        self.booking.status = 'completed'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 400)
+
+
+class BookingCancellationRefundTests(APITestCase):
+    """
+    Отмена брони: разделение денег «через сервис» / «напрямую владельцу»,
+    штраф за отмену, невозвратная комиссия эквайринга, отсутствие
+    автовозврата для ручных броней.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('cancel_refund_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        PaymentProvider.objects.get_or_create(
+            slug='__test_cancel_refund_provider__',
+            defaults=dict(name='Cancel Refund Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.provider = PaymentProvider.objects.get(slug='__test_cancel_refund_provider__')
+        PaymentProvider.objects.get_or_create(
+            slug='__test_cancel_refund_provider_free__',
+            defaults=dict(name='Cancel Refund Provider (no fee)', config={}, is_active=False, is_default=False,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.free_provider = PaymentProvider.objects.get(slug='__test_cancel_refund_provider_free__')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _non_manual_booking(self, penalty_type='fixed', penalty_amount=0, price=Decimal('3750')):
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, date(2026, 8, 1), date(2026, 8, 5), price,
+            cancellation_penalty_type=penalty_type, cancellation_penalty_amount=penalty_amount,
+        )
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='A', last_name='B', email='g@test.local', phone='+1'
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=False, status='confirmed',
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+        return booking
+
+    def _payment(self, booking, amount, payment_type, provider=None, paid_at=None):
+        return Payment.objects.create(
+            user=self.user, booking=booking, provider=provider,
+            amount=Decimal(amount), payment_type=payment_type, status='paid',
+            customer_email='g@test.local', paid_at=paid_at or timezone.now(),
+        )
+
+    def test_manual_booking_cancel_never_auto_refunds(self):
+        booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=True, total_price=Decimal('15000'), status='confirmed',
+        )
+        manual_payment = self._payment(booking, '15000', 'manual', provider=None)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['refund_via_platform']), 0.0)
+        self.assertEqual(float(resp.data['owner_settlement_amount']), 15000.0)
+        self.assertEqual(resp.data['refunded_payment_ids'], [])
+
+        manual_payment.refresh_from_db()
+        self.assertEqual(manual_payment.status, 'paid')  # не тронут — это не наша транзакция
+
+    def test_single_platform_payment_refunded_minus_acquiring_fee(self):
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
+        payment = self._payment(booking, '5000', 'deposit', provider=self.provider)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['penalty_amount']), 0.0)
+        self.assertEqual(float(resp.data['acquiring_fee_amount']), 100.0)  # 2% от 5000
+        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertEqual(float(resp.data['owner_settlement_amount']), 0.0)
+        self.assertEqual(resp.data['refunded_payment_ids'], [payment.id])
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(payment.refund_penalty_amount, 0)
+        self.assertEqual(payment.refund_provider_fee_amount, 100)
+        self.assertEqual(payment.refund_amount, 4900)
+
+    def test_deposit_plus_topup_penalty_not_doubled(self):
+        """Два платежа через сервис по одной брони — штраф применяется один раз на бронь, не на каждый платёж."""
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=3000, price=Decimal('3750'))
+        deposit = self._payment(
+            booking, '5000', 'deposit', provider=self.free_provider,
+            paid_at=timezone.now() - timedelta(minutes=10),
+        )
+        topup = self._payment(booking, '10000', 'full', provider=self.free_provider)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        # total_paid=15000, штраф=3000 (капается по total_paid, тут не капается) →
+        # refund_via_platform=12000, а не 15000-3000-3000=9000 (задвоенный штраф)
+        self.assertEqual(float(resp.data['refund_via_platform']), 12000.0)
+
+        deposit.refresh_from_db()
+        topup.refresh_from_db()
+        self.assertEqual(deposit.status, 'refunded')
+        self.assertEqual(topup.status, 'refunded')
+        # Штраф целиком ушёл в первый (более ранний) платёж
+        self.assertEqual(deposit.refund_amount, 2000)
+        self.assertEqual(topup.refund_amount, 10000)
+
+    def test_deposit_plus_manual_cash_topup_owner_settlement(self):
+        """Пример из ТЗ: депозит 5000 через сервис + 10000 наличными — при отмене без штрафа гость
+        должен получить назад 4900 через эквайринг, а 10000 наличными владелец возвращает сам."""
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
+        deposit = self._payment(booking, '5000', 'deposit', provider=self.provider)
+        cash = self._payment(booking, '10000', 'manual', provider=None)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['acquiring_fee_amount']), 100.0)
+        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertEqual(float(resp.data['owner_settlement_amount']), 10000.0)
+
+        cash.refresh_from_db()
+        self.assertEqual(cash.status, 'paid')  # наличные — не наша транзакция, не трогаем
+
+    def test_penalty_larger_than_manual_eats_into_platform_amount(self):
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=5000)
+        deposit = self._payment(booking, '5000', 'deposit', provider=self.free_provider)
+        cash = self._payment(booking, '3000', 'manual', provider=None)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['owner_settlement_amount']), 0.0)  # штраф съел все наличные
+        self.assertEqual(float(resp.data['refund_via_platform']), 3000.0)  # и ещё 2000 из депозита
+
+    def test_cancellation_preview_does_not_mutate_state(self):
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
+        payment = self._payment(booking, '5000', 'deposit', provider=self.provider)
+
+        resp = self.client.get(f'/api/v1/bookings/{booking.id}/cancellation_preview/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertNotIn('penalty_on_platform', resp.data)
+
+        booking.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(booking.status, 'confirmed')
+        self.assertEqual(payment.status, 'paid')
+
+
+class BookingCheckInCheckOutTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('checkinout_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+
+    def test_check_in_requires_confirmed_status(self):
+        self.booking.status = 'pending'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_check_in_then_check_out_completes_booking(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['actual_check_in_at'])
+
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['actual_check_out_at'])
+        self.assertEqual(resp.data['status'], 'completed')
+
+    def test_double_check_in_rejected(self):
+        self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_check_out_requires_check_in_first(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 400)
+
+
+class CompletePastBookingsCommandTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('complete_cmd_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+
+    def _booking(self, check_out, status):
+        return Booking.objects.create(
+            unit=self.unit, check_in=check_out - timedelta(days=2), check_out=check_out,
+            guests_count=1, is_manual=True, total_price=1000, status=status,
+        )
+
+    def test_confirmed_past_booking_completed(self):
+        today = timezone.now().date()
+        past = self._booking(today - timedelta(days=1), 'confirmed')
+        future = self._booking(today + timedelta(days=5), 'confirmed')
+        pending_past = self._booking(today - timedelta(days=1), 'pending')
+
+        call_command('complete_past_bookings')
+
+        past.refresh_from_db()
+        future.refresh_from_db()
+        pending_past.refresh_from_db()
+        self.assertEqual(past.status, 'completed')
+        self.assertEqual(future.status, 'confirmed')
+        self.assertEqual(pending_past.status, 'pending')  # pending не трогаем
+
+
+class BookingExportCsvTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('export_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+
+    def test_export_returns_csv(self):
+        resp = self.client.get('/api/v1/bookings/export/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'text/csv')
+        content = b''.join(resp.streaming_content) if resp.streaming else resp.content
+        self.assertIn(self.unit.name.encode('utf-8'), content)

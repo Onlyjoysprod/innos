@@ -584,3 +584,139 @@ class RecordAdditionalManualPaymentTests(APITestCase):
         )
         with self.assertRaises(ValidationError):
             record_additional_manual_payment(self.booking)
+
+
+class ProcessRefundAcquiringFeeTests(APITestCase):
+    """Payment.process_refund() — штраф явным параметром + невозвратная комиссия эквайринга."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+        from accounts.testing_utils import make_rate_plan_with_price
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('refund_fee_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            cancellation_penalty_type='fixed', cancellation_penalty_amount=0,
+        )
+        self.booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan, source='widget',
+            check_in='2026-09-01', check_out='2026-09-05', guests_count=1,
+        )
+        PaymentProvider.objects.get_or_create(
+            slug='__test_refund_fee_provider__',
+            defaults=dict(name='Refund Fee Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.provider = PaymentProvider.objects.get(slug='__test_refund_fee_provider__')
+        PaymentProvider.objects.get_or_create(
+            slug='__test_refund_zero_fee_provider__',
+            defaults=dict(name='Refund Zero Fee Provider', config={}, is_active=True, is_default=False,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.zero_fee_provider = PaymentProvider.objects.get(slug='__test_refund_zero_fee_provider__')
+
+    def test_explicit_penalty_amount_used_as_is(self):
+        """penalty_amount передан явно — не пересчитывается по правилам тарифа (penalty=0 у тарифа)."""
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund(penalty_amount=Decimal('1500'))
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(payment.refund_penalty_amount, Decimal('1500'))
+        self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))
+        self.assertEqual(payment.refund_amount, Decimal('2500'))
+
+    def test_default_recomputes_penalty_from_tariff(self):
+        """penalty_amount=None (старое поведение) — считает по правилам тарифа брони (тут 0)."""
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund()
+        self.assertEqual(payment.refund_penalty_amount, Decimal('0'))
+        self.assertEqual(payment.refund_amount, Decimal('4000'))
+
+    def test_acquiring_fee_deducted_from_refund(self):
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund(penalty_amount=Decimal('0'))
+        self.assertEqual(payment.refund_provider_fee_amount, Decimal('80'))  # 2% от 4000
+        self.assertEqual(payment.refund_amount, Decimal('3920'))
+
+    def test_penalty_plus_fee_never_exceed_amount(self):
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=Decimal('100'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund(penalty_amount=Decimal('100'))
+        self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))  # штраф уже съел всё
+        self.assertEqual(payment.refund_amount, Decimal('0'))
+
+
+class PaymentCreateSerializerManualBookingGuardTests(APITestCase):
+    """PaymentCreateSerializer отклоняет deposit/full для ручных броней — деньги должны идти мимо сервиса."""
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('manual_guard_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.manual_booking = Booking.objects.create(
+            unit=self.unit, is_manual=True, total_price=1000,
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+        PaymentProvider.objects.get_or_create(
+            slug='__test_manual_guard_provider__',
+            defaults=dict(name='Manual Guard Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_deposit_for_manual_booking_rejected(self):
+        resp = self.client.post('/api/v1/payments/', data={
+            'booking_id': self.manual_booking.id, 'payment_type': 'deposit',
+            'amount': '500', 'customer_email': 'g@test.local',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_full_for_manual_booking_rejected(self):
+        resp = self.client.post('/api/v1/payments/', data={
+            'booking_id': self.manual_booking.id, 'payment_type': 'full',
+            'amount': '1000', 'customer_email': 'g@test.local',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+
+class PaymentExportTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('payment_export_user', tariff=self.trial)
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_export_provider__',
+            defaults=dict(name='Export Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+        )
+        Payment.objects.create(
+            user=self.user, provider=self.provider, amount=100, payment_type='balance',
+            status='paid', customer_email=self.user.email,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_export_returns_csv(self):
+        resp = self.client.get('/api/v1/payments/export/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'text/csv')
+        content = b''.join(resp.streaming_content) if resp.streaming else resp.content
+        self.assertIn(str(self.user).encode('utf-8'), content)

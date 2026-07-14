@@ -106,6 +106,113 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan_unit.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=True, methods=['post'])
+    def set_prices(self, request, pk=None):
+        """
+        Массово задать цену на период сразу для всех (или выбранных) единиц
+        тарифа — по одному вызову set_price_period() на каждый подключённый
+        RatePlanUnit, вместо N ручных запросов к /rate-plan-periods/.
+        Тело: {"start_date", "end_date", "price", "unit_ids": [опционально]}.
+        """
+        rate_plan = self.get_object()
+        start_date_str = request.data.get('start_date')
+        end_date_str = request.data.get('end_date')
+        price = request.data.get('price')
+        unit_ids = request.data.get('unit_ids')
+        if not (start_date_str and end_date_str and price is not None):
+            raise ValidationError({'detail': 'Необходимо указать start_date, end_date и price'})
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+        if end_date < start_date:
+            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+
+        rpu_qs = RatePlanUnit.objects.filter(rate_plan=rate_plan)
+        if unit_ids:
+            rpu_qs = rpu_qs.filter(unit_id__in=unit_ids)
+        if not rpu_qs.exists():
+            raise ValidationError({'detail': 'У тарифа нет подключённых единиц' + (
+                ' с указанными unit_ids' if unit_ids else ''
+            )})
+
+        from decimal import Decimal, InvalidOperation
+        from .models import set_price_period
+        try:
+            price = Decimal(str(price))
+        except InvalidOperation:
+            raise ValidationError({'detail': 'price должен быть числом'})
+
+        periods = [set_price_period(rpu, start_date, end_date, price=price) for rpu in rpu_qs]
+        return Response(RatePlanPeriodSerializer(periods, many=True).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def set_restrictions(self, request, pk=None):
+        """
+        Массово задать флаги ограничений на период сразу для всех (или
+        выбранных) единиц тарифа — по одному вызову set_restriction() на
+        каждый подключённый RatePlanUnit. Тело: {"start_date", "end_date",
+        "sales_closed"?, "checkin_closed"?, "early_checkin_allowed"?,
+        "late_checkout_allowed"?, "unit_ids"? (опционально)}.
+        """
+        rate_plan = self.get_object()
+        start_date_str = request.data.get('start_date')
+        end_date_str = request.data.get('end_date')
+        unit_ids = request.data.get('unit_ids')
+        if not (start_date_str and end_date_str):
+            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+        if end_date < start_date:
+            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+
+        rpu_qs = RatePlanUnit.objects.filter(rate_plan=rate_plan)
+        if unit_ids:
+            rpu_qs = rpu_qs.filter(unit_id__in=unit_ids)
+        if not rpu_qs.exists():
+            raise ValidationError({'detail': 'У тарифа нет подключённых единиц' + (
+                ' с указанными unit_ids' if unit_ids else ''
+            )})
+
+        from .models import set_restriction
+        restrictions = [
+            set_restriction(
+                rpu, start_date, end_date,
+                sales_closed=request.data.get('sales_closed', False),
+                checkin_closed=request.data.get('checkin_closed', False),
+                early_checkin_allowed=request.data.get('early_checkin_allowed', False),
+                late_checkout_allowed=request.data.get('late_checkout_allowed', False),
+            )
+            for rpu in rpu_qs
+        ]
+        return Response(RatePlanRestrictionSerializer(restrictions, many=True).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def duplicate(self, request, pk=None):
+        """
+        Копирует настройки тарифа (цены/скидки, гарантия, штрафы за отмену,
+        релиз-период и т.п.) в новый тариф с тем же владельцем — без
+        привязанных единиц и без периодов цен/ограничений (их нужно
+        подключить и задать отдельно, см. attach_unit/attach_hotel/attach_category
+        и set_prices/set_restrictions). Имя нового тарифа — с суффиксом
+        «(копия)», можно переопределить через body {"name": "..."}.
+        """
+        rate_plan = self.get_object()
+        exclude = {'id', 'owner', 'created_at', 'updated_at'}
+        data = {
+            f.name: getattr(rate_plan, f.name)
+            for f in rate_plan._meta.fields
+            if f.name not in exclude
+        }
+        data['name'] = request.data.get('name') or f'{rate_plan.name} (копия)'
+        new_plan = RatePlan.objects.create(owner=rate_plan.owner, **data)
+        new_plan.allowed_managers.set(rate_plan.allowed_managers.all())
+        return Response(RatePlanSerializer(new_plan).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=['get'])
     def calendar(self, request, pk=None):
         """

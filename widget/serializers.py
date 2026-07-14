@@ -266,10 +266,18 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
 class WidgetBookingResultSerializer(serializers.ModelSerializer):
     """Что видит гость по своей брони (по guest_access_token)."""
     unit_name = serializers.CharField(source='unit.name', read_only=True)
+    paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
+    amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
 
     class Meta:
         model = Booking
         fields = [
             'id', 'guest_access_token', 'unit_name', 'check_in', 'check_out',
-            'guests_count', 'total_price', 'status', 'created_at'
+            'guests_count', 'total_price', 'status', 'paid_amount', 'amount_due', 'created_at'
         ]
+
+    def get_paid_amount(self, obj) -> str:
+        return str(obj.get_paid_amount())
+
+    def get_amount_due(self, obj) -> str:
+        return str(obj.get_amount_due())

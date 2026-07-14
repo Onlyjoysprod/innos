@@ -917,3 +917,114 @@ class GuaranteeAmountCalculationTests(APITestCase):
         # 33% от 1000 = 330, округление до 100 -> 300
         amount = plan.calculate_guarantee_amount(self.unit, date(2026, 9, 1), Decimal('1000'))
         self.assertEqual(amount, Decimal('300.00'))
+
+
+class RatePlanBulkSetPricesTests(APITestCase):
+    """set_prices — массовая простановка цены на период сразу для всех/выбранных единиц тарифа."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('bulk_prices_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P', price_mode='manual')
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_a)
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_b)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_set_prices_applies_to_all_connected_units(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(len(resp.data), 2)
+        for unit in (self.unit_a, self.unit_b):
+            rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=unit)
+            period = RatePlanPeriod.objects.get(rate_plan_unit=rpu)
+            self.assertEqual(period.price, Decimal('1500'))
+
+    def test_set_prices_applies_to_selected_units_only(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+            'unit_ids': [self.unit_a.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(len(resp.data), 1)
+        rpu_b = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit_b)
+        self.assertFalse(RatePlanPeriod.objects.filter(rate_plan_unit=rpu_b).exists())
+
+    def test_set_prices_rejected_without_connected_units(self):
+        empty_plan = RatePlan.objects.create(owner=self.owner, name='Empty')
+        resp = self.client.post(f'/api/v1/rate-plans/{empty_plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+
+class RatePlanBulkSetRestrictionsTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('bulk_restrictions_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
+        self.plan = RatePlan.objects.create(owner=self.owner, name='P', price_mode='manual')
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_a)
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_b)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_set_restrictions_applies_to_all_connected_units(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_restrictions/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'sales_closed': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(len(resp.data), 2)
+        for unit in (self.unit_a, self.unit_b):
+            rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=unit)
+            restriction = RatePlanRestriction.objects.get(
+                rate_plan_unit=rpu, start_date=date(2026, 9, 1), end_date=date(2026, 9, 10)
+            )
+            self.assertTrue(restriction.sales_closed)
+
+
+class RatePlanDuplicateTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('duplicate_plan_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
+        self.manager = create_active_user('duplicate_plan_manager', tariff=self.trial)
+        self.plan = RatePlan.objects.create(
+            owner=self.owner, name='Стандартный', cancellation_penalty_type='percent',
+            cancellation_penalty_percent=Decimal('50'), restrict_to_managers=True,
+        )
+        self.plan.allowed_managers.set([self.manager])
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
+        RatePlanPeriod.objects.create(
+            rate_plan_unit=RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit),
+            start_date=date(2026, 9, 1), end_date=date(2026, 9, 10), price=1000,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_duplicate_copies_config_fields(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/duplicate/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['name'], 'Стандартный (копия)')
+        self.assertEqual(resp.data['cancellation_penalty_type'], 'percent')
+        self.assertEqual(float(resp.data['cancellation_penalty_percent']), 50.0)
+
+        new_plan = RatePlan.objects.get(id=resp.data['id'])
+        self.assertEqual(new_plan.owner, self.owner)
+        self.assertEqual(list(new_plan.allowed_managers.all()), [self.manager])
+
+    def test_duplicate_does_not_copy_units_or_periods(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/duplicate/')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        new_plan = RatePlan.objects.get(id=resp.data['id'])
+        self.assertFalse(RatePlanUnit.objects.filter(rate_plan=new_plan).exists())
+
+    def test_duplicate_accepts_custom_name(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/duplicate/', {'name': 'Особый тариф'})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['name'], 'Особый тариф')

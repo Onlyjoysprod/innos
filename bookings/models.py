@@ -124,6 +124,15 @@ class Booking(models.Model):
                    'гостю без авторизации посмотреть/оплатить свою бронь'
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='Статус')
+    actual_check_in_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Фактическое время заезда',
+        help_text='Проставляется через POST /bookings/{id}/check_in/ — отметка ресепшена, '
+                   'что гость физически заселился'
+    )
+    actual_check_out_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Фактическое время выезда',
+        help_text='Проставляется через POST /bookings/{id}/check_out/ — переводит бронь в completed'
+    )
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -192,6 +201,22 @@ class Booking(models.Model):
         from django.db.models import Sum
         return self.payments.filter(
             status='paid', payment_type__in=['deposit', 'full', 'manual']
+        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+
+    def get_platform_paid_amount(self):
+        """Оплачено через сервис (эквайринг, payment_type in deposit/full) — реально у нас на счету."""
+        from decimal import Decimal
+        from django.db.models import Sum
+        return self.payments.filter(
+            status='paid', payment_type__in=['deposit', 'full']
+        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+
+    def get_manual_paid_amount(self):
+        """Оплачено владельцу напрямую (мимо сервиса) — наличные/перевод в обход эквайринга."""
+        from decimal import Decimal
+        from django.db.models import Sum
+        return self.payments.filter(
+            status='paid', payment_type='manual'
         ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
 
     def get_amount_due(self):
