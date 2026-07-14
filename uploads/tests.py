@@ -250,3 +250,14 @@ class DeleteCleanupTests(UploadsTestCase):
     def test_avatar_path_uses_real_user_id(self):
         upload = Upload.objects.create(user=self.user, file=self._image(), media_type='image')
         self.assertIn(f'users/{self.user.id}/avatars/{self.user.id}/', upload.file.name.replace('\\', '/'))
+
+
+class UploadLimitsEndpointTests(UploadsTestCase):
+    def test_limits_match_model_constants(self):
+        resp = self.client.get('/api/v1/uploads/limits/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['allowed_extensions'], Upload.ALLOWED_EXTENSIONS)
+        self.assertEqual(resp.data['max_file_size_mb'], Upload.MAX_FILE_SIZE_MB)
+        self.assertEqual(resp.data['max_uploads_per_object'], Upload.MAX_UPLOADS_PER_OBJECT)
+        self.assertEqual(resp.data['max_avatar_per_user'], Upload.MAX_AVATAR_PER_USER)
+        self.assertEqual(resp.data['max_logo_per_object'], Upload.MAX_LOGO_PER_OBJECT)

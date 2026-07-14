@@ -97,6 +97,9 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # До corsheaders — у /api/widget/ отдельная, всегда открытая CORS-политика
+    # (см. core/middleware.py), не зависящая от CORS_ALLOW_ALL_ORIGINS ниже.
+    'core.middleware.WidgetCorsMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     # Отдаёт /static/ прямо из Django-процесса (с кэш-заголовками и сжатием) —
@@ -253,6 +256,12 @@ CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True' if DEBUG els
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()
 ]
+# /api/widget/ намеренно исключён из-под этой политики — у него своя,
+# всегда открытая (см. core.middleware.WidgetCorsMiddleware, отрабатывает
+# раньше CorsMiddleware). Иначе на проде, где CORS_ALLOWED_ORIGINS сужен до
+# домена React-админки, виджет бронирования перестал бы грузиться на любом
+# стороннем сайте отеля, для встраивания на которых он и создан.
+CORS_URLS_REGEX = r'^/api/(?!widget/).*'
 
 # HTTPS/безопасность — на dev всегда False/0 (сайт по http), на проде за
 # реальным https включить через .env. SECURE_SSL_REDIRECT редиректит

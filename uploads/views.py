@@ -36,6 +36,23 @@ class UploadViewSet(viewsets.ModelViewSet):
         ).distinct()
 
     @action(detail=False, methods=['get'])
+    def limits(self, request):
+        """
+        Лимиты загрузки (расширения/размер/количество) — чтобы фронт мог
+        провалидировать файл до отправки и показать понятную подсказку, не
+        дожидаясь ответа 400 от сервера. Те же значения, что реально
+        проверяются в Upload.clean()/_validate_file_size() — единый
+        источник правды, см. uploads/models.py.
+        """
+        return Response({
+            'allowed_extensions': Upload.ALLOWED_EXTENSIONS,
+            'max_file_size_mb': Upload.MAX_FILE_SIZE_MB,
+            'max_uploads_per_object': Upload.MAX_UPLOADS_PER_OBJECT,
+            'max_avatar_per_user': Upload.MAX_AVATAR_PER_USER,
+            'max_logo_per_object': Upload.MAX_LOGO_PER_OBJECT,
+        })
+
+    @action(detail=False, methods=['get'])
     def by_object(self, request):
         """
         Получить медиа по object_id и object_type
