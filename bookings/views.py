@@ -108,6 +108,16 @@ class BookingViewSet(viewsets.ModelViewSet):
                     'detail': 'Гость уже добавлен к этому бронированию'
                 })
 
+        from .utils import validate_occupancy
+        current_adults = booking.booking_guests.filter(child_age__isnull=True).count()
+        current_children = booking.booking_guests.filter(child_age__isnull=False).count()
+        is_child = child_age is not None
+        validate_occupancy(
+            booking.unit,
+            adults_count=current_adults + (0 if is_child else 1),
+            children_count=current_children + (1 if is_child else 0),
+        )
+
         booking_guest = BookingGuest.objects.create(
             booking=booking,
             guest=guest,

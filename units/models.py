@@ -33,7 +33,14 @@ class Unit(models.Model):
 
     name = models.CharField(max_length=255, verbose_name='Название')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
-    capacity = models.PositiveIntegerField(default=1, verbose_name='Вместимость (человек)')
+    adult_capacity = models.PositiveIntegerField(
+        default=1, verbose_name='Вместимость взрослых мест',
+        help_text='Универсальные места — их может занять как взрослый, так и ребёнок'
+    )
+    child_capacity = models.PositiveIntegerField(
+        default=0, verbose_name='Вместимость детских мест',
+        help_text='Только для детей (BookingGuest.child_age) — взрослый гость такое место занять не может'
+    )
     area = models.DecimalField(max_digits=6, decimal_places=1, null=True, blank=True, verbose_name='Площадь (м²)')
     floor = models.IntegerField(null=True, blank=True, verbose_name='Этаж')
     is_active = models.BooleanField(default=True, verbose_name='Активна')
@@ -78,13 +85,10 @@ class Unit(models.Model):
     # наследования Unit → UnitCategory → Hotel → User (см.
     # bookings.utils.get_effective_child_settings), доступная юниту
     # независимо от того, привязан он к отелю или самостоятельный.
-    child_free_age_limit = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Дети до скольки лет (включительно) бесплатно',
-        help_text='Пусто — наследовать с категории/отеля/профиля владельца. '
-                   '0 — бесплатное размещение явно отключено здесь.'
-    )
     child_price_age_from = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)'
+        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)',
+        help_text='Пусто — наследовать с категории/отеля/профиля владельца. Младше этого '
+                   'возраста — бесплатно. 0 — бесплатного размещения нет, детская цена с рождения.'
     )
     child_price_age_to = models.PositiveSmallIntegerField(
         null=True, blank=True, verbose_name='Детская цена — возраст до (лет, включительно)'
@@ -120,6 +124,10 @@ class Unit(models.Model):
         """
         return self.hotel.user if self.hotel_id else self.owner
 
+    @property
+    def total_capacity(self):
+        return self.adult_capacity + self.child_capacity
+
     def get_effective(self, field_name):
         """Значение поля с учётом наследования от отеля (для единиц отеля)."""
         if self.hotel_id:
@@ -154,7 +162,7 @@ class Unit(models.Model):
                     f'для единицы отеля значение всегда берётся у отеля'
                 )
         from core.utils import validate_child_age_settings
-        validate_child_age_settings(self.child_free_age_limit, self.child_price_age_from, self.child_price_age_to)
+        validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -204,12 +212,10 @@ class UnitCategory(models.Model):
 
     # Дети — переопределяет Hotel для юнитов этой категории, если задано
     # (пусто — наследуется дальше, см. bookings.utils.get_effective_child_settings).
-    child_free_age_limit = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Дети до скольки лет (включительно) бесплатно',
-        help_text='Пусто — наследовать с отеля. 0 — бесплатное размещение явно отключено здесь.'
-    )
     child_price_age_from = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)'
+        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)',
+        help_text='Пусто — наследовать с отеля. Младше этого возраста — бесплатно. '
+                   '0 — бесплатного размещения нет, детская цена с рождения.'
     )
     child_price_age_to = models.PositiveSmallIntegerField(
         null=True, blank=True, verbose_name='Детская цена — возраст до (лет, включительно)'
@@ -229,7 +235,7 @@ class UnitCategory(models.Model):
 
     def clean(self):
         from core.utils import validate_child_age_settings
-        validate_child_age_settings(self.child_free_age_limit, self.child_price_age_from, self.child_price_age_to)
+        validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
 
 
 class UnitService(models.Model):

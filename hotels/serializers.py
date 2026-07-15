@@ -18,7 +18,7 @@ class HotelSerializer(serializers.ModelSerializer):
             'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
             'phone', 'email', 'country', 'postal_code', 'city', 'address',
             'city_latin', 'address_latin', 'latitude', 'longitude',
-            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'child_price_age_from', 'child_price_age_to',
             'is_active', 'created_at', 'updated_at',
             'logo_url', 'main_image', 'media_count', 'media_url'
         ]
@@ -26,10 +26,9 @@ class HotelSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         from core.utils import validate_child_age_settings
-        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
-        validate_child_age_settings(free_limit, age_from, age_to)
+        validate_child_age_settings(age_from, age_to)
         return data
 
     def get_main_image(self, obj) -> str | None:

@@ -372,7 +372,7 @@ class Command(BaseCommand):
                 category=category if i == 0 else None,
                 name=unit_data['name'],
                 description=unit_data['description'],
-                capacity=unit_data['capacity'],
+                adult_capacity=unit_data['adult_capacity'],
                 is_active=unit_data.get('is_available', True)
             )
             units.append(unit)
@@ -474,7 +474,7 @@ class Command(BaseCommand):
 
         return hotel
 
-    def create_standalone_unit_data(self, user, unit_name, city, base_price, capacity, services_data, guests_data,
+    def create_standalone_unit_data(self, user, unit_name, city, base_price, adult_capacity, services_data, guests_data,
                                      booking_data, standard_plan, discount_plan):
         """
         Вспомогательный метод для создания самостоятельной единицы (без отеля) с данными
@@ -488,7 +488,7 @@ class Command(BaseCommand):
             address=f'ул. {city}, д. 5',
             city=city,
             country='Россия',
-            capacity=capacity,
+            adult_capacity=adult_capacity,
             timezone='Europe/Moscow',
             currency='RUB',
             language='ru',
@@ -710,7 +710,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Президентский люкс',
                         'description': 'Роскошный номер с панорамным видом на Кремль',
-                        'capacity': 4,
+                        'adult_capacity': 4,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 8, 31), 'price': 35000},
                             {'start_date': date(2026, 12, 20), 'end_date': date(2026, 1, 10), 'price': 45000},
@@ -719,7 +719,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Делюкс',
                         'description': 'Просторный номер с видом на город',
-                        'capacity': 2,
+                        'adult_capacity': 2,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 8, 31), 'price': 20000},
                         ]
@@ -727,7 +727,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Стандарт',
                         'description': 'Уютный номер для комфортного отдыха',
-                        'capacity': 2,
+                        'adult_capacity': 2,
                     },
                 ],
                 'services_data': [
@@ -781,7 +781,7 @@ class Command(BaseCommand):
                 'unit_name': 'Апартаменты на Тверской',
                 'city': 'Москва',
                 'base_price': 10000,
-                'capacity': 4,
+                'adult_capacity': 4,
                 'services_data': [
                     {
                         'name': 'Уборка',
@@ -872,7 +872,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Сьют с видом на море',
                         'description': 'Роскошный номер с видом на Чёрное море',
-                        'capacity': 3,
+                        'adult_capacity': 3,
                         'prices': [
                             {'start_date': date(2026, 6, 1), 'end_date': date(2026, 9, 30), 'price': 45000},
                             {'start_date': date(2026, 12, 25), 'end_date': date(2026, 1, 15), 'price': 55000},
@@ -881,7 +881,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Семейный',
                         'description': 'Просторный номер для семьи с детьми',
-                        'capacity': 4,
+                        'adult_capacity': 4,
                         'prices': [
                             {'start_date': date(2026, 7, 1), 'end_date': date(2026, 8, 31), 'price': 25000},
                         ]
@@ -889,7 +889,7 @@ class Command(BaseCommand):
                     {
                         'name': 'Эконом',
                         'description': 'Бюджетный номер для командировок',
-                        'capacity': 1,
+                        'adult_capacity': 1,
                     },
                 ],
                 'services_data': [
@@ -950,7 +950,7 @@ class Command(BaseCommand):
                 'unit_name': 'Апартаменты у моря',
                 'city': 'Сочи',
                 'base_price': 8000,
-                'capacity': 3,
+                'adult_capacity': 3,
                 'services_data': [
                     {
                         'name': 'Уборка',

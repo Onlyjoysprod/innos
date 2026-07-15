@@ -27,7 +27,7 @@ class DashboardStatsTests(APITestCase):
 
     def test_stats_reflects_created_objects_and_bookings(self):
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         rate_plan = make_rate_plan_with_price(self.user, unit, '2026-09-01', '2026-09-05', 1000)
         guest = Guest.objects.create(created_by=self.user, first_name='A', last_name='B', email='ab@test.local', phone='+1')
         booking = Booking.objects.create(
@@ -45,7 +45,7 @@ class DashboardStatsTests(APITestCase):
     def test_upcoming_returns_bookings_within_horizon(self):
         from datetime import date, timedelta
         hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R2', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R2', adult_capacity=2)
         near_checkin = date.today() + timedelta(days=2)
         near_checkout = near_checkin + timedelta(days=3)
         rate_plan = make_rate_plan_with_price(self.user, unit, near_checkin, near_checkout, 1000)
@@ -61,7 +61,7 @@ class DashboardStatsTests(APITestCase):
         from payments.models import Payment, PaymentProvider
 
         hotel = Hotel.objects.create(user=self.user, name='H3', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R3', adult_capacity=2)
         guest = Guest.objects.create(
             created_by=self.user, first_name='A', last_name='B', email='rev@test.local', phone='+1'
         )
@@ -112,7 +112,7 @@ class DashboardOccupancyAndWarningsTests(APITestCase):
 
     def test_occupancy_percent_reflects_partial_booking(self):
         from datetime import date, timedelta
-        unit = Unit.objects.create(hotel=self.hotel, name='R1', capacity=2)
+        unit = Unit.objects.create(hotel=self.hotel, name='R1', adult_capacity=2)
         today = date.today()
         rate_plan = make_rate_plan_with_price(self.user, unit, today, today + timedelta(days=10), 1000)
         Booking.objects.create(
@@ -134,7 +134,7 @@ class DashboardOccupancyAndWarningsTests(APITestCase):
 
     def test_unpriced_unit_flagged_when_price_has_gap(self):
         from datetime import date, timedelta
-        unit = Unit.objects.create(hotel=self.hotel, name='Gappy', capacity=2)
+        unit = Unit.objects.create(hotel=self.hotel, name='Gappy', adult_capacity=2)
         today = date.today()
         # Цена есть только на первые 3 дня из 10 — остаток горизонта не покрыт.
         make_rate_plan_with_price(self.user, unit, today, today + timedelta(days=3), 1000, available_front_desk=True)
@@ -146,7 +146,7 @@ class DashboardOccupancyAndWarningsTests(APITestCase):
 
     def test_fully_priced_unit_not_flagged(self):
         from datetime import date, timedelta
-        unit = Unit.objects.create(hotel=self.hotel, name='FullyPriced', capacity=2)
+        unit = Unit.objects.create(hotel=self.hotel, name='FullyPriced', adult_capacity=2)
         today = date.today()
         make_rate_plan_with_price(
             self.user, unit, today, today + timedelta(days=10), 1000, available_front_desk=True

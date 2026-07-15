@@ -27,34 +27,34 @@ class UnitModelValidationTests(APITestCase):
 
     def test_cannot_create_without_hotel_or_owner(self):
         with self.assertRaises(Exception):
-            Unit.objects.create(name='X', capacity=1)
+            Unit.objects.create(name='X', adult_capacity=1)
 
     def test_cannot_create_with_both_hotel_and_owner(self):
         with self.assertRaises(Exception):
-            Unit.objects.create(hotel=self.hotel, owner=self.user, name='X', capacity=1)
+            Unit.objects.create(hotel=self.hotel, owner=self.user, name='X', adult_capacity=1)
 
     def test_hotel_linked_unit_rejects_override_fields(self):
         """Единица отеля не должна дублировать поля вроде timezone — они всегда берутся у отеля."""
         with self.assertRaises(Exception):
-            Unit.objects.create(hotel=self.hotel, name='X', capacity=1, timezone='Europe/Moscow')
+            Unit.objects.create(hotel=self.hotel, name='X', adult_capacity=1, timezone='Europe/Moscow')
 
     def test_standalone_unit_requires_owner_and_accepts_overrides(self):
         unit = Unit.objects.create(
-            owner=self.user, name='Standalone', capacity=2,
+            owner=self.user, name='Standalone', adult_capacity=2,
             city='Sochi', address='Beach', country='RU',
             timezone='Europe/Moscow', currency='RUB'
         )
         self.assertEqual(unit.get_effective('timezone'), 'Europe/Moscow')
 
     def test_effective_inherits_from_hotel_for_hotel_linked_unit(self):
-        unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2)
+        unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2)
         self.assertEqual(unit.get_effective('timezone'), self.hotel.timezone)
         self.assertEqual(unit.get_effective('currency'), self.hotel.currency)
 
     def test_user_property_resolves_owner_both_ways(self):
-        hotel_unit = Unit.objects.create(hotel=self.hotel, name='Room2', capacity=2)
+        hotel_unit = Unit.objects.create(hotel=self.hotel, name='Room2', adult_capacity=2)
         standalone = Unit.objects.create(
-            owner=self.user, name='Standalone2', capacity=2, city='C', address='A', country='C'
+            owner=self.user, name='Standalone2', adult_capacity=2, city='C', address='A', country='C'
         )
         self.assertEqual(hotel_unit.user, self.user)
         self.assertEqual(standalone.user, self.user)
@@ -63,13 +63,13 @@ class UnitModelValidationTests(APITestCase):
         other_hotel = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
         category = UnitCategory.objects.create(hotel=other_hotel, name='Cat')
         with self.assertRaises(Exception):
-            Unit.objects.create(hotel=self.hotel, category=category, name='X', capacity=1)
+            Unit.objects.create(hotel=self.hotel, category=category, name='X', adult_capacity=1)
 
     def test_category_not_allowed_for_standalone_unit(self):
         category = UnitCategory.objects.create(hotel=self.hotel, name='Cat')
         with self.assertRaises(Exception):
             Unit.objects.create(
-                owner=self.user, category=category, name='X', capacity=1,
+                owner=self.user, category=category, name='X', adult_capacity=1,
                 city='C', address='A', country='C'
             )
 
@@ -80,8 +80,8 @@ class SharedMediaTests(APITestCase):
         self.user = create_active_user('media_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         self.category = UnitCategory.objects.create(hotel=self.hotel, name='Standard', use_shared_media=True)
-        self.unit1 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U1', capacity=2)
-        self.unit2 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U2', capacity=2)
+        self.unit1 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U1', adult_capacity=2)
+        self.unit2 = Unit.objects.create(hotel=self.hotel, category=self.category, name='U2', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def test_units_use_category_media_when_shared(self):
@@ -120,17 +120,17 @@ class TariffUnitLimitTests(APITestCase):
 
     def test_limit_counts_hotel_and_standalone_units_together(self):
         r1 = self.client.post('/api/v1/units/', data={
-            'hotel': self.hotel.id, 'name': 'U1', 'capacity': 2,
+            'hotel': self.hotel.id, 'name': 'U1', 'adult_capacity': 2,
         }, format='json')
         self.assertEqual(r1.status_code, 201, r1.data)
 
         r2 = self.client.post('/api/v1/units/', data={
-            'name': 'Standalone', 'capacity': 2, 'city': 'C', 'address': 'A', 'country': 'C',
+            'name': 'Standalone', 'adult_capacity': 2, 'city': 'C', 'address': 'A', 'country': 'C',
         }, format='json')
         self.assertEqual(r2.status_code, 201, r2.data)
 
         r3 = self.client.post('/api/v1/units/', data={
-            'hotel': self.hotel.id, 'name': 'U3', 'capacity': 2,
+            'hotel': self.hotel.id, 'name': 'U3', 'adult_capacity': 2,
         }, format='json')
         self.assertEqual(r3.status_code, 400)
         self.assertIn('detail', r3.data)
@@ -144,7 +144,7 @@ class BookingOnUnitTests(APITestCase):
         self.user = create_active_user('booker', tariff=self.trial)
         self.other = create_active_user('other_booker', tariff=self.trial)
         self.standalone_unit = Unit.objects.create(
-            owner=self.user, name='Standalone', capacity=2, city='C', address='A', country='C'
+            owner=self.user, name='Standalone', adult_capacity=2, city='C', address='A', country='C'
         )
         self.rate_plan = make_rate_plan_with_price(
             self.user, self.standalone_unit, '2026-09-01', '2026-09-05', 1000
@@ -188,7 +188,7 @@ class UnitServicesBreakdownApiTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('breakdown_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
 
         self.wifi = Service.objects.create(user=self.user, name='Wi-Fi', price=0)
         self.breakfast = Service.objects.create(user=self.user, name='Завтрак', price=500)
@@ -225,7 +225,7 @@ class UnitCheckinOptionsApiTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('checkin_preview_api_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.rate_plan = make_rate_plan_with_price(
             self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
             early_checkin_enabled=True, early_checkin_mode='percent', early_checkin_percent=50,
@@ -267,14 +267,14 @@ class UnitDuplicateTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('duplicate_unit_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='Original', capacity=3, description='Desc')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Original', adult_capacity=3, description='Desc')
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def test_duplicate_copies_fields_with_copy_suffix(self):
         resp = self.client.post(f'/api/v1/units/{self.unit.id}/duplicate/')
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertEqual(resp.data['name'], 'Original (копия)')
-        self.assertEqual(resp.data['capacity'], 3)
+        self.assertEqual(resp.data['adult_capacity'], 3)
         self.assertNotEqual(resp.data['id'], self.unit.id)
 
     def test_duplicate_accepts_custom_name(self):

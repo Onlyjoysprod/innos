@@ -272,7 +272,7 @@ class RefundTests(APITestCase):
                           commission_percent=0, commission_fixed=0, handler_class='')
         )
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
 
     def _payment(self, **kwargs):
         defaults = dict(
@@ -390,7 +390,7 @@ class BookingPaidAmountTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('paid_amount_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.booking = Booking.objects.create(
             unit=self.unit, is_manual=True, total_price=1000,
             check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
@@ -436,7 +436,7 @@ class ManualBookingGuaranteePaymentTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('manual_guarantee_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.rate_plan = make_rate_plan_with_price(
             self.owner, self.unit, '2026-09-01', '2026-09-03', 1000,
             guarantee_type='prepayment', guarantee_prepayment_type='percent',
@@ -487,7 +487,7 @@ class WidgetBookingGuaranteePaymentTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('widget_guarantee_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.rate_plan = make_rate_plan_with_price(
             self.owner, self.unit, '2026-09-01', '2026-09-03', 1000,
             guarantee_type='prepayment', guarantee_prepayment_type='percent',
@@ -568,7 +568,7 @@ class RecordAdditionalManualPaymentTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('additional_payment_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.booking = Booking.objects.create(
             unit=self.unit, is_manual=True, total_price=1000,
             check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
@@ -623,7 +623,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('refund_fee_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.rate_plan = make_rate_plan_with_price(
             self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
             cancellation_penalty_type='fixed', cancellation_penalty_amount=0,
@@ -697,7 +697,7 @@ class PaymentCreateSerializerManualBookingGuardTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('manual_guard_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         self.manual_booking = Booking.objects.create(
             unit=self.unit, is_manual=True, total_price=1000,
             check_in='2026-09-01', check_out='2026-09-03', guests_count=1,

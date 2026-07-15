@@ -19,7 +19,7 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'username', 'email', 'phone', 'company_name', 'role', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
             'avatar_url', 'balance', 'public_key', 'created_at',
-            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'child_price_age_from', 'child_price_age_to',
         ]
         read_only_fields = ['id', 'role', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
 
@@ -36,7 +36,7 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'first_name', 'last_name', 'email', 'phone', 'company_name', 'auto_renew',
-            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'child_price_age_from', 'child_price_age_to',
         ]
         extra_kwargs = {
             'email': {'required': False},
@@ -44,10 +44,9 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         from core.utils import validate_child_age_settings
-        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
-        validate_child_age_settings(free_limit, age_from, age_to)
+        validate_child_age_settings(age_from, age_to)
         return data
 
 

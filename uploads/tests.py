@@ -34,15 +34,15 @@ class UploadsTestCase(APITestCase):
         self.other = create_active_user('other_owner', tariff=self.trial)
 
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.standalone_unit = Unit.objects.create(
-            owner=self.user, name='Ap', capacity=2, city='C', address='A', country='C'
+            owner=self.user, name='Ap', adult_capacity=2, city='C', address='A', country='C'
         )
 
         self.other_hotel = Hotel.objects.create(user=self.other, name='OH', address='A', city='C', country='C')
-        self.other_unit = Unit.objects.create(hotel=self.other_hotel, name='OR', capacity=2)
+        self.other_unit = Unit.objects.create(hotel=self.other_hotel, name='OR', adult_capacity=2)
         self.other_standalone_unit = Unit.objects.create(
-            owner=self.other, name='OAp', capacity=2, city='C', address='A', country='C'
+            owner=self.other, name='OAp', adult_capacity=2, city='C', address='A', country='C'
         )
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -125,7 +125,7 @@ class PerObjectLimitTests(UploadsTestCase):
         self.assertIsNotNone(upload.pk)
 
     def test_unit_limit_independent_of_other_unit(self):
-        other_unit_same_hotel = Unit.objects.create(hotel=self.hotel, name='R2', capacity=2)
+        other_unit_same_hotel = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
         for _ in range(Upload.MAX_UPLOADS_PER_OBJECT):
             Upload.objects.create(unit=self.unit, file=self._image(), media_type='image')
 

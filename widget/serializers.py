@@ -105,14 +105,15 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     )
     child_pricing = serializers.SerializerMethodField(
         help_text='Доступность и параметры детских цен для выбранного тарифа (start_date/end_date). '
-                   '{"enabled": false} — тариф не поддерживает детей. {"enabled": true, "free_age_limit", '
-                   '"price_age_from", "price_age_to", "max_child_age"} — параметры для селектора возраста.'
+                   '{"enabled": false} — тариф не поддерживает детей. {"enabled": true, "price_age_from", '
+                   '"price_age_to", "max_child_age"} — младше price_age_from бесплатно, price_age_from..'
+                   'price_age_to (включительно) по детской цене, старше — как взрослый.'
     )
 
     class Meta:
         model = Unit
         fields = [
-            'id', 'hotel', 'category', 'name', 'description', 'capacity', 'area', 'floor',
+            'id', 'hotel', 'category', 'name', 'description', 'adult_capacity', 'child_capacity', 'area', 'floor',
             'effective', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
             'guarantee', 'child_pricing',
         ]
@@ -210,10 +211,11 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
         if not rate_plan or not rate_plan.use_child_pricing:
             return {'enabled': False}
-        free_limit, price_age_from, price_age_to = get_effective_child_settings(obj)
+        price_age_from, price_age_to = get_effective_child_settings(obj)
         return {
             'enabled': True,
-            'free_age_limit': free_limit,
+            # Младше price_age_from — бесплатно (включая 0, если ниже некуда);
+            # price_age_from..price_age_to включительно — по детской цене; старше — как взрослый.
             'price_age_from': price_age_from,
             'price_age_to': price_age_to,
             'max_child_age': get_max_child_age(obj),
@@ -281,10 +283,15 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {'children': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
                 )
-            if len(children) > data['guests_count']:
+            if len(children) >= data['guests_count']:
+                # Основной гость (контактное лицо) всегда взрослый — на него
+                # должно остаться хотя бы одно место в guests_count.
                 raise serializers.ValidationError(
-                    {'children': 'Количество детей не может превышать guests_count'}
+                    {'children': 'Среди guests_count должен остаться хотя бы 1 взрослый (основной гость)'}
                 )
+
+        from bookings.utils import validate_occupancy
+        validate_occupancy(unit, adults_count=data['guests_count'] - len(children), children_count=len(children))
 
         additional_services = data.get('additional_service_ids') or []
         if additional_services:

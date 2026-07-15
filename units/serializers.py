@@ -11,7 +11,7 @@ class UnitCategorySerializer(serializers.ModelSerializer):
         model = UnitCategory
         fields = [
             'id', 'hotel', 'name', 'description', 'use_shared_media', 'is_active',
-            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'child_price_age_from', 'child_price_age_to',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -26,10 +26,9 @@ class UnitCategorySerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         from core.utils import validate_child_age_settings
-        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
-        validate_child_age_settings(free_limit, age_from, age_to)
+        validate_child_age_settings(age_from, age_to)
         return data
 
 
@@ -46,9 +45,9 @@ class UnitSerializer(serializers.ModelSerializer):
         model = Unit
         fields = [
             'id', 'hotel', 'owner', 'category', 'name', 'description',
-            'capacity', 'area', 'floor', 'is_active',
+            'adult_capacity', 'child_capacity', 'area', 'floor', 'is_active',
             *Unit.OVERRIDE_FIELDS,
-            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'child_price_age_from', 'child_price_age_to',
             'effective',
             'main_image', 'media_count', 'media_url',
             'created_at', 'updated_at',
@@ -67,10 +66,9 @@ class UnitSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         from core.utils import validate_child_age_settings
-        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
-        validate_child_age_settings(free_limit, age_from, age_to)
+        validate_child_age_settings(age_from, age_to)
         return data
 
     def get_effective(self, obj) -> dict:

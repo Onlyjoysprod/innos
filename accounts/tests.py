@@ -332,7 +332,7 @@ class ManagerRoleTests(APITestCase):
 
         self._as_manager()
         unit_resp = self.client.post('/api/v1/units/', data={
-            'hotel': hotel.id, 'name': 'R1', 'capacity': 2
+            'hotel': hotel.id, 'name': 'R1', 'adult_capacity': 2
         }, format='json')
         self.assertEqual(unit_resp.status_code, 201, unit_resp.data)
         unit = Unit.objects.get(id=unit_resp.data['id'])
@@ -447,10 +447,10 @@ class ManagerLocationAccessTests(APITestCase):
 
         self.hotel_a = Hotel.objects.create(user=self.owner, name='Hotel A', address='A', city='C', country='C')
         self.hotel_b = Hotel.objects.create(user=self.owner, name='Hotel B', address='A', city='C', country='C')
-        self.unit_a = Unit.objects.create(hotel=self.hotel_a, name='Room A', capacity=2)
-        self.unit_b = Unit.objects.create(hotel=self.hotel_b, name='Room B', capacity=2)
+        self.unit_a = Unit.objects.create(hotel=self.hotel_a, name='Room A', adult_capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel_b, name='Room B', adult_capacity=2)
         self.standalone = Unit.objects.create(
-            owner=self.owner, name='Standalone', capacity=2, city='C', address='A', country='C'
+            owner=self.owner, name='Standalone', adult_capacity=2, city='C', address='A', country='C'
         )
 
     def _as_manager(self):

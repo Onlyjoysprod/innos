@@ -1,7 +1,7 @@
 # units/filters_api.py
 
 from django_filters import rest_framework as filters
-from django.db.models import Q, OuterRef, Subquery, Exists
+from django.db.models import Q, F, OuterRef, Subquery, Exists
 from .models import Unit
 from rateplans.models import RatePlanPeriod
 from bookings.models import Booking
@@ -12,7 +12,10 @@ class UnitFilter(filters.FilterSet):
     hotel_id = filters.NumberFilter(field_name='hotel__id')
     owner_id = filters.NumberFilter(method='filter_owner', label='Владелец')
     category_id = filters.NumberFilter(field_name='category__id')
-    capacity = filters.NumberFilter(field_name='capacity', lookup_expr='gte')
+    capacity = filters.NumberFilter(
+        method='filter_capacity', label='Вместимость (взрослые + дети)',
+        help_text='Общая вместимость (adult_capacity + child_capacity) не меньше указанной'
+    )
     is_active = filters.BooleanFilter(field_name='is_active')
     search = filters.CharFilter(method='filter_search', label='Поиск')
 
@@ -25,6 +28,11 @@ class UnitFilter(filters.FilterSet):
     class Meta:
         model = Unit
         fields = ['hotel_id', 'owner_id', 'category_id', 'min_price', 'max_price', 'capacity', 'is_active']
+
+    def filter_capacity(self, queryset, name, value):
+        return queryset.annotate(
+            _total_capacity=F('adult_capacity') + F('child_capacity')
+        ).filter(_total_capacity__gte=value)
 
     def filter_owner(self, queryset, name, value):
         """Владелец — либо через отель, либо напрямую (самостоятельная единица)"""

@@ -15,19 +15,22 @@ def absolute_media_url(file_field):
     return f'{settings.BASE_URL}{file_field.url}'
 
 
-def validate_child_age_settings(free_limit, age_from, age_to):
+def validate_child_age_settings(age_from, age_to):
     """
-    Общая валидация для child_free_age_limit/child_price_age_from/child_price_age_to
-    на всех 4 уровнях цепочки наследования (User/Hotel/UnitCategory/Unit) —
-    см. bookings.utils.get_effective_child_settings. Проверяется только когда
-    уровень явно настроен (free_limit is not None) — иначе поля просто
+    Общая валидация для child_price_age_from/child_price_age_to на всех 4
+    уровнях цепочки наследования (User/Hotel/UnitCategory/Unit) — см.
+    bookings.utils.get_effective_child_settings. Единый диапазон "детской
+    цены": возраст младше age_from — бесплатно, age_from..age_to (включительно) —
+    по детской цене, старше age_to — как взрослый. Чтобы отключить бесплатное
+    размещение, укажите age_from=0. Проверяется только когда уровень явно
+    настроен (хотя бы одно из полей задано) — иначе оба поля просто
     наследуются с родительского уровня и валидировать нечего.
     """
-    if free_limit is None:
+    if age_from is None and age_to is None:
         return
     if (age_from is None) != (age_to is None):
         raise ValidationError(
             'child_price_age_from и child_price_age_to — оба или ни одного'
         )
-    if age_from is not None and age_from > age_to:
+    if age_from > age_to:
         raise ValidationError('child_price_age_from не может быть больше child_price_age_to')

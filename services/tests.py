@@ -15,7 +15,7 @@ class ServicesBreakdownTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('services_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
         self.wifi = Service.objects.create(user=self.owner, name='Wi-Fi', price=0)
         self.breakfast = Service.objects.create(user=self.owner, name='Завтрак', price=500)
@@ -54,7 +54,7 @@ class AttachServicesToBookingTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('attach_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
         self.wifi = Service.objects.create(user=self.owner, name='Wi-Fi', price=0)
         self.breakfast = Service.objects.create(user=self.owner, name='Завтрак', price=500)

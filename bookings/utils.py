@@ -2,6 +2,7 @@
 
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 from .models import Booking
 
@@ -58,11 +59,15 @@ def calculate_price_for_period(rate_plan, unit, check_in, check_out):
 
 def get_effective_child_settings(unit):
     """
-    (free_age_limit, price_age_from, price_age_to) — ближайший явно
-    настроенный уровень по цепочке Unit → UnitCategory → Hotel →
-    User(owner) (уровень считается настроенным, если на нём
-    child_free_age_limit is not None — см. help_text полей); либо
-    (0, None, None), если не настроено нигде (дети тарифицируются как взрослые).
+    (price_age_from, price_age_to) — ближайший явно настроенный уровень по
+    цепочке Unit → UnitCategory → Hotel → User(owner) (уровень считается
+    настроенным, если на нём child_price_age_from is not None); либо
+    (None, None), если не настроено нигде (дети тарифицируются как взрослые).
+
+    Единый диапазон "детской цены": возраст младше age_from — бесплатно,
+    age_from..age_to (включительно) — по детской цене, старше age_to — как
+    взрослый. Чтобы отключить бесплатное размещение, но оставить детскую
+    цену — укажите age_from=0.
     """
     owner = unit.hotel.user if unit.hotel_id else unit.owner
     levels = [unit]
@@ -72,36 +77,59 @@ def get_effective_child_settings(unit):
         levels.append(unit.hotel)
     levels.append(owner)
     for obj in levels:
-        if obj is not None and obj.child_free_age_limit is not None:
-            return obj.child_free_age_limit, obj.child_price_age_from, obj.child_price_age_to
-    return 0, None, None
+        if obj is not None and obj.child_price_age_from is not None:
+            return obj.child_price_age_from, obj.child_price_age_to
+    return None, None
 
 
 def get_max_child_age(unit):
     """Верхняя граница возраста ребёнка для селектора на фронте."""
-    free_limit, _, age_to = get_effective_child_settings(unit)
-    return max(free_limit, age_to or 0)
+    _, age_to = get_effective_child_settings(unit)
+    return age_to or 0
+
+
+def validate_occupancy(unit, adults_count, children_count):
+    """
+    Вместимость юнита разбита на adult_capacity (универсальные места — туда
+    можно поселить и взрослого, и ребёнка) и child_capacity (только для
+    детей — взрослый гость такое место занять не может). Поэтому:
+    - взрослых должно хватить в пределах adult_capacity (ребёнок может
+      занять взрослое место, но не наоборот);
+    - сумма гостей — в пределах общей вместимости (adult_capacity + child_capacity).
+    """
+    if adults_count > unit.adult_capacity:
+        raise ValidationError(
+            f'"{unit.name}": взрослых мест {unit.adult_capacity}, запрошено взрослых гостей {adults_count}'
+        )
+    total_capacity = unit.total_capacity
+    total_guests = adults_count + children_count
+    if total_guests > total_capacity:
+        raise ValidationError(
+            f'"{unit.name}": вместимость {total_capacity} '
+            f'(в т.ч. {unit.child_capacity} детских мест), запрошено гостей {total_guests}'
+        )
 
 
 def get_child_nightly_price(rate_plan, unit, night_date, age):
     """
-    Цена за ночь для гостя-ребёнка заданного возраста: бесплатно
-    (age <= child_free_age_limit), по детской цене периода (age в диапазоне
-    child_price_age_from..to и у периода задан child_price), иначе — как
-    у взрослого (не попал ни в одну категорию, либо диапазон скидки задан,
-    но child_price на конкретный период не проставлен).
+    Цена за ночь для гостя-ребёнка заданного возраста: бесплатно (age <
+    child_price_age_from), по детской цене периода (age_from <= age <=
+    age_to и у периода задан child_price), иначе — как у взрослого (нигде не
+    настроено, возраст старше age_to, либо диапазон задан, но child_price на
+    конкретный период не проставлен).
     """
-    free_limit, age_from, age_to = get_effective_child_settings(unit)
-    if free_limit and age <= free_limit:
-        return Decimal('0')
-    if age_from is not None and age_to is not None and age_from <= age <= age_to:
-        from rateplans.models import RatePlanPeriod
-        period = RatePlanPeriod.objects.filter(
-            rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
-            start_date__lte=night_date, end_date__gte=night_date, is_active=True,
-        ).first()
-        if period and period.child_price is not None:
-            return period.child_price
+    age_from, age_to = get_effective_child_settings(unit)
+    if age_from is not None:
+        if age < age_from:
+            return Decimal('0')
+        if age <= age_to:
+            from rateplans.models import RatePlanPeriod
+            period = RatePlanPeriod.objects.filter(
+                rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
+                start_date__lte=night_date, end_date__gte=night_date, is_active=True,
+            ).first()
+            if period and period.child_price is not None:
+                return period.child_price
     return rate_plan.get_price_for_unit_date(unit, night_date) or Decimal('0')
 
 

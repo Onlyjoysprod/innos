@@ -50,7 +50,7 @@ class GuestOwnershipTests(APITestCase):
     def test_guest_still_visible_after_booking_deleted(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-09-01', '2026-09-05', 1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
@@ -80,7 +80,7 @@ class GuestOwnershipTests(APITestCase):
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_b))
         hotel = Hotel.objects.create(user=self.user_b, name='H2', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R2', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R2', adult_capacity=2)
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
             'unit': unit.id, 'guests': [{'guest_id': foreign_guest_id}],
@@ -91,7 +91,7 @@ class GuestOwnershipTests(APITestCase):
     def test_add_guest_action_rejects_foreign_guest(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         hotel = Hotel.objects.create(user=self.user_a, name='H3', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R3', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R3', adult_capacity=2)
         rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-10-01', '2026-10-05', 1000)
         own_guest = self.client.post('/api/v1/guests/', data={
             'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
@@ -119,7 +119,7 @@ class PriceCoverageTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('pricer', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _guest(self, email):
@@ -190,7 +190,7 @@ class ManualBookingTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('manual_booking_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _guest(self, email):
@@ -352,7 +352,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('early_late_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
     def _guest(self, email):
@@ -548,7 +548,7 @@ class AdditionalServicesBookingApiTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('services_booking_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-04', 1000)
 
         self.wifi = Service.objects.create(user=self.user, name='Wi-Fi', price=0)
@@ -607,7 +607,7 @@ class BookingStateMachineTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('state_machine_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
         self.booking = Booking.objects.create(
             unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
@@ -662,7 +662,7 @@ class BookingCancellationRefundTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('cancel_refund_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         PaymentProvider.objects.get_or_create(
             slug='__test_cancel_refund_provider__',
             defaults=dict(name='Cancel Refund Provider', config={}, is_active=True, is_default=True,
@@ -802,7 +802,7 @@ class BookingCheckInCheckOutTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('checkinout_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
         self.booking = Booking.objects.create(
             unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
@@ -840,7 +840,7 @@ class CompletePastBookingsCommandTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('complete_cmd_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
     def _booking(self, check_out, status):
         return Booking.objects.create(
@@ -869,7 +869,7 @@ class BookingExportCsvTests(APITestCase):
         self.trial = make_trial_tariff()
         self.user = create_active_user('export_user', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
         Booking.objects.create(
             unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
@@ -920,7 +920,7 @@ class GuestSearchAndOrderingTests(APITestCase):
 
     def test_booking_ordering_by_total_price(self):
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
-        unit = Unit.objects.create(hotel=hotel, name='R', capacity=2)
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         Booking.objects.create(
             unit=unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 2),
             guests_count=1, is_manual=True, total_price=5000, status='confirmed',

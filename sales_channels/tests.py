@@ -46,7 +46,7 @@ class ChannelWebhookTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('channel_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.channel = SalesChannel.objects.create(
             name='__test_webhook_channel__', slug='__test_webhook_channel__', is_active=True,
             handler_class='sales_channels.tests.FakeIncomingBookingHandler'

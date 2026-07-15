@@ -26,7 +26,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, HasActiveSubscription]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = UnitFilter
-    ordering_fields = ['name', 'capacity', 'created_at']
+    ordering_fields = ['name', 'adult_capacity', 'child_capacity', 'created_at']
 
     def get_queryset(self):
         user = self.request.user

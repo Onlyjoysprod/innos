@@ -168,13 +168,13 @@ class User(AbstractUser):
 
     # Дети — дефолт на весь аккаунт, вершина цепочки наследования
     # Unit → UnitCategory → Hotel → User, см. bookings.utils.get_effective_child_settings.
-    child_free_age_limit = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Дети до скольки лет (включительно) бесплатно',
-        help_text='Пусто — не настроено (дети тарифицируются как взрослые). '
-                   '0 — бесплатное размещение явно отключено.'
-    )
+    # Единый диапазон: младше age_from — бесплатно, age_from..age_to
+    # включительно — по детской цене, старше age_to — как взрослый.
+    # age_from=0 — бесплатного размещения нет, детская цена с рождения.
     child_price_age_from = models.PositiveSmallIntegerField(
-        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)'
+        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)',
+        help_text='Пусто — не настроено (дети тарифицируются как взрослые). Младше этого '
+                   'возраста — бесплатно. 0 — бесплатного размещения нет, детская цена с рождения.'
     )
     child_price_age_to = models.PositiveSmallIntegerField(
         null=True, blank=True, verbose_name='Детская цена — возраст до (лет, включительно)'
@@ -190,7 +190,7 @@ class User(AbstractUser):
 
     def clean(self):
         from core.utils import validate_child_age_settings
-        validate_child_age_settings(self.child_free_age_limit, self.child_price_age_from, self.child_price_age_to)
+        validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
 
     def has_active_subscription(self):
         return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())

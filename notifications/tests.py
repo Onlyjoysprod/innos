@@ -26,7 +26,7 @@ class NotificationServiceTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('notif_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
     def test_notify_owner_creates_notification(self):
         notify_owner(self.owner, 'subscription', 'subscription_expiring', 'Title', 'Body')
@@ -110,7 +110,7 @@ class BookingIntegrationTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('notif_booking_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)
         self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, self.check_in, self.check_out, 1000)
@@ -153,7 +153,7 @@ class WidgetBookingIntegrationTests(APITestCase):
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True
         )
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2, is_active=True)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2, is_active=True)
         self.check_in = date.today() + timedelta(days=20)
         self.check_out = self.check_in + timedelta(days=3)
         make_rate_plan_with_price(
@@ -182,7 +182,7 @@ class PaymentIntegrationTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('notif_payment_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_notif_provider__',
             defaults=dict(name='Test Provider', config={}, is_active=True, is_default=True,

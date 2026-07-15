@@ -26,22 +26,22 @@ def auth_header(user):
 class ChildAgeSettingsValidationTests(APITestCase):
     """core.utils.validate_child_age_settings — общая валидация на всех 4 уровнях."""
 
-    def test_free_limit_none_skips_validation(self):
-        validate_child_age_settings(None, 5, None)  # не бросает, хотя from/to несогласованы
+    def test_both_none_skips_validation(self):
+        validate_child_age_settings(None, None)  # уровень не настроен — наследуется дальше
 
-    def test_both_or_neither_age_from_to(self):
+    def test_both_or_neither(self):
         with self.assertRaises(DjangoValidationError):
-            validate_child_age_settings(0, 5, None)
+            validate_child_age_settings(5, None)
         with self.assertRaises(DjangoValidationError):
-            validate_child_age_settings(0, None, 12)
+            validate_child_age_settings(None, 12)
 
     def test_age_from_must_be_lte_age_to(self):
         with self.assertRaises(DjangoValidationError):
-            validate_child_age_settings(0, 12, 5)
+            validate_child_age_settings(12, 5)
 
     def test_valid_settings_pass(self):
-        validate_child_age_settings(3, 4, 12)
-        validate_child_age_settings(0, None, None)
+        validate_child_age_settings(3, 12)
+        validate_child_age_settings(0, 12)  # без бесплатного тарифа — детская цена с рождения
 
 
 class ChildSettingsInheritanceTests(APITestCase):
@@ -57,68 +57,76 @@ class ChildSettingsInheritanceTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, category=self.category, name='Room', is_active=True)
 
     def test_returns_default_when_nothing_configured(self):
-        self.assertEqual(get_effective_child_settings(self.unit), (0, None, None))
+        self.assertEqual(get_effective_child_settings(self.unit), (None, None))
         self.assertEqual(get_max_child_age(self.unit), 0)
 
     def test_falls_back_to_owner(self):
-        self.owner.child_free_age_limit = 2
+        self.owner.child_price_age_from = 0
+        self.owner.child_price_age_to = 5
         self.owner.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (2, None, None))
-        self.assertEqual(get_max_child_age(self.unit), 2)
+        self.assertEqual(get_effective_child_settings(self.unit), (0, 5))
+        self.assertEqual(get_max_child_age(self.unit), 5)
 
     def test_hotel_overrides_owner(self):
-        self.owner.child_free_age_limit = 2
+        self.owner.child_price_age_from = 0
+        self.owner.child_price_age_to = 5
         self.owner.save()
-        self.hotel.child_free_age_limit = 3
         self.hotel.child_price_age_from = 4
         self.hotel.child_price_age_to = 12
         self.hotel.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (3, 4, 12))
+        self.assertEqual(get_effective_child_settings(self.unit), (4, 12))
         self.assertEqual(get_max_child_age(self.unit), 12)
 
     def test_category_overrides_hotel(self):
-        self.hotel.child_free_age_limit = 3
+        self.hotel.child_price_age_from = 3
+        self.hotel.child_price_age_to = 10
         self.hotel.save()
-        self.category.child_free_age_limit = 5
+        self.category.child_price_age_from = 5
+        self.category.child_price_age_to = 14
         self.category.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (5, None, None))
+        self.assertEqual(get_effective_child_settings(self.unit), (5, 14))
 
     def test_unit_overrides_category(self):
-        self.category.child_free_age_limit = 5
+        self.category.child_price_age_from = 5
+        self.category.child_price_age_to = 14
         self.category.save()
-        self.unit.child_free_age_limit = 1
+        self.unit.child_price_age_from = 1
+        self.unit.child_price_age_to = 8
         self.unit.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (1, None, None))
+        self.assertEqual(get_effective_child_settings(self.unit), (1, 8))
 
-    def test_explicit_zero_stops_chain_without_inheriting_discount_range(self):
-        # Владелец настроил бесплатно-до-2 + скидку 3-10, но отель явно
-        # отключил бесплатное размещение (0) и не задал свой диапазон скидки —
-        # у отеля цепочка останавливается целиком, диапазон скидки владельца не наследуется.
-        self.owner.child_free_age_limit = 2
+    def test_explicit_from_zero_stops_chain_and_means_no_free_tier(self):
+        # Владелец настроил детскую цену 3-10 (0-2 бесплатно), но отель явно
+        # отключил бесплатное размещение (age_from=0) со своим диапазоном —
+        # у отеля цепочка останавливается целиком, настройка владельца не наследуется.
         self.owner.child_price_age_from = 3
         self.owner.child_price_age_to = 10
         self.owner.save()
-        self.hotel.child_free_age_limit = 0
+        self.hotel.child_price_age_from = 0
+        self.hotel.child_price_age_to = 12
         self.hotel.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (0, None, None))
+        self.assertEqual(get_effective_child_settings(self.unit), (0, 12))
 
     def test_other_hotel_of_same_owner_unaffected_by_this_hotel_override(self):
         other_hotel = Hotel.objects.create(
             user=self.owner, name='H2', address='A', city='C', country='C', is_active=True
         )
         other_unit = Unit.objects.create(hotel=other_hotel, name='Room2', is_active=True)
-        self.owner.child_free_age_limit = 2
+        self.owner.child_price_age_from = 0
+        self.owner.child_price_age_to = 5
         self.owner.save()
-        self.hotel.child_free_age_limit = 5
+        self.hotel.child_price_age_from = 3
+        self.hotel.child_price_age_to = 12
         self.hotel.save()
-        self.assertEqual(get_effective_child_settings(self.unit), (5, None, None))
-        self.assertEqual(get_effective_child_settings(other_unit), (2, None, None))
+        self.assertEqual(get_effective_child_settings(self.unit), (3, 12))
+        self.assertEqual(get_effective_child_settings(other_unit), (0, 5))
 
     def test_standalone_unit_falls_back_directly_to_owner(self):
         standalone = Unit.objects.create(owner=self.owner, name='Standalone', is_active=True)
-        self.owner.child_free_age_limit = 4
+        self.owner.child_price_age_from = 4
+        self.owner.child_price_age_to = 15
         self.owner.save()
-        self.assertEqual(get_effective_child_settings(standalone), (4, None, None))
+        self.assertEqual(get_effective_child_settings(standalone), (4, 15))
 
 
 class ChildPricingCalculationTests(APITestCase):
@@ -129,7 +137,7 @@ class ChildPricingCalculationTests(APITestCase):
         self.owner = create_active_user('child_calc_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True,
-            child_free_age_limit=2, child_price_age_from=3, child_price_age_to=10,
+            child_price_age_from=3, child_price_age_to=10,  # 0-2 бесплатно (неявно), 3-10 по детской цене
         )
         self.unit = Unit.objects.create(hotel=self.hotel, name='Room', is_active=True)
         self.check_in = date.today() + timedelta(days=10)
@@ -184,7 +192,7 @@ class BookingGuestChildValidationTests(APITestCase):
         self.owner = create_active_user('booking_guest_child_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True,
-            child_free_age_limit=2, child_price_age_from=3, child_price_age_to=10,
+            child_price_age_from=3, child_price_age_to=10,  # 0-2 бесплатно (неявно), 3-10 по детской цене
         )
         self.unit = Unit.objects.create(hotel=self.hotel, name='Room', is_active=True)
         self.check_in = date.today() + timedelta(days=10)
@@ -247,9 +255,9 @@ class BookingChildPricingIntegrationTests(APITestCase):
         self.owner = create_active_user('child_integration_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True,
-            child_free_age_limit=2, child_price_age_from=3, child_price_age_to=10,
+            child_price_age_from=3, child_price_age_to=10,  # 0-2 бесплатно (неявно), 3-10 по детской цене
         )
-        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=4, is_active=True)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=4, is_active=True)
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)  # 2 ночи
         self.rate_plan = make_rate_plan(

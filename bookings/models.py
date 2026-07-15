@@ -179,7 +179,21 @@ class Booking(models.Model):
         платит владельцу напрямую по своей, не обязательно совпадающей с
         тарифом цене, поэтому rate_plan необязателен, а отсутствие покрытия
         на эти даты ожидаемо.
+
+        Вместимость (guests_count <= adult_capacity + child_capacity), в
+        отличие от проверки покрытия ценой выше, действует всегда, включая
+        ручные и канальные (source=channel) брони — это физическое
+        ограничение номера, а не про тариф. Разбивка на "взрослых мест" и
+        "детских мест" (validate_occupancy) точнее, но требует знать состав
+        гостей по BookingGuest — тех ещё нет в момент Booking.save()
+        (создаются following), поэтому здесь только грубая суммарная
+        проверка; точная — в BookingSerializer.validate()/WidgetBookingCreateSerializer.validate()/add_guest.
         """
+        if self.unit_id and self.guests_count is not None and self.guests_count > self.unit.total_capacity:
+            raise ValidationError({
+                'guests_count': f'«{self.unit.name}»: вместимость {self.unit.total_capacity}, '
+                                f'запрошено гостей {self.guests_count}'
+            })
         if self.is_manual:
             return
         if not self.rate_plan_id:

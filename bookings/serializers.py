@@ -240,6 +240,9 @@ class BookingSerializer(serializers.ModelSerializer):
                         raise serializers.ValidationError(
                             {'guests': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
                         )
+            if unit and self.instance is None:
+                from .utils import validate_occupancy
+                validate_occupancy(unit, adults_count=len(guests) - len(children), children_count=len(children))
 
         # Проверка: дата выезда позже даты заезда
         if check_in and check_out and check_in >= check_out:
@@ -386,6 +389,15 @@ class BookingSerializer(serializers.ModelSerializer):
         validated_data.pop('payment_type', None)
         guests = validated_data.pop('guests', [])
         additional_services = validated_data.pop('additional_service_ids', [])
+
+        # guests_count всегда выводится из реального списка guests, а не из
+        # отдельно переданного числа — иначе оно могло бы разойтись с
+        # фактическим составом гостей (что уже проверен в validate() через
+        # validate_occupancy) и дать ложный отказ на грубой проверке в
+        # Booking.clean() (там источник истины — guests_count, т.к. список
+        # гостей туда ещё не попал).
+        if guests:
+            validated_data['guests_count'] = len(guests)
 
         unit = validated_data.get('unit')
         rate_plan = validated_data.get('rate_plan')

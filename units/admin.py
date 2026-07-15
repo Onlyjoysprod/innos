@@ -10,7 +10,7 @@ class UnitInline(admin.TabularInline):
     model = Unit
     fk_name = 'hotel'
     extra = 1
-    fields = ['name', 'category', 'capacity', 'is_active']
+    fields = ['name', 'category', 'adult_capacity', 'child_capacity', 'is_active']
     show_change_link = True
 
 
@@ -18,7 +18,7 @@ class UnitInCategoryInline(admin.TabularInline):
     model = Unit
     fk_name = 'category'
     extra = 0
-    fields = ['name', 'hotel', 'capacity', 'is_active']
+    fields = ['name', 'hotel', 'adult_capacity', 'child_capacity', 'is_active']
     readonly_fields = ['hotel']
     show_change_link = True
 
@@ -35,7 +35,7 @@ class UnitServiceInline(admin.TabularInline):
 class UnitAdmin(admin.ModelAdmin):
     list_display = [
         'id', 'name', 'get_parent', 'get_owner', 'category',
-        'capacity', 'is_active', 'created_at'
+        'adult_capacity', 'child_capacity', 'is_active', 'created_at'
     ]
     list_filter = ['is_active', 'created_at', UnitOwnerFilter, UnitHotelFilter]
     search_fields = ['name', 'description', 'hotel__name', 'owner__username']

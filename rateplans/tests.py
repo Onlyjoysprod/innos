@@ -23,7 +23,7 @@ class RatePlanPriceTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('rateplan_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.start = date(2026, 8, 1)
         self.end = date(2026, 8, 5)
 
@@ -123,7 +123,7 @@ class EligibleRatePlansTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('eligible_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.start = date(2026, 8, 1)
         self.end = date(2026, 8, 5)
 
@@ -231,7 +231,7 @@ class EarlyLateCheckinFeeTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('checkin_fee_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.check_in = date(2026, 8, 1)
         self.check_out = date(2026, 8, 5)
 
@@ -289,7 +289,7 @@ class EarlyLateCheckinOptionsPreviewTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('checkin_preview_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.check_in = date(2026, 8, 5)
         self.check_out = date(2026, 8, 8)
 
@@ -338,7 +338,7 @@ class CancellationPenaltyCalculationTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('penalty_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
     def _booking(self, rate_plan, check_in, total_price=1000):
         from bookings.models import Booking
@@ -420,7 +420,7 @@ class RatePlanRestrictionSplittingTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('restriction_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.plan = RatePlan.objects.create(
             owner=self.owner, name='P', early_checkin_enabled=True, late_checkout_enabled=True,
         )
@@ -552,7 +552,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('calendar_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P', early_checkin_enabled=True)
         self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
@@ -562,7 +562,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_rejects_unconnected_unit(self):
-        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', capacity=2)
+        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
         resp = self.client.get(
             f'/api/v1/rate-plans/{self.plan.id}/calendar/'
             f'?unit_id={other_unit.id}&start_date=2026-09-01&end_date=2026-09-05'
@@ -616,7 +616,7 @@ class ManagerScopedRatePlanTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('mgr_scope_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         from accounts.testing_utils import create_manager_user
         self.manager = create_manager_user(self.owner, 'mgr_scope_manager')
         self.open_plan = RatePlan.objects.create(owner=self.owner, name='Open')
@@ -657,7 +657,7 @@ class RatePlanPeriodSplittingTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('period_split_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P')
         self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
 
@@ -768,7 +768,7 @@ class RatePlanPeriodApiUpdateTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('period_patch_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P')
         self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
@@ -795,7 +795,7 @@ class RatePlanRestrictionOverlapGuardTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('restriction_guard_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P')
         self.rpu = RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
@@ -830,9 +830,9 @@ class RatePlanAttachHotelTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('attach_hotel_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
-        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
-        self.standalone_unit = Unit.objects.create(owner=self.owner, name='Standalone', capacity=2)
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', adult_capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', adult_capacity=2)
+        self.standalone_unit = Unit.objects.create(owner=self.owner, name='Standalone', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P')
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
 
@@ -865,7 +865,7 @@ class GuaranteeAmountCalculationTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('guarantee_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='R', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
     def test_none_guarantee_returns_zero(self):
         plan = RatePlan.objects.create(owner=self.owner, name='P', guarantee_type='none')
@@ -926,8 +926,8 @@ class RatePlanBulkSetPricesTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('bulk_prices_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
-        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', adult_capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P', price_mode='manual')
         RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_a)
         RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_b)
@@ -967,8 +967,8 @@ class RatePlanBulkSetRestrictionsTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('bulk_restrictions_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
-        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', capacity=2)
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', adult_capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', adult_capacity=2)
         self.plan = RatePlan.objects.create(owner=self.owner, name='P', price_mode='manual')
         RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_a)
         RatePlanUnit.objects.create(rate_plan=self.plan, unit=self.unit_b)
@@ -993,7 +993,7 @@ class RatePlanDuplicateTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('duplicate_plan_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=self.hotel, name='A', capacity=2)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='A', adult_capacity=2)
         self.manager = create_active_user('duplicate_plan_manager', tariff=self.trial)
         self.plan = RatePlan.objects.create(
             owner=self.owner, name='Стандартный', cancellation_penalty_type='percent',

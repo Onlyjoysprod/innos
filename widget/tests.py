@@ -32,7 +32,7 @@ class WidgetBookingFlowTests(APITestCase):
         self.hotel = Hotel.objects.create(
             user=self.owner, name='Widget Hotel', address='A', city='C', country='C', is_active=True
         )
-        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2, is_active=True)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2, is_active=True)
         self.widget = Widget.objects.create(user=self.owner, name='Test Widget')
         self.check_in = date.today() + timedelta(days=20)
         self.check_out = self.check_in + timedelta(days=3)
@@ -185,7 +185,7 @@ class WidgetServicesTests(APITestCase):
         self.hotel = Hotel.objects.create(
             user=self.owner, name='Widget Hotel', address='A', city='C', country='C', is_active=True
         )
-        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2, is_active=True)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2, is_active=True)
         self.widget = Widget.objects.create(user=self.owner, name='Test Widget')
         self.check_in = date.today() + timedelta(days=20)
         self.check_out = self.check_in + timedelta(days=3)
@@ -448,7 +448,7 @@ class WidgetCatalogTypeBookingTests(APITestCase):
         self.hotel = Hotel.objects.create(
             user=self.owner, name='Catalog Hotel', address='A', city='C', country='C', is_active=True
         )
-        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', capacity=2, is_active=True)
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2, is_active=True)
         self.widget = Widget.objects.create(user=self.owner, name='Catalog Widget', widget_type='catalog')
         self.check_in = date.today() + timedelta(days=20)
         self.check_out = self.check_in + timedelta(days=3)
@@ -517,7 +517,7 @@ class WidgetChildPricingVisibilityTests(APITestCase):
         self.owner = create_active_user('widget_child_pricing_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True,
-            child_free_age_limit=2, child_price_age_from=3, child_price_age_to=10,
+            child_price_age_from=3, child_price_age_to=10,  # 0-2 бесплатно (неявно), 3-10 по детской цене
         )
         self.unit = Unit.objects.create(hotel=self.hotel, name='Room', is_active=True)
         self.widget = Widget.objects.create(user=self.owner, name='Widget')
@@ -543,7 +543,7 @@ class WidgetChildPricingVisibilityTests(APITestCase):
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000, child_price=300)
         result = self._get_unit_result()
         self.assertEqual(result['child_pricing'], {
-            'enabled': True, 'free_age_limit': 2, 'price_age_from': 3, 'price_age_to': 10, 'max_child_age': 10,
+            'enabled': True, 'price_age_from': 3, 'price_age_to': 10, 'max_child_age': 10,
         })
 
     def test_disabled_without_start_end_dates(self):
