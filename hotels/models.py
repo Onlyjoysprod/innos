@@ -56,6 +56,20 @@ class Hotel(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    # Дети — переопределяет User для всех юнитов/категорий этого отеля, если
+    # задано (пусто — наследуется дальше вверх по цепочке, см.
+    # bookings.utils.get_effective_child_settings).
+    child_free_age_limit = models.PositiveSmallIntegerField(
+        null=True, blank=True, verbose_name='Дети до скольки лет (включительно) бесплатно',
+        help_text='Пусто — наследовать с профиля владельца. 0 — бесплатное размещение явно отключено здесь.'
+    )
+    child_price_age_from = models.PositiveSmallIntegerField(
+        null=True, blank=True, verbose_name='Детская цена — возраст от (лет)'
+    )
+    child_price_age_to = models.PositiveSmallIntegerField(
+        null=True, blank=True, verbose_name='Детская цена — возраст до (лет, включительно)'
+    )
+
     class Meta:
         db_table = 'hotels'
         verbose_name = 'Отель'
@@ -64,6 +78,10 @@ class Hotel(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        from core.utils import validate_child_age_settings
+        validate_child_age_settings(self.child_free_age_limit, self.child_price_age_from, self.child_price_age_to)
 
     @property
     def logo_url(self) -> str | None:

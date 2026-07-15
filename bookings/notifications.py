@@ -15,7 +15,10 @@ def _guest_emails(booking):
     return [
         bg.guest.email
         for bg in booking.booking_guests.select_related('guest').all()
-        if bg.guest.email
+        # Гость-ребёнок (child_age задан) может быть без своего профиля
+        # (guest=None) — email/уведомления собираются только по "настоящим"
+        # гостям-контактам.
+        if bg.guest_id and bg.guest.email
     ]
 
 

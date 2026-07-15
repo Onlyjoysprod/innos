@@ -32,7 +32,7 @@ class GuestAdmin(admin.ModelAdmin):
         'booking_count', 'created_at'
     ]
     list_filter = ['created_at']
-    search_fields = ['first_name', 'last_name', 'email', 'phone']
+    search_fields = ['first_name', 'last_name', 'email', 'phone', 'document_number']
     list_display_links = ['id', 'first_name']
     readonly_fields = ['created_at', 'updated_at']
     ordering = ['-created_at']

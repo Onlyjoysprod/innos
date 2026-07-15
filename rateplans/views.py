@@ -115,12 +115,14 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         Массово задать цену на период сразу для всех (или выбранных) единиц
         тарифа — по одному вызову set_price_period() на каждый подключённый
         RatePlanUnit, вместо N ручных запросов к /rate-plan-periods/.
-        Тело: {"start_date", "end_date", "price", "unit_ids": [опционально]}.
+        Тело: {"start_date", "end_date", "price", "child_price"?, "unit_ids": [опционально]}.
+        child_price имеет смысл только при use_child_pricing=True у тарифа.
         """
         rate_plan = self.get_object()
         start_date_str = request.data.get('start_date')
         end_date_str = request.data.get('end_date')
         price = request.data.get('price')
+        child_price = request.data.get('child_price')
         unit_ids = request.data.get('unit_ids')
         if not (start_date_str and end_date_str and price is not None):
             raise ValidationError({'detail': 'Необходимо указать start_date, end_date и price'})
@@ -144,10 +146,13 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         from .models import set_price_period
         try:
             price = Decimal(str(price))
+            child_price = Decimal(str(child_price)) if child_price is not None else None
         except InvalidOperation:
-            raise ValidationError({'detail': 'price должен быть числом'})
+            raise ValidationError({'detail': 'price/child_price должны быть числом'})
 
-        periods = [set_price_period(rpu, start_date, end_date, price=price) for rpu in rpu_qs]
+        periods = [
+            set_price_period(rpu, start_date, end_date, price=price, child_price=child_price) for rpu in rpu_qs
+        ]
         return Response(RatePlanPeriodSerializer(periods, many=True).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'])

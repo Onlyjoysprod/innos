@@ -29,3 +29,8 @@ PROPERTY_TYPE_CHOICES = [
     ('apart-hotel', 'Апарт-отель'),
     ('other', 'Другое'),
 ]
+
+DOCUMENT_TYPE_CHOICES = [
+    ('passport', 'Паспорт'),
+    ('birth_certificate', 'Свидетельство о рождении'),
+]

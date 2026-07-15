@@ -15,13 +15,20 @@ class GuestSerializer(serializers.ModelSerializer):
         model = Guest
         fields = [
             'id', 'first_name', 'last_name', 'full_name',
-            'email', 'phone', 'passport_number', 'comment',
+            'email', 'phone', 'document_type', 'document_number', 'comment',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def get_full_name(self, obj) -> str:
         return obj.get_full_name()
+
+    def validate(self, data):
+        document_type = data.get('document_type', getattr(self.instance, 'document_type', None))
+        document_number = data.get('document_number', getattr(self.instance, 'document_number', None))
+        if bool(document_type) != bool(document_number):
+            raise serializers.ValidationError('document_type и document_number — оба или ни одного')
+        return data
 
 
 class BookingGuestSerializer(serializers.ModelSerializer):
@@ -30,13 +37,23 @@ class BookingGuestSerializer(serializers.ModelSerializer):
     guest_id = serializers.PrimaryKeyRelatedField(
         source='guest',
         queryset=Guest.objects.all(),
-        write_only=True
+        write_only=True,
+        required=False,
+        allow_null=True,
     )
 
     class Meta:
         model = BookingGuest
-        fields = ['id', 'guest_id', 'guest_data', 'is_main']
+        fields = ['id', 'guest_id', 'guest_data', 'is_main', 'child_age']
         read_only_fields = ['id']
+
+
+class BookingGuestInputSerializer(serializers.Serializer):
+    """Один элемент поля BookingSerializer.guests — взрослый (guest_id) и/или ребёнок (child_age)."""
+    guest_id = serializers.PrimaryKeyRelatedField(
+        queryset=Guest.objects.all(), required=False, allow_null=True, default=None
+    )
+    child_age = serializers.IntegerField(required=False, allow_null=True, min_value=0, default=None)
 
 
 class BookingServiceSerializer(serializers.ModelSerializer):
@@ -67,12 +84,10 @@ class BookingSerializer(serializers.ModelSerializer):
     """Сериализатор для бронирования"""
     guest_data = GuestSerializer(source='guest', read_only=True)
 
-    # 👇 Убираем guest и guest_id, оставляем только guest_ids
-    guest_ids = serializers.ListField(
-        child=serializers.PrimaryKeyRelatedField(queryset=Guest.objects.all()),
-        write_only=True,
-        required=True,
-        help_text="Список ID гостей. Первый будет основным."
+    guests = BookingGuestInputSerializer(
+        many=True, write_only=True, required=True,
+        help_text='Список гостей. Первый — основной (обязателен guest_id). child_age — ребёнок; '
+                   'доступно только если у rate_plan.use_child_pricing=True.'
     )
     additional_service_ids = serializers.ListField(
         child=serializers.PrimaryKeyRelatedField(queryset=Service.objects.none()),
@@ -102,19 +117,19 @@ class BookingSerializer(serializers.ModelSerializer):
         model = Booking
         fields = [
             'id', 'unit', 'unit_data', 'rate_plan',
-            'guest_ids', 'additional_service_ids', 'payment_type',
+            'guests', 'additional_service_ids', 'payment_type',
             'check_in', 'check_out', 'guests_count',
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price', 'status', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
-            'paid_amount', 'amount_due',
+            'paid_amount', 'amount_due', 'widget',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'main_guest', 'guest_data',
+            'id', 'main_guest', 'guest_data', 'widget',
             'created_at', 'updated_at'
         ]
         extra_kwargs = {
@@ -151,7 +166,7 @@ class BookingSerializer(serializers.ModelSerializer):
             from rateplans.models import RatePlan
             user = request.user
             owner = user.effective_owner
-            self.fields['guest_ids'].child.queryset = Guest.objects.filter(created_by=owner)
+            self.fields['guests'].child.fields['guest_id'].queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
                 Q(hotel__user=owner) | Q(owner=owner)
             )
@@ -196,16 +211,35 @@ class BookingSerializer(serializers.ModelSerializer):
         """Проверка перед созданием/обновлением бронирования"""
         unit = data.get('unit')
         rate_plan = data.get('rate_plan')
-        guest_ids = data.get('guest_ids', [])
+        guests = data.get('guests', [])
         check_in = data.get('check_in')
         check_out = data.get('check_out')
 
         # Проверка: указаны гости (только при создании — partial update может
         # не трогать состав гостей вовсе, например PATCH одного comment)
-        if self.instance is None and not guest_ids:
+        if self.instance is None and not guests:
             raise serializers.ValidationError(
-                'Необходимо указать хотя бы одного гостя (guest_ids)'
+                'Необходимо указать хотя бы одного гостя (guests)'
             )
+        if guests:
+            if not guests[0].get('guest_id'):
+                raise serializers.ValidationError(
+                    {'guests': 'Первый гость — основной, для него обязателен guest_id'}
+                )
+            children = [g['child_age'] for g in guests if g.get('child_age') is not None]
+            if children:
+                if not (rate_plan and rate_plan.use_child_pricing):
+                    raise serializers.ValidationError(
+                        {'guests': 'Выбранный тариф не поддерживает детские цены'}
+                    )
+                if unit:
+                    from .utils import get_max_child_age
+                    max_age = get_max_child_age(unit)
+                    invalid_ages = [age for age in children if not (0 <= age <= max_age)]
+                    if invalid_ages:
+                        raise serializers.ValidationError(
+                            {'guests': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
+                        )
 
         # Проверка: дата выезда позже даты заезда
         if check_in and check_out and check_in >= check_out:
@@ -345,12 +379,12 @@ class BookingSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """Создание бронирования с автоматическим расчётом цены"""
         from decimal import Decimal
-        from .utils import calculate_price_for_period
+        from .utils import calculate_price_for_period, apply_single_child_guest_pricing
         from rateplans.models import round_price
 
-        # Извлекаем guest_ids/additional_service_ids/payment_type — не поля модели
+        # Извлекаем guests/additional_service_ids/payment_type — не поля модели
         validated_data.pop('payment_type', None)
-        guest_ids = validated_data.pop('guest_ids', [])
+        guests = validated_data.pop('guests', [])
         additional_services = validated_data.pop('additional_service_ids', [])
 
         unit = validated_data.get('unit')
@@ -398,14 +432,18 @@ class BookingSerializer(serializers.ModelSerializer):
         # Создаём бронирование
         booking = super().create(validated_data)
 
-        # Добавляем гостей
-        for i, guest in enumerate(guest_ids):
-            is_main = (i == 0)  # Первый гость — основной
-            BookingGuest.objects.create(
+        # Добавляем гостей — первый всегда основной (guest_id обязателен,
+        # проверено в validate()), остальные — взрослые (guest_id) и/или
+        # дети (child_age, надбавка начисляется сразу при создании слота).
+        for i, guest_data in enumerate(guests):
+            booking_guest = BookingGuest.objects.create(
                 booking=booking,
-                guest=guest,
-                is_main=is_main
+                guest=guest_data.get('guest_id'),
+                is_main=(i == 0),
+                child_age=guest_data.get('child_age'),
             )
+            if booking_guest.child_age is not None:
+                apply_single_child_guest_pricing(booking_guest)
 
         # Услуги: сперва бесплатные/входящие в тариф (без доплаты), затем
         # выбранные гостем платные допы (увеличивают total_price) — порядок

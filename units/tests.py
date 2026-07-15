@@ -157,7 +157,7 @@ class BookingOnUnitTests(APITestCase):
         }, format='json')
         guest_id = guest_resp.data['id']
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.standalone_unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.standalone_unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         return booking_resp
@@ -250,7 +250,7 @@ class UnitCheckinOptionsApiTests(APITestCase):
             'first_name': 'A', 'last_name': 'B', 'email': 'g@test.local', 'phone': '+1'
         }, format='json')
         self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_resp.data['id']],
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_resp.data['id']}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
 

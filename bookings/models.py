@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.contrib.auth import get_user_model
+from core.constants import DOCUMENT_TYPE_CHOICES
 
 User = get_user_model()
 
@@ -18,7 +19,10 @@ class Guest(models.Model):
     last_name = models.CharField(max_length=100, verbose_name='Фамилия')
     email = models.EmailField(verbose_name='Email')
     phone = models.CharField(max_length=20, verbose_name='Телефон')
-    passport_number = models.CharField(max_length=20, blank=True, null=True, verbose_name='Номер паспорта')
+    document_type = models.CharField(
+        max_length=20, choices=DOCUMENT_TYPE_CHOICES, blank=True, null=True, verbose_name='Тип документа'
+    )
+    document_number = models.CharField(max_length=50, blank=True, null=True, verbose_name='Номер документа')
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -39,6 +43,10 @@ class Guest(models.Model):
     def get_full_name(self):
         """Возвращает полное имя гостя"""
         return f"{self.last_name} {self.first_name}".strip()
+
+    def clean(self):
+        if bool(self.document_type) != bool(self.document_number):
+            raise ValidationError('document_type и document_number — оба или ни одного')
 
 
 class Booking(models.Model):
@@ -122,6 +130,11 @@ class Booking(models.Model):
         verbose_name='Токен доступа гостя',
         help_text='Только для броней с публичного виджета (source=widget) — позволяет '
                    'гостю без авторизации посмотреть/оплатить свою бронь'
+    )
+    widget = models.ForeignKey(
+        'widget.Widget', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='bookings', verbose_name='Виджет',
+        help_text='Через какой конкретно виджет создана бронь (только для source=widget)'
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='Статус')
     actual_check_in_at = models.DateTimeField(
@@ -227,8 +240,17 @@ class Booking(models.Model):
 
 class BookingGuest(models.Model):
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='booking_guests')
-    guest = models.ForeignKey(Guest, on_delete=models.CASCADE, related_name='booking_guests')
+    guest = models.ForeignKey(
+        Guest, on_delete=models.CASCADE, null=True, blank=True, related_name='booking_guests',
+        help_text='Пусто — гость-ребёнок без своего профиля (только возраст, см. child_age); '
+                   'обязателен для основного гостя (is_main=True).'
+    )
     is_main = models.BooleanField(default=False, verbose_name='Основной гость')
+    child_age = models.PositiveSmallIntegerField(
+        null=True, blank=True, verbose_name='Возраст ребёнка (лет), если гость — ребёнок',
+        help_text='Заполнено — цена за ночь для этого гостя считается отдельно '
+                   '(bookings.utils.get_child_nightly_price), не входит в базовую цену юнита'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -238,7 +260,27 @@ class BookingGuest(models.Model):
         unique_together = ('booking', 'guest')
 
     def __str__(self):
-        return f"{self.guest} ({self.booking})"
+        return f"{self.guest} ({self.booking})" if self.guest_id else f"Ребёнок {self.child_age} лет ({self.booking})"
+
+    def clean(self):
+        if self.guest_id is None and self.child_age is None:
+            raise ValidationError('Нужно указать guest (взрослый гость) или child_age (ребёнок без профиля)')
+        if self.is_main:
+            if self.guest_id is None:
+                raise ValidationError({'guest': 'Основной гость брони обязателен и не может быть ребёнком'})
+            if self.child_age is not None:
+                raise ValidationError({'child_age': 'Основной гость брони не может быть ребёнком'})
+        if self.child_age is not None and self.booking_id:
+            from .utils import get_max_child_age
+            max_age = get_max_child_age(self.booking.unit)
+            if not (0 <= self.child_age <= max_age):
+                raise ValidationError({'child_age': f'Возраст ребёнка должен быть от 0 до {max_age} лет'})
+            if not (self.booking.rate_plan_id and self.booking.rate_plan.use_child_pricing):
+                raise ValidationError({'child_age': 'Тариф этой брони не поддерживает детские цены'})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
 
 
 class BookingService(models.Model):

@@ -59,7 +59,7 @@ class GuestOwnershipTests(APITestCase):
         guest_id = guest_resp.data['id']
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
@@ -83,7 +83,7 @@ class GuestOwnershipTests(APITestCase):
         unit = Unit.objects.create(hotel=hotel, name='R2', capacity=2)
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'guest_ids': [foreign_guest_id],
+            'unit': unit.id, 'guests': [{'guest_id': foreign_guest_id}],
             'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 400)
@@ -97,7 +97,7 @@ class GuestOwnershipTests(APITestCase):
             'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
         }, format='json').data
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [own_guest['id']],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': own_guest['id']}],
             'check_in': '2026-10-01', 'check_out': '2026-10-05', 'guests_count': 1,
         }, format='json')
         booking_id = booking_resp.data['id']
@@ -131,7 +131,7 @@ class PriceCoverageTests(APITestCase):
     def test_booking_rejected_without_rate_plan(self):
         guest_id = self._guest('g0@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
@@ -141,7 +141,7 @@ class PriceCoverageTests(APITestCase):
         rate_plan = make_rate_plan(self.user, self.unit)
         guest_id = self._guest('g1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
@@ -152,7 +152,7 @@ class PriceCoverageTests(APITestCase):
         add_rate_plan_period(rate_plan, self.unit, '2026-08-01', '2026-08-02', price=1000)
         guest_id = self._guest('g2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
@@ -163,7 +163,7 @@ class PriceCoverageTests(APITestCase):
         add_rate_plan_period(rate_plan, self.unit, '2026-08-03', '2026-08-04', price=6000)
         guest_id = self._guest('g3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
@@ -203,7 +203,7 @@ class ManualBookingTests(APITestCase):
         # Тарифа нет вовсе — обычная бронь была бы отклонена, ручная без rate_plan — нет.
         guest_id = self._guest('manual1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'total_price': '12345.00',
         }, format='json')
@@ -213,7 +213,7 @@ class ManualBookingTests(APITestCase):
     def test_manual_booking_without_total_price_rejected(self):
         guest_id = self._guest('manual2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)
@@ -223,7 +223,7 @@ class ManualBookingTests(APITestCase):
         rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
         guest_id = self._guest('manual_discount@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'price_adjustment_type': 'percent', 'price_adjustment_value': '10',
         }, format='json')
@@ -247,7 +247,7 @@ class ManualBookingTests(APITestCase):
         )
         guest_id = self._guest('manual_deposit@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'payment_type': 'deposit',
         }, format='json')
@@ -273,7 +273,7 @@ class ManualBookingTests(APITestCase):
         rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
         guest_id = self._guest('manual_deposit_reject@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'payment_type': 'deposit',
         }, format='json')
@@ -284,7 +284,7 @@ class ManualBookingTests(APITestCase):
         rate_plan = make_rate_plan_with_price(self.user, self.unit, '2026-08-01', '2026-08-05', 1000)
         guest_id = self._guest('manual_markup@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'price_adjustment_type': 'fixed', 'price_adjustment_value': '-500',
         }, format='json')
@@ -303,7 +303,7 @@ class ManualBookingTests(APITestCase):
 
         guest_id = self._guest('manual3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'total_price': '1000.00',
         }, format='json')
@@ -332,7 +332,7 @@ class ManualBookingTests(APITestCase):
 
         guest_id = self._guest('manual4@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'total_price': '1000.00',
         }, format='json')
@@ -368,7 +368,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('early1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
@@ -384,7 +384,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('late1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_late_checkout': True, 'late_checkout_hours': 4,
         }, format='json')
@@ -400,7 +400,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('early2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
@@ -416,7 +416,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('early3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True, 'early_checkin_fee': '9999.00',
         }, format='json')
@@ -426,7 +426,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
     def test_requested_early_checkin_without_rate_plan_rejected(self):
         guest_id = self._guest('early4@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'guest_ids': [guest_id], 'is_manual': True,
+            'unit': self.unit.id, 'guests': [{'guest_id': guest_id}], 'is_manual': True,
             'total_price': '1000.00',
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True,
@@ -444,7 +444,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
         guest_id = self._guest('early5@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
@@ -459,13 +459,13 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         guest_id = self._guest('early6@test.local')
         # Другая бронь того же юнита выезжает ровно в день заезда новой брони.
         prior = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
         }, format='json')
         self.assertEqual(prior.status_code, 201, prior.data)
 
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
@@ -479,7 +479,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('early7@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
             'requested_early_checkin': True,
         }, format='json')
@@ -496,7 +496,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
         guest_id = self._guest('late2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_late_checkout': True,
         }, format='json')
@@ -511,13 +511,13 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         guest_id = self._guest('late3@test.local')
         # Другая бронь того же юнита заезжает ровно в день выезда новой брони.
         later = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
         }, format='json')
         self.assertEqual(later.status_code, 201, later.data)
 
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_late_checkout': True,
         }, format='json')
@@ -531,7 +531,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
         )
         guest_id = self._guest('late4@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
             'requested_late_checkout': True,
         }, format='json')
@@ -567,7 +567,7 @@ class AdditionalServicesBookingApiTests(APITestCase):
     def test_free_unit_service_auto_included_without_selection(self):
         guest_id = self._guest('svc1@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
@@ -578,7 +578,7 @@ class AdditionalServicesBookingApiTests(APITestCase):
     def test_additional_paid_service_increases_total_price_per_night(self):
         guest_id = self._guest('svc2@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
             'additional_service_ids': [self.spa.id],
         }, format='json')
@@ -593,7 +593,7 @@ class AdditionalServicesBookingApiTests(APITestCase):
         foreign_service = Service.objects.create(user=self.user, name='Unrelated', price=100)
         guest_id = self._guest('svc3@test.local')
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
             'additional_service_ids': [foreign_service.id],
         }, format='json')

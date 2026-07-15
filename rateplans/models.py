@@ -125,6 +125,12 @@ class RatePlan(models.Model):
         default=False, verbose_name='Доступен в каналах продаж (OTA)'
     )
 
+    use_child_pricing = models.BooleanField(
+        default=False, verbose_name='Использовать детские цены',
+        help_text='Разрешает отмечать гостей брони детьми (BookingGuest.child_age) и задавать '
+                   'вторую (детскую) цену на периоды тарифа (RatePlanPeriod.child_price)'
+    )
+
     # --- Ранний заезд / поздний выезд ---
     # Опциональная функция тарифа: *_enabled=False означает, что тариф вообще
     # не поддерживает её — тогда включить early_checkin_allowed/late_checkout_allowed
@@ -505,6 +511,11 @@ class RatePlanPeriod(models.Model):
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Цена за ночь',
         help_text='Обязательна, если у тарифа price_mode=manual; игнорируется при price_mode=derived'
     )
+    child_price = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name='Цена за ночь для ребёнка',
+        help_text='Используется только если у тарифа use_child_pricing=True; не задана — детский гость '
+                   'в диапазоне скидки считается по обычной цене этого периода'
+    )
     is_active = models.BooleanField(default=True, verbose_name='Активен')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -665,7 +676,7 @@ def ensure_default_restrictions(rate_plan_unit, start_date, end_date):
             )
 
 
-def set_price_period(rate_plan_unit, start_date, end_date, price=None):
+def set_price_period(rate_plan_unit, start_date, end_date, price=None, child_price=None):
     """
     Явное редактирование цены на диапазон (в т.ч. на 1 день). Тот же принцип,
     что и у set_restriction ниже — обрезает/разбивает/удаляет пересекающиеся
@@ -685,14 +696,14 @@ def set_price_period(rate_plan_unit, start_date, end_date, price=None):
             ends_after = row.end_date > end_date
             if starts_before and ends_after:
                 # Новый диапазон целиком внутри строки — режем на левый и
-                # правый остаток, сохраняя исходную цену на обеих частях.
+                # правый остаток, сохраняя исходную цену (и детскую) на обеих частях.
                 right_end = row.end_date
                 row.end_date = start_date - timedelta(days=1)
                 row.save()
                 RatePlanPeriod.objects.create(
                     rate_plan_unit=rate_plan_unit,
                     start_date=end_date + timedelta(days=1), end_date=right_end,
-                    price=row.price, is_active=row.is_active,
+                    price=row.price, child_price=row.child_price, is_active=row.is_active,
                 )
             elif starts_before and not ends_after:
                 row.end_date = start_date - timedelta(days=1)
@@ -704,7 +715,8 @@ def set_price_period(rate_plan_unit, start_date, end_date, price=None):
                 row.delete()
 
         return RatePlanPeriod.objects.create(
-            rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date, price=price,
+            rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date,
+            price=price, child_price=child_price,
         )
 
 

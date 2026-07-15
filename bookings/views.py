@@ -80,56 +80,67 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def add_guest(self, request, pk=None):
-        """Добавить гостя к бронированию"""
+        """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
         booking = self.get_object()
         guest_id = request.data.get('guest_id')
+        child_age = request.data.get('child_age')
         is_main = request.data.get('is_main', False)
 
-        if not guest_id:
+        if not guest_id and child_age is None:
             raise ValidationError({
-                'detail': 'Необходимо указать guest_id'
+                'detail': 'Необходимо указать guest_id и/или child_age'
             })
 
-        guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(
-            created_by=request.user.effective_owner
-        )
-        try:
-            guest = guest_qs.get(id=guest_id)
-        except Guest.DoesNotExist:
-            raise ValidationError({
-                'detail': 'Гость не найден или не принадлежит вам'
-            })
+        guest = None
+        if guest_id:
+            guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(
+                created_by=request.user.effective_owner
+            )
+            try:
+                guest = guest_qs.get(id=guest_id)
+            except Guest.DoesNotExist:
+                raise ValidationError({
+                    'detail': 'Гость не найден или не принадлежит вам'
+                })
 
-        if BookingGuest.objects.filter(booking=booking, guest=guest).exists():
-            raise ValidationError({
-                'detail': 'Гость уже добавлен к этому бронированию'
-            })
+            if BookingGuest.objects.filter(booking=booking, guest=guest).exists():
+                raise ValidationError({
+                    'detail': 'Гость уже добавлен к этому бронированию'
+                })
 
         booking_guest = BookingGuest.objects.create(
             booking=booking,
             guest=guest,
-            is_main=is_main
+            is_main=is_main,
+            child_age=child_age,
         )
+        if booking_guest.child_age is not None:
+            from .utils import apply_single_child_guest_pricing
+            apply_single_child_guest_pricing(booking_guest)
 
         serializer = BookingGuestSerializer(booking_guest)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'])
     def remove_guest(self, request, pk=None):
-        """Удалить гостя из бронирования"""
+        """
+        Удалить гостя из бронирования — взрослого по guest_id, либо
+        любого гостя (включая ребёнка без своего профиля) по booking_guest_id.
+        """
         booking = self.get_object()
         guest_id = request.data.get('guest_id')
+        booking_guest_id = request.data.get('booking_guest_id')
 
-        if not guest_id:
+        if not guest_id and not booking_guest_id:
             raise ValidationError({
-                'detail': 'Необходимо указать guest_id'
+                'detail': 'Необходимо указать guest_id или booking_guest_id'
             })
 
         try:
-            booking_guest = BookingGuest.objects.get(
-                booking=booking,
-                guest_id=guest_id
-            )
+            if booking_guest_id:
+                booking_guest = BookingGuest.objects.get(booking=booking, id=booking_guest_id)
+            else:
+                booking_guest = BookingGuest.objects.get(booking=booking, guest_id=guest_id)
         except BookingGuest.DoesNotExist:
             raise ValidationError({
                 'detail': 'Гость не найден в этом бронировании'
@@ -139,6 +150,10 @@ class BookingViewSet(viewsets.ModelViewSet):
             raise ValidationError({
                 'detail': 'Нельзя удалить основного гостя'
             })
+
+        if booking_guest.child_age is not None:
+            from .utils import remove_single_child_guest_pricing
+            remove_single_child_guest_pricing(booking_guest)
 
         booking_guest.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

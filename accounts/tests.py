@@ -346,7 +346,7 @@ class ManagerRoleTests(APITestCase):
         self.assertEqual(guest_resp.status_code, 201, guest_resp.data)
 
         booking_resp = self.client.post('/api/v1/bookings/', data={
-            'unit': unit.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_resp.data['id']],
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_resp.data['id']}],
             'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
         }, format='json')
         self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
@@ -516,7 +516,7 @@ class ManagerLocationAccessTests(APITestCase):
             'first_name': 'A', 'last_name': 'B', 'email': 'locg@test.local', 'phone': '+1'
         }, format='json').data['id']
         resp = self.client.post('/api/v1/bookings/', data={
-            'unit': self.unit_b.id, 'rate_plan': rate_plan.id, 'guest_ids': [guest_id],
+            'unit': self.unit_b.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
             'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
         }, format='json')
         self.assertEqual(resp.status_code, 400)

@@ -140,9 +140,16 @@ class BookingIntegrationTests(APITestCase):
 
 class WidgetBookingIntegrationTests(APITestCase):
     def setUp(self):
+        from django.core.cache import cache
+        from widget.models import Widget
+
+        # LocMemCache персистентен на весь прогон тестов — сбрасываем, чтобы
+        # WidgetBookingThrottle (10/hour, по IP) не исчерпывался суммарно по
+        # всем тестовым классам, создающим брони через виджет.
+        cache.clear()
         self.trial = make_trial_tariff()
         self.owner = create_active_user('notif_widget_owner', tariff=self.trial)
-        self.owner.generate_public_key()
+        self.widget = Widget.objects.create(user=self.owner, name='Notif Widget')
         self.hotel = Hotel.objects.create(
             user=self.owner, name='H', address='A', city='C', country='C', is_active=True
         )
@@ -154,7 +161,7 @@ class WidgetBookingIntegrationTests(APITestCase):
         )
 
     def test_widget_booking_creation_notifies_owner(self):
-        resp = self.client.post(f'/api/widget/{self.owner.public_key}/bookings/', data={
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
             'unit': self.unit.id,
             'check_in': str(self.check_in),
             'check_out': str(self.check_out),

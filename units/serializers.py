@@ -9,7 +9,11 @@ from .models import Unit, UnitCategory, UnitService
 class UnitCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = UnitCategory
-        fields = ['id', 'hotel', 'name', 'description', 'use_shared_media', 'is_active', 'created_at', 'updated_at']
+        fields = [
+            'id', 'hotel', 'name', 'description', 'use_shared_media', 'is_active',
+            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
+            'created_at', 'updated_at',
+        ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def __init__(self, *args, **kwargs):
@@ -19,6 +23,14 @@ class UnitCategorySerializer(serializers.ModelSerializer):
         if not (user and user.is_authenticated) or user.is_superuser:
             return
         self.fields['hotel'].queryset = Hotel.objects.filter(user=user.effective_owner)
+
+    def validate(self, data):
+        from core.utils import validate_child_age_settings
+        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
+        age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
+        age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
+        validate_child_age_settings(free_limit, age_from, age_to)
+        return data
 
 
 class UnitSerializer(serializers.ModelSerializer):
@@ -36,6 +48,7 @@ class UnitSerializer(serializers.ModelSerializer):
             'id', 'hotel', 'owner', 'category', 'name', 'description',
             'capacity', 'area', 'floor', 'is_active',
             *Unit.OVERRIDE_FIELDS,
+            'child_free_age_limit', 'child_price_age_from', 'child_price_age_to',
             'effective',
             'main_image', 'media_count', 'media_url',
             'created_at', 'updated_at',
@@ -51,6 +64,14 @@ class UnitSerializer(serializers.ModelSerializer):
         owner = user.effective_owner
         self.fields['hotel'].queryset = Hotel.objects.filter(user=owner)
         self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=owner)
+
+    def validate(self, data):
+        from core.utils import validate_child_age_settings
+        free_limit = data.get('child_free_age_limit', getattr(self.instance, 'child_free_age_limit', None))
+        age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
+        age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
+        validate_child_age_settings(free_limit, age_from, age_to)
+        return data
 
     def get_effective(self, obj) -> dict:
         return {field: obj.get_effective(field) for field in Unit.OVERRIDE_FIELDS}

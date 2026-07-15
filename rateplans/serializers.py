@@ -43,6 +43,7 @@ class RatePlanSerializer(serializers.ModelSerializer):
             'release_open_days_before', 'release_open_hours_before',
             'release_close_days_before', 'release_close_hours_before',
             'available_front_desk', 'available_booking_engine', 'available_ota',
+            'use_child_pricing',
             'restrict_to_managers', 'allowed_managers',
             'is_active', 'unit_ids', 'created_at', 'updated_at',
         ]
@@ -79,7 +80,7 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
     class Meta:
         model = RatePlanPeriod
         fields = [
-            'id', 'rate_plan_unit', 'start_date', 'end_date', 'price',
+            'id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'child_price',
             'is_active', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -96,7 +97,7 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         return set_price_period(
             validated_data['rate_plan_unit'], validated_data['start_date'], validated_data['end_date'],
-            price=validated_data.get('price'),
+            price=validated_data.get('price'), child_price=validated_data.get('child_price'),
         )
 
     def update(self, instance, validated_data):
@@ -108,8 +109,9 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
         start_date = validated_data.get('start_date', instance.start_date)
         end_date = validated_data.get('end_date', instance.end_date)
         price = validated_data.get('price', instance.price)
+        child_price = validated_data.get('child_price', instance.child_price)
         instance.delete()
-        return set_price_period(rate_plan_unit, start_date, end_date, price=price)
+        return set_price_period(rate_plan_unit, start_date, end_date, price=price, child_price=child_price)
 
 
 class RatePlanRestrictionSerializer(serializers.ModelSerializer):

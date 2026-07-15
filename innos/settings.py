@@ -307,6 +307,7 @@ REST_FRAMEWORK = {
         'register': '3/hour',
         'resend_confirmation': '3/hour',
         'widget_booking': '10/hour',
+        'widget_booking_per_key': '60/hour',
     },
 
     'DEFAULT_FILTER_BACKENDS': [

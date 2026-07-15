@@ -13,6 +13,45 @@ from bookings.models import Booking
 from hotels.models import Hotel
 from units.models import Unit
 from services.models import Service
+from .models import Widget
+from .theme import validate_widget_theme
+
+
+class WidgetSerializer(serializers.ModelSerializer):
+    """CRUD для конфигурации виджета — владельческая сторона (/api/v1/widget-configs/)."""
+    widget_key = serializers.CharField(read_only=True)
+    effective_theme = serializers.SerializerMethodField(help_text='theme, смёрженная с дефолтами (widget/theme.py)')
+
+    class Meta:
+        model = Widget
+        fields = [
+            'id', 'name', 'widget_type', 'widget_key', 'is_active',
+            'hotels', 'units', 'categories', 'theme', 'effective_theme', 'allowed_domains',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'widget_key', 'created_at', 'updated_at']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get('request')
+        if request and request.user.is_authenticated:
+            from units.models import UnitCategory
+            owner = request.user.effective_owner
+            self.fields['hotels'].queryset = owner.get_accessible_hotels()
+            self.fields['units'].queryset = owner.get_accessible_units()
+            self.fields['categories'].queryset = UnitCategory.objects.filter(hotel__user=owner)
+
+    def get_effective_theme(self, obj) -> dict:
+        return obj.get_effective_theme()
+
+    def validate_theme(self, value):
+        validate_widget_theme(value)
+        return value
+
+    def validate_allowed_domains(self, value):
+        if value and (not isinstance(value, list) or not all(isinstance(d, str) and d.strip() for d in value)):
+            raise serializers.ValidationError('Ожидается список непустых строк-доменов')
+        return value
 
 
 class WidgetHotelSerializer(serializers.ModelSerializer):
@@ -64,13 +103,18 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
                    'только полная оплата. {"type": "prepayment", "deposit_amount": ..., '
                    '"full_amount": ...} — можно выбрать предоплату или полную оплату.'
     )
+    child_pricing = serializers.SerializerMethodField(
+        help_text='Доступность и параметры детских цен для выбранного тарифа (start_date/end_date). '
+                   '{"enabled": false} — тариф не поддерживает детей. {"enabled": true, "free_age_limit", '
+                   '"price_age_from", "price_age_to", "max_child_age"} — параметры для селектора возраста.'
+    )
 
     class Meta:
         model = Unit
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'capacity', 'area', 'floor',
             'effective', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
-            'guarantee',
+            'guarantee', 'child_pricing',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -158,9 +202,26 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             'full_amount': str(total_price),
         }
 
+    def get_child_pricing(self, obj) -> dict:
+        start_date, end_date = self._parse_dates()
+        if not start_date:
+            return {'enabled': False}
+        from bookings.utils import get_cheapest_eligible_rate_plan, get_effective_child_settings, get_max_child_age
+        rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+        if not rate_plan or not rate_plan.use_child_pricing:
+            return {'enabled': False}
+        free_limit, price_age_from, price_age_to = get_effective_child_settings(obj)
+        return {
+            'enabled': True,
+            'free_age_limit': free_limit,
+            'price_age_from': price_age_from,
+            'price_age_to': price_age_to,
+            'max_child_age': get_max_child_age(obj),
+        }
+
 
 class WidgetBookingCreateSerializer(serializers.Serializer):
-    """Бронирование гостем без авторизации — контакты вместо guest_ids."""
+    """Бронирование гостем без авторизации — контакты вместо guest_ids, дети через поле children."""
     unit = serializers.PrimaryKeyRelatedField(queryset=Unit.objects.none())
     check_in = serializers.DateField()
     check_out = serializers.DateField()
@@ -174,16 +235,18 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         required=False, default=list,
         help_text='Доп. платные услуги юнита, не входящие в тариф — стоимость * кол-во суток брони.'
     )
+    children = serializers.ListField(
+        child=serializers.IntegerField(min_value=0), required=False, default=list,
+        help_text='Возраст (лет) каждого гостя-ребёнка, 0 = младенец до 1 года. '
+                   'Только если у выбранного тарифа use_child_pricing=True.'
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        owner = self.context.get('owner')
-        if owner:
-            from django.db.models import Q
-            self.fields['unit'].queryset = Unit.objects.filter(
-                Q(hotel__user=owner) | Q(owner=owner), is_active=True
-            )
-            self.fields['additional_service_ids'].child.queryset = Service.objects.filter(user=owner)
+        widget = self.context.get('widget')
+        if widget:
+            self.fields['unit'].queryset = widget.get_scoped_units_queryset()
+            self.fields['additional_service_ids'].child.queryset = Service.objects.filter(user=widget.user)
 
     def validate(self, data):
         unit = data['unit']
@@ -205,6 +268,24 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(f'"{unit.name}" не продаётся на выбранные даты')
         self._resolved_rate_plan = rate_plan
 
+        children = data.get('children') or []
+        if children:
+            if not rate_plan.use_child_pricing:
+                raise serializers.ValidationError(
+                    {'children': 'Выбранный тариф не поддерживает детские цены'}
+                )
+            from bookings.utils import get_max_child_age
+            max_age = get_max_child_age(unit)
+            invalid_ages = [age for age in children if not (0 <= age <= max_age)]
+            if invalid_ages:
+                raise serializers.ValidationError(
+                    {'children': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
+                )
+            if len(children) > data['guests_count']:
+                raise serializers.ValidationError(
+                    {'children': 'Количество детей не может превышать guests_count'}
+                )
+
         additional_services = data.get('additional_service_ids') or []
         if additional_services:
             from units.models import UnitService
@@ -223,9 +304,10 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         import uuid
         from bookings.models import Guest, BookingGuest
         from bookings.notifications import notify_guest_booking_created, notify_owner_booking_created
-        from bookings.utils import calculate_price_for_period
+        from bookings.utils import calculate_price_for_period, apply_single_child_guest_pricing
 
-        owner = self.context['owner']
+        widget = self.context['widget']
+        owner = widget.user
         unit = validated_data['unit']
         rate_plan = self._resolved_rate_plan
 
@@ -242,6 +324,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         booking = Booking.objects.create(
             unit=unit,
             rate_plan=rate_plan,
+            widget=widget,
             check_in=validated_data['check_in'],
             check_out=validated_data['check_out'],
             guests_count=validated_data['guests_count'],
@@ -251,6 +334,10 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             guest_access_token=uuid.uuid4(),
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+        for age in validated_data.get('children') or []:
+            child_guest = BookingGuest.objects.create(booking=booking, child_age=age)
+            apply_single_child_guest_pricing(child_guest)
 
         from services.utils import attach_included_and_free_services, attach_additional_services
         attach_included_and_free_services(booking)

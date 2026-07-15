@@ -26,6 +26,7 @@ from rateplans.views import (
     RatePlanViewSet, RatePlanPeriodViewSet, RatePlanRestrictionViewSet, RatePlanCancellationPeriodViewSet,
 )
 from notifications.views import NotificationViewSet
+from widget.views import WidgetViewSet
 
 router = DefaultRouter()
 
@@ -75,6 +76,9 @@ router.register(r'unit-channel-mappings', UnitChannelMappingViewSet, basename='u
 
 # In-app уведомления
 router.register(r'notifications', NotificationViewSet, basename='notification')
+
+# Виджеты (владельческий CRUD — публичная часть отдельно, вне /v1/, см. ниже)
+router.register(r'widget-configs', WidgetViewSet, basename='widget-config')
 
 # Версионированное API. Схема/докс/админка/вебхук провайдера намеренно
 # остаются вне /v1/ — это инфраструктурные пути, не часть версии бизнес-API

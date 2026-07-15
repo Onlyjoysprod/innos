@@ -1,78 +1,161 @@
 # widget/views.py
 """
-Публичный API виджета бронирования — без авторизации, доступ определяется
-по public_key владельца из URL. Отдельный, неверсионированный префикс
-(/api/widget/...), т.к. это контракт для стороннего встраиваемого кода,
-а не часть основного /api/v1/.
+Публичный API виджетов — без авторизации, доступ определяется по
+widget_key конкретного виджета (widget.models.Widget) из URL. Отдельный,
+неверсионированный префикс (/api/widget/...), т.к. это контракт для
+стороннего встраиваемого кода, а не часть основного /api/v1/.
 """
+
+from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
-from rest_framework import generics, status
-from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework import generics, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.filters import OrderingFilter
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.permissions import HasActiveSubscription, IsAccountOwner
 from bookings.models import Booking
 from hotels.models import Hotel
 from payments.serializers import PaymentSerializer
 from units.filters_api import UnitFilter
 from units.models import Unit
+from .models import Widget
 from .serializers import (
-    WidgetHotelSerializer, WidgetUnitSerializer,
+    WidgetSerializer, WidgetHotelSerializer, WidgetUnitSerializer,
     WidgetBookingCreateSerializer, WidgetBookingResultSerializer, WidgetBookingPayRequestSerializer,
 )
-from .throttles import WidgetBookingThrottle
+from .throttles import WidgetBookingThrottle, WidgetKeyRateThrottle
 
 User = get_user_model()
 
 
-def _get_owner(public_key):
-    return get_object_or_404(User, public_key=public_key)
+class WidgetViewSet(viewsets.ModelViewSet):
+    """Владельческий CRUD виджетов — /api/v1/widget-configs/."""
+    serializer_class = WidgetSerializer
+    permission_classes = [IsAuthenticated, HasActiveSubscription, IsAccountOwner]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_fields = ['widget_type', 'is_active']
+    ordering_fields = ['created_at', 'name']
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Widget.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            return Widget.objects.all()
+        return Widget.objects.filter(user=user.effective_owner)
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user.effective_owner)
+
+    @action(detail=True, methods=['post'])
+    def regenerate_key(self, request, pk=None):
+        """Перевыпустить widget_key — старые встраивания с прежним ключом перестают работать."""
+        widget = self.get_object()
+        widget.regenerate_key()
+        return Response(self.get_serializer(widget).data)
+
+    @action(detail=True, methods=['get'])
+    def embed_code(self, request, pk=None):
+        """
+        Готовый HTML-сниппет со актуальным widget_key/widget_type — сам
+        embed-скрипт (JS SDK) появится с фронтенд-частью, здесь только
+        валидный шаблон, чтобы не собирать атрибуты вручную.
+        """
+        widget = self.get_object()
+        snippet = (
+            f'<div data-innos-widget="{widget.widget_key}" data-widget-type="{widget.widget_type}"></div>\n'
+            f'<script src="https://YOUR-DOMAIN/widget/embed.js" data-widget-key="{widget.widget_key}" async></script>'
+        )
+        return Response({'widget_key': widget.widget_key, 'widget_type': widget.widget_type, 'embed_code': snippet})
 
 
-def _get_widget_booking(public_key, pk, token):
+def _domain_matches(hostname, pattern):
+    hostname, pattern = hostname.lower(), pattern.lower().lstrip('.')
+    if pattern.startswith('*.'):
+        return hostname == pattern[2:] or hostname.endswith(pattern[1:])
+    return hostname == pattern
+
+
+def _check_widget_origin(widget, request):
+    """
+    widget_key виден в исходнике HTML любого встраивающего сайта — если
+    владелец задал allowed_domains, требуем совпадения Origin/Referer.
+    Пусто (по умолчанию) — виджет открыт с любого домена, как раньше.
+    """
+    if not widget.allowed_domains:
+        return
+    origin = request.META.get('HTTP_ORIGIN') or request.META.get('HTTP_REFERER', '')
+    hostname = urlparse(origin).hostname if origin else None
+    if not hostname or not any(_domain_matches(hostname, d) for d in widget.allowed_domains):
+        raise PermissionDenied('Этот виджет не разрешён для использования с этого домена')
+
+
+def _get_widget(widget_key, request):
+    widget = get_object_or_404(Widget, widget_key=widget_key, is_active=True)
+    _check_widget_origin(widget, request)
+    return widget
+
+
+def _get_widget_booking(widget, pk, token):
     """Бронь виджета, доступная только с правильным guest_access_token."""
     if not token:
         return None
     return Booking.objects.filter(
-        Q(unit__hotel__user__public_key=public_key) | Q(unit__owner__public_key=public_key),
+        Q(unit__hotel__user=widget.user) | Q(unit__owner=widget.user),
         pk=pk, source='widget', guest_access_token=token,
     ).first()
 
 
-@extend_schema(description='Публичный список отелей владельца. Без пагинации — ответ это массив, не {results, count, ...}.')
+class WidgetPublicConfigView(APIView):
+    """GET — тип/название/оформление виджета, чтобы embed-скрипт мог сразу применить стили."""
+    permission_classes = [AllowAny]
+
+    def get(self, request, widget_key):
+        widget = _get_widget(widget_key, request)
+        return Response({
+            'widget_type': widget.widget_type,
+            'name': widget.name,
+            'theme': widget.get_effective_theme(),
+        })
+
+
+@extend_schema(description='Публичный список отелей в области действия виджета. Без пагинации — ответ это массив, не {results, count, ...}.')
 class WidgetHotelListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetHotelSerializer
-    # Только для генерации OpenAPI-схемы (там public_key недоступен) —
+    # Только для генерации OpenAPI-схемы (там widget_key недоступен) —
     # в реальных запросах всегда переопределяется get_queryset() ниже.
     queryset = Hotel.objects.none()
     pagination_class = None
 
     def get_queryset(self):
-        owner = _get_owner(self.kwargs['public_key'])
-        return Hotel.objects.filter(user=owner, is_active=True)
+        widget = _get_widget(self.kwargs['widget_key'], self.request)
+        return widget.get_scoped_hotels_queryset()
 
 
-@extend_schema(description='Публичный список бронируемых единиц владельца. Без пагинации — ответ это массив, не {results, count, ...} (как и остальной /api/widget/, в отличие от /api/v1/).')
+@extend_schema(description='Публичный список бронируемых единиц в области действия виджета. Без пагинации — ответ это массив, не {results, count, ...} (как и остальной /api/widget/, в отличие от /api/v1/).')
 class WidgetUnitListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetUnitSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = UnitFilter
-    # Только для генерации OpenAPI-схемы (там public_key недоступен) —
+    # Только для генерации OpenAPI-схемы (там widget_key недоступен) —
     # в реальных запросах всегда переопределяется get_queryset() ниже.
     queryset = Unit.objects.none()
     pagination_class = None
 
     def get_queryset(self):
-        owner = _get_owner(self.kwargs['public_key'])
-        return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), is_active=True)
+        widget = _get_widget(self.kwargs['widget_key'], self.request)
+        return widget.get_scoped_units_queryset()
 
 
 class WidgetUnitDetailView(generics.RetrieveAPIView):
@@ -81,18 +164,18 @@ class WidgetUnitDetailView(generics.RetrieveAPIView):
     lookup_url_kwarg = 'unit_id'
 
     def get_queryset(self):
-        owner = _get_owner(self.kwargs['public_key'])
-        return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), is_active=True)
+        widget = _get_widget(self.kwargs['widget_key'], self.request)
+        return widget.get_scoped_units_queryset()
 
 
 class WidgetBookingCreateView(generics.CreateAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetBookingCreateSerializer
-    throttle_classes = [WidgetBookingThrottle]
+    throttle_classes = [WidgetBookingThrottle, WidgetKeyRateThrottle]
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
-        context['owner'] = _get_owner(self.kwargs['public_key'])
+        context['widget'] = _get_widget(self.kwargs['widget_key'], self.request)
         return context
 
     def create(self, request, *args, **kwargs):
@@ -110,9 +193,10 @@ class WidgetBookingDetailView(APIView):
         description='Статус брони гостя. Параметр запроса: token (guest_access_token).',
         responses=WidgetBookingResultSerializer,
     )
-    def get(self, request, public_key, pk):
+    def get(self, request, widget_key, pk):
+        widget = _get_widget(widget_key, request)
         token = request.query_params.get('token')
-        booking = _get_widget_booking(public_key, pk, token)
+        booking = _get_widget_booking(widget, pk, token)
         if not booking:
             raise ValidationError({'detail': 'Бронь не найдена или неверный token'})
         return Response(WidgetBookingResultSerializer(booking).data)
@@ -123,9 +207,10 @@ class WidgetBookingPayView(APIView):
     permission_classes = [AllowAny]
 
     @extend_schema(request=WidgetBookingPayRequestSerializer, responses=PaymentSerializer)
-    def post(self, request, public_key, pk):
+    def post(self, request, widget_key, pk):
+        widget = _get_widget(widget_key, request)
         token = request.query_params.get('token') or request.data.get('token')
-        booking = _get_widget_booking(public_key, pk, token)
+        booking = _get_widget_booking(widget, pk, token)
         if not booking:
             raise ValidationError({'detail': 'Бронь не найдена или неверный token'})
 

@@ -430,7 +430,8 @@ class Command(BaseCommand):
                 last_name=guest_data['last_name'],
                 email=guest_data['email'],
                 phone=guest_data['phone'],
-                passport_number=guest_data.get('passport_number', ''),
+                document_type=guest_data.get('document_type'),
+                document_number=guest_data.get('document_number'),
                 comment=guest_data.get('comment', '')
             )
             guests.append(guest)
@@ -544,7 +545,8 @@ class Command(BaseCommand):
                 last_name=guest_data['last_name'],
                 email=guest_data['email'],
                 phone=guest_data['phone'],
-                passport_number=guest_data.get('passport_number', ''),
+                document_type=guest_data.get('document_type'),
+                document_number=guest_data.get('document_number'),
                 comment=guest_data.get('comment', '')
             )
             guests.append(guest)
@@ -751,7 +753,7 @@ class Command(BaseCommand):
                         'last_name': 'Смирнов',
                         'email': 'alexey@example.com',
                         'phone': '+7 999 111-22-33',
-                        'passport_number': '1234 567890',
+                        'document_type': 'passport', 'document_number': '1234 567890',
                         'comment': 'VIP-клиент'
                     },
                     {
@@ -759,7 +761,7 @@ class Command(BaseCommand):
                         'last_name': 'Смирнова',
                         'email': 'elena@example.com',
                         'phone': '+7 999 111-44-55',
-                        'passport_number': '1234 567891',
+                        'document_type': 'passport', 'document_number': '1234 567891',
                     },
                 ],
                 'booking_data': {
@@ -803,7 +805,7 @@ class Command(BaseCommand):
                         'last_name': 'Иванов',
                         'email': 'sergey@example.com',
                         'phone': '+7 999 222-33-44',
-                        'passport_number': '4321 567890',
+                        'document_type': 'passport', 'document_number': '4321 567890',
                         'comment': 'Постоянный клиент'
                     },
                     {
@@ -811,7 +813,7 @@ class Command(BaseCommand):
                         'last_name': 'Иванова',
                         'email': 'olga@example.com',
                         'phone': '+7 999 222-55-66',
-                        'passport_number': '4321 567891',
+                        'document_type': 'passport', 'document_number': '4321 567891',
                     },
                 ],
                 'booking_data': {
@@ -913,7 +915,7 @@ class Command(BaseCommand):
                         'last_name': 'Козлов',
                         'email': 'mikhail@example.com',
                         'phone': '+7 999 222-33-44',
-                        'passport_number': '5678 901234',
+                        'document_type': 'passport', 'document_number': '5678 901234',
                         'comment': 'Постоянный клиент'
                     },
                     {
@@ -921,14 +923,14 @@ class Command(BaseCommand):
                         'last_name': 'Козлова',
                         'email': 'anna@example.com',
                         'phone': '+7 999 222-55-66',
-                        'passport_number': '5678 901235',
+                        'document_type': 'passport', 'document_number': '5678 901235',
                     },
                     {
                         'first_name': 'Дмитрий',
                         'last_name': 'Козлов',
                         'email': 'dmitry@example.com',
                         'phone': '+7 999 222-77-88',
-                        'passport_number': '5678 901236',
+                        'document_type': 'passport', 'document_number': '5678 901236',
                     },
                 ],
                 'booking_data': {
@@ -972,7 +974,7 @@ class Command(BaseCommand):
                         'last_name': 'Морозов',
                         'email': 'igor@example.com',
                         'phone': '+7 999 333-44-55',
-                        'passport_number': '8765 432109',
+                        'document_type': 'passport', 'document_number': '8765 432109',
                         'comment': 'Предпочитает апартаменты'
                     },
                 ],

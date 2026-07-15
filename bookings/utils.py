@@ -56,6 +56,99 @@ def calculate_price_for_period(rate_plan, unit, check_in, check_out):
     return total
 
 
+def get_effective_child_settings(unit):
+    """
+    (free_age_limit, price_age_from, price_age_to) — ближайший явно
+    настроенный уровень по цепочке Unit → UnitCategory → Hotel →
+    User(owner) (уровень считается настроенным, если на нём
+    child_free_age_limit is not None — см. help_text полей); либо
+    (0, None, None), если не настроено нигде (дети тарифицируются как взрослые).
+    """
+    owner = unit.hotel.user if unit.hotel_id else unit.owner
+    levels = [unit]
+    if unit.category_id:
+        levels.append(unit.category)
+    if unit.hotel_id:
+        levels.append(unit.hotel)
+    levels.append(owner)
+    for obj in levels:
+        if obj is not None and obj.child_free_age_limit is not None:
+            return obj.child_free_age_limit, obj.child_price_age_from, obj.child_price_age_to
+    return 0, None, None
+
+
+def get_max_child_age(unit):
+    """Верхняя граница возраста ребёнка для селектора на фронте."""
+    free_limit, _, age_to = get_effective_child_settings(unit)
+    return max(free_limit, age_to or 0)
+
+
+def get_child_nightly_price(rate_plan, unit, night_date, age):
+    """
+    Цена за ночь для гостя-ребёнка заданного возраста: бесплатно
+    (age <= child_free_age_limit), по детской цене периода (age в диапазоне
+    child_price_age_from..to и у периода задан child_price), иначе — как
+    у взрослого (не попал ни в одну категорию, либо диапазон скидки задан,
+    но child_price на конкретный период не проставлен).
+    """
+    free_limit, age_from, age_to = get_effective_child_settings(unit)
+    if free_limit and age <= free_limit:
+        return Decimal('0')
+    if age_from is not None and age_to is not None and age_from <= age <= age_to:
+        from rateplans.models import RatePlanPeriod
+        period = RatePlanPeriod.objects.filter(
+            rate_plan_unit__rate_plan=rate_plan, rate_plan_unit__unit=unit,
+            start_date__lte=night_date, end_date__gte=night_date, is_active=True,
+        ).first()
+        if period and period.child_price is not None:
+            return period.child_price
+    return rate_plan.get_price_for_unit_date(unit, night_date) or Decimal('0')
+
+
+def calculate_children_surcharge(rate_plan, unit, check_in, check_out, child_ages):
+    """Сумма детских надбавок за весь период по списку возрастов гостей-детей."""
+    if not child_ages or not rate_plan or not rate_plan.use_child_pricing:
+        return Decimal('0')
+    total = Decimal('0')
+    for age in child_ages:
+        current_date = check_in
+        while current_date < check_out:
+            total += get_child_nightly_price(rate_plan, unit, current_date, age)
+            current_date += timedelta(days=1)
+    return total
+
+
+def apply_single_child_guest_pricing(booking_guest):
+    """
+    Добавляет надбавку ОДНОГО детского гостя к total_price брони — вызывается
+    ровно один раз в момент создания BookingGuest с заполненным child_age,
+    аддитивно (как services.utils.attach_additional_services), чтобы не
+    затирать уже накопленный total_price (доп. услуги и т.д.).
+    """
+    booking = booking_guest.booking
+    if booking_guest.child_age is None or not booking.rate_plan or not booking.rate_plan.use_child_pricing:
+        return
+    surcharge = calculate_children_surcharge(
+        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, [booking_guest.child_age]
+    )
+    if surcharge:
+        booking.total_price += surcharge
+        booking.save(update_fields=['total_price'])
+
+
+def remove_single_child_guest_pricing(booking_guest):
+    """Симметрично вычитает надбавку — вызывается перед удалением детского BookingGuest."""
+    booking = booking_guest.booking
+    if booking_guest.child_age is None or not booking.rate_plan or not booking.rate_plan.use_child_pricing:
+        return
+    surcharge = calculate_children_surcharge(
+        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, [booking_guest.child_age]
+    )
+    if surcharge:
+        booking.total_price = max(booking.total_price - surcharge, Decimal('0'))
+        booking.save(update_fields=['total_price'])
+
+
 def is_checkin_allowed(rate_plan, unit, check_in_date):
     """
     False, если на дату заезда действует "закрыть на заезд" — уже идущее
