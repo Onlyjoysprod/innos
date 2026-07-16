@@ -31,6 +31,7 @@ from .models import Widget
 from .serializers import (
     WidgetSerializer, WidgetHotelSerializer, WidgetUnitSerializer,
     WidgetBookingCreateSerializer, WidgetBookingResultSerializer, WidgetBookingPayRequestSerializer,
+    WidgetPublicConfigSerializer,
 )
 from .throttles import WidgetBookingThrottle, WidgetKeyRateThrottle
 
@@ -115,17 +116,18 @@ def _get_widget_booking(widget, pk, token):
     ).first()
 
 
+@extend_schema(responses=WidgetPublicConfigSerializer, description='Тип/название/оформление виджета, чтобы embed-скрипт мог сразу применить стили.')
 class WidgetPublicConfigView(APIView):
-    """GET — тип/название/оформление виджета, чтобы embed-скрипт мог сразу применить стили."""
     permission_classes = [AllowAny]
 
     def get(self, request, widget_key):
         widget = _get_widget(widget_key, request)
-        return Response({
+        data = {
             'widget_type': widget.widget_type,
             'name': widget.name,
             'theme': widget.get_effective_theme(),
-        })
+        }
+        return Response(WidgetPublicConfigSerializer(data).data)
 
 
 @extend_schema(description='Публичный список отелей в области действия виджета. Без пагинации — ответ это массив, не {results, count, ...}.')

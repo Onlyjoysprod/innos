@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from rest_framework import serializers
+from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from .models import Guest, Booking, BookingGuest, BookingService
 from services.models import Service
 
@@ -97,7 +98,7 @@ class BookingSerializer(serializers.ModelSerializer):
                    'услуги, входящие в тариф, подключаются автоматически и здесь указывать не нужно.'
     )
     payment_type = serializers.ChoiceField(
-        choices=[('deposit', 'Предоплата'), ('full', 'Полная оплата')], required=False, default='full',
+        choices=BOOKING_PAYMENT_TYPE_CHOICES, required=False, default='full',
         write_only=True,
         help_text='Только для ручных броней (is_manual=True) — как записать оплату при создании: '
                    'по гарантии тарифа (deposit, требует rate_plan.guarantee_type=prepayment) или '

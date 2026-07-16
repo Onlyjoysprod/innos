@@ -340,6 +340,14 @@ SPECTACULAR_SETTINGS = {
     'ENUM_NAME_OVERRIDES': {
         'EarlyLateModeEnum': 'rateplans.models.EARLY_LATE_MODE_CHOICES',
         'GuaranteePrepaymentTypeEnum': 'rateplans.models.GUARANTEE_PREPAYMENT_TYPE_CHOICES',
+        # Booking.status и Payment.status — разные наборы значений на поле с
+        # одинаковым именем "status".
+        'BookingStatusEnum': 'bookings.models.Booking.STATUS_CHOICES',
+        'PaymentStatusEnum': 'payments.models.Payment.PAYMENT_STATUS',
+        # Payment.payment_type (полный набор) vs "как оплатить ручную бронь"
+        # (deposit/full) — тоже одинаковое имя поля, разные значения.
+        'PaymentTypeEnum': 'payments.models.Payment.PAYMENT_TYPES',
+        'BookingPaymentTypeEnum': 'core.constants.BOOKING_PAYMENT_TYPE_CHOICES',
     },
 }
 

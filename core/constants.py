@@ -34,3 +34,14 @@ DOCUMENT_TYPE_CHOICES = [
     ('passport', 'Паспорт'),
     ('birth_certificate', 'Свидетельство о рождении'),
 ]
+
+# Способ оплаты РУЧНОЙ брони при создании (bookings.serializers.BookingSerializer,
+# widget.serializers.WidgetBookingPayRequestSerializer) — не путать с
+# Payment.PAYMENT_TYPES (payments/models.py), у которого свой, более широкий
+# набор значений (balance/subscription/manual и т.д.). Вынесено в общую
+# константу, чтобы оба сериализатора ссылались на один и тот же набор (иначе
+# drf-spectacular сочтёт их разными enum'ами с одинаковым именем поля).
+BOOKING_PAYMENT_TYPE_CHOICES = [
+    ('deposit', 'Предоплата'),
+    ('full', 'Полная оплата'),
+]

@@ -4,6 +4,8 @@ from datetime import datetime
 
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, OpenApiParameter
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -101,6 +103,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         ]
         return Response(RatePlanUnitSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(parameters=[OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.PATH)])
     @action(detail=True, methods=['delete'], url_path='detach_unit/(?P<unit_id>[^/.]+)')
     def detach_unit(self, request, pk=None, unit_id=None):
         """Отключить тариф от единицы."""

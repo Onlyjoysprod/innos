@@ -8,6 +8,7 @@ from datetime import datetime
 
 from rest_framework import serializers
 
+from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from core.utils import absolute_media_url
 from bookings.models import Booking
 from hotels.models import Hotel
@@ -15,6 +16,13 @@ from units.models import Unit
 from services.models import Service
 from .models import Widget
 from .theme import validate_widget_theme
+
+
+class WidgetPublicConfigSerializer(serializers.Serializer):
+    """Ответ WidgetPublicConfigView — публичный конфиг для embed-скрипта."""
+    widget_type = serializers.CharField()
+    name = serializers.CharField()
+    theme = serializers.DictField()
 
 
 class WidgetSerializer(serializers.ModelSerializer):
@@ -372,9 +380,7 @@ class WidgetBookingPayRequestSerializer(serializers.Serializer):
         required=False,
         help_text='guest_access_token брони. Можно передать в query-параметре ?token= вместо тела.'
     )
-    payment_type = serializers.ChoiceField(
-        choices=[('deposit', 'Предоплата'), ('full', 'Полная оплата')], required=False, default='full',
-    )
+    payment_type = serializers.ChoiceField(choices=BOOKING_PAYMENT_TYPE_CHOICES, required=False, default='full')
 
 
 class WidgetBookingResultSerializer(serializers.ModelSerializer):
