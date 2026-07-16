@@ -17,14 +17,14 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            'id', 'username', 'email', 'phone', 'company_name', 'role', 'tariff',
+            'id', 'username', 'email', 'phone', 'company_name', 'role', 'is_superuser', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
             'avatar_url', 'balance', 'public_key', 'created_at',
             'child_price_age_from', 'child_price_age_to',
             'legal_name', 'inn', 'ogrn', 'legal_address',
             'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
         ]
-        read_only_fields = ['id', 'role', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
+        read_only_fields = ['id', 'role', 'is_superuser', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
 
     def get_is_subscription_active(self, obj) -> bool:
         return obj.has_active_subscription()
@@ -78,8 +78,9 @@ class StaffCreateSerializer(serializers.ModelSerializer):
         fields = ['id', 'username', 'email', 'password']
 
     def create(self, validated_data):
+        from core.permissions import resolve_owner_for_write
         password = validated_data.pop('password')
-        owner = self.context['request'].user
+        owner = resolve_owner_for_write(self.context['request'])
         manager = User(account_owner=owner, role='manager', is_active=True, **validated_data)
         manager.set_password(password)
         manager.save()

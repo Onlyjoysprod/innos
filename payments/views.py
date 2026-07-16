@@ -7,7 +7,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
-from core.permissions import IsAccountOwner
+from core.permissions import IsAccountOwner, get_effective_owner
 from .models import Payment, PaymentProvider
 from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
 from .filters_api import PaymentFilter
@@ -32,7 +32,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
             return Payment.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return Payment.objects.all()
+            owner = get_effective_owner(self.request)
+            return Payment.objects.filter(user=owner) if owner else Payment.objects.none()
         return Payment.objects.filter(user=user.effective_owner)
     
     def create(self, request, *args, **kwargs):

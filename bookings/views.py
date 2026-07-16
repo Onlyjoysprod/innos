@@ -18,7 +18,10 @@ from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
 )
-from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write
+from core.permissions import (
+    IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write, get_effective_owner,
+    get_effective_units_queryset,
+)
 from services.models import Service
 
 
@@ -33,7 +36,8 @@ class GuestViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:
-            return Guest.objects.all()
+            owner = get_effective_owner(self.request)
+            return Guest.objects.filter(created_by=owner) if owner else Guest.objects.none()
         # created_by хранит владельца аккаунта (а не то, кто именно из
         # команды нажал "создать"), поэтому гостей, добавленных менеджером,
         # видит весь аккаунт — и владелец, и другие менеджеры.
@@ -52,20 +56,21 @@ class BookingViewSet(viewsets.ModelViewSet):
     ordering_fields = ['check_in', 'check_out', 'created_at', 'total_price', 'status']
 
     def get_queryset(self):
-        user = self.request.user
-        if user.is_superuser:
-            return Booking.objects.all()
-        return Booking.objects.filter(unit__in=user.get_accessible_units()).distinct()
+        return Booking.objects.filter(unit__in=get_effective_units_queryset(self.request)).distinct()
 
     def perform_create(self, serializer):
         """Создание бронирования"""
         unit = serializer.validated_data.get('unit')
-        user = self.request.user
 
-        if unit and not user.is_superuser and unit not in user.get_accessible_units():
-            raise ValidationError({
-                'detail': _('Вы не можете бронировать эту единицу')
-            })
+        if unit:
+            if self.request.user.is_superuser:
+                # Отдельно поднимает понятную ошибку, если суперпользователь
+                # не указал X-Act-As-User, вместо общего "нельзя бронировать".
+                resolve_owner_for_write(self.request)
+            if unit not in get_effective_units_queryset(self.request):
+                raise ValidationError({
+                    'detail': _('Вы не можете бронировать эту единицу')
+                })
 
         # payment_type читаем до save() — BookingSerializer.create() выкидывает
         # его из validated_data перед вызовом Booking.objects.create()
@@ -94,9 +99,8 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         guest = None
         if guest_id:
-            guest_qs = Guest.objects.all() if request.user.is_superuser else Guest.objects.filter(
-                created_by=request.user.effective_owner
-            )
+            owner = resolve_owner_for_write(request) if request.user.is_superuser else request.user.effective_owner
+            guest_qs = Guest.objects.filter(created_by=owner)
             try:
                 guest = guest_qs.get(id=guest_id)
             except Guest.DoesNotExist:
@@ -179,8 +183,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': _('Необходимо указать service_id')
             })
 
+        owner = resolve_owner_for_write(request) if request.user.is_superuser else request.user.effective_owner
         try:
-            service = Service.objects.get(id=service_id, user=request.user.effective_owner)
+            service = Service.objects.get(id=service_id, user=owner)
         except Service.DoesNotExist:
             raise ValidationError({
                 'detail': _('Услуга не найдена или не принадлежит вам')

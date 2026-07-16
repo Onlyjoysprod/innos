@@ -1,4 +1,3 @@
-from django.shortcuts import get_object_or_404
 from rest_framework import permissions
 from rest_framework.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
@@ -62,33 +61,86 @@ class IsAccountOwner(permissions.BasePermission):
         return bool(user and user.is_authenticated and (user.is_superuser or user.role == 'owner'))
 
 
-def resolve_owner_for_write(request):
+ACT_AS_HEADER = 'HTTP_X_ACT_AS_USER'
+
+
+def get_effective_owner(request):
     """
-    Определяет владельца, от имени которого создаётся/привязывается объект
-    в perform_create вьюсетов (Hotel, Unit, RatePlan, Widget, Service и т.д.).
+    Единая точка определения владельца, от чьего имени выполняется запрос —
+    используется и для scoping querysets на чтение (get_queryset), и для
+    perform_create/nested-serializer field querysets на запись.
 
     Обычный пользователь (владелец или менеджер) — всегда его effective_owner,
-    как и раньше. У суперпользователя нет своего тарифа/отелей/валюты — если
-    бы он создавал объекты "от себя" (его собственный effective_owner — он
-    сам), объект привязался бы к пустому служебному аккаунту, и все данные,
-    которые тянутся от владельца (валюта, часовой пояс, лимиты тарифа),
-    резолвились бы неверно либо создание тут же падало бы с "нет активного
-    тарифа". Поэтому суперпользователь обязан явно передать owner_id
-    (query-параметр или поле тела запроса) — id владельца, от имени
-    которого выполняется действие.
+    как и раньше. У суперпользователя нет своих отелей/тарифа/валюты — если
+    бы он видел/создавал объекты "от себя", это либо привязало бы данные к
+    пустому служебному аккаунту, либо (что хуже) вернуло бы вперемешку
+    данные всех владельцев сразу. Поэтому суперпользователь обязан явно
+    выбрать, от чьего имени действует, через заголовок
+    X-Act-As-User: <id владельца>. Без заголовка возвращает None —
+    вызывающий код должен трактовать это как "ничего не видно", а не
+    "видно всё".
     """
     user = request.user
     if not user.is_superuser:
         return user.effective_owner
 
-    owner_id = request.query_params.get('owner_id') or request.data.get('owner_id')
-    if not owner_id:
-        raise ValidationError({
-            'detail': _('Суперпользователь должен явно указать owner_id владельца, '
-                        'от имени которого выполняется действие')
-        })
+    header_val = request.META.get(ACT_AS_HEADER)
+    if not header_val:
+        return None
+
     from accounts.models import User
-    return get_object_or_404(User.objects.filter(account_owner__isnull=True), pk=owner_id)
+    try:
+        return User.objects.filter(account_owner__isnull=True).get(pk=header_val)
+    except (User.DoesNotExist, ValueError, TypeError):
+        raise ValidationError({
+            'detail': _('X-Act-As-User: владелец с таким id не найден')
+        })
+
+
+def resolve_owner_for_write(request):
+    """
+    Как get_effective_owner(), но для записи (perform_create) — там None
+    недопустим (нельзя создать объект "ничей"), поэтому сразу поднимает
+    понятную ошибку вместо того, чтобы вызывающему коду каждый раз проверять
+    None самостоятельно.
+    """
+    owner = get_effective_owner(request)
+    if owner is None:
+        raise ValidationError({
+            'detail': _('Суперпользователь должен указать заголовок X-Act-As-User '
+                        'с id владельца, от имени которого выполняется действие')
+        })
+    return owner
+
+
+def get_effective_hotels_queryset(request):
+    """
+    Отели, доступные "эффективному" пользователю запроса — как
+    user.get_accessible_hotels(), но корректно работает и для
+    суперпользователя, действующего через X-Act-As-User (у которого своего
+    account_owner/effective_owner нет, поэтому сам метод модели для него
+    всегда пуст). Обычным пользователям (владелец/менеджер) — без изменений,
+    включая ограничение по назначенным локациям.
+    """
+    user = request.user
+    if not user.is_superuser:
+        return user.get_accessible_hotels()
+    from hotels.models import Hotel
+    owner = get_effective_owner(request)
+    return Hotel.objects.filter(user=owner) if owner else Hotel.objects.none()
+
+
+def get_effective_units_queryset(request):
+    """Юниты, доступные "эффективному" пользователю запроса — см. get_effective_hotels_queryset."""
+    user = request.user
+    if not user.is_superuser:
+        return user.get_accessible_units()
+    from django.db.models import Q
+    from units.models import Unit
+    owner = get_effective_owner(request)
+    if not owner:
+        return Unit.objects.none()
+    return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
 
 
 class HasActiveSubscription(permissions.BasePermission):

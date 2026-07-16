@@ -15,6 +15,7 @@ from services.models import Service
 from bookings.models import Booking
 from bookings.serializers import BookingSerializer
 from payments.models import Payment
+from core.permissions import get_effective_hotels_queryset, get_effective_units_queryset, resolve_owner_for_write
 from .serializers import DashboardCalendarSerializer, DashboardStatsSerializer, UpcomingBookingsSerializer
 
 
@@ -54,7 +55,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         # юнитам, а не по отелям целиком, чтобы корректно показать и случай
         # точечного доступа к одной единице внутри отеля, к которому у
         # менеджера нет доступа на уровне всего отеля.
-        accessible_units = request.user.get_accessible_units().filter(is_active=True)
+        accessible_units = get_effective_units_queryset(request).filter(is_active=True)
         result = {}
 
         # ---------- Отели и их единицы ----------
@@ -144,11 +145,15 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if horizon_days <= 0:
             raise ValidationError({'detail': _('days должен быть положительным числом')})
 
-        user = request.user.effective_owner
-        accessible_units = request.user.get_accessible_units()
+        # В отличие от списков ниже (которые для суперпользователя без
+        # X-Act-As-User корректно пусты), эта сводка требует конкретного
+        # владельца — user.tariff/balance/subscription_expires_at и т.д.
+        # не имеют смысла для None, поэтому здесь заголовок обязателен.
+        user = resolve_owner_for_write(request)
+        accessible_units = get_effective_units_queryset(request)
 
         counts = {
-            'hotels': request.user.get_accessible_hotels().count(),
+            'hotels': get_effective_hotels_queryset(request).count(),
             'units': accessible_units.count(),
             # Услуги владельца не привязаны к конкретному отелю/юниту напрямую
             # (см. services.Service) — счётчик общий для аккаунта, без
@@ -278,7 +283,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         horizon = today + timedelta(days=days)
 
         bookings_qs = Booking.objects.filter(
-            unit__in=request.user.get_accessible_units(),
+            unit__in=get_effective_units_queryset(request),
             status__in=['pending', 'confirmed'],
         )
         check_ins = bookings_qs.filter(check_in__gte=today, check_in__lte=horizon).order_by('check_in')

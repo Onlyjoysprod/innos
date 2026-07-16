@@ -2,7 +2,7 @@
 
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
-from core.permissions import IsAccountOwner, resolve_owner_for_write
+from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from .models import SalesChannel, ChannelConnection, UnitChannelMapping
 from .serializers import SalesChannelSerializer, ChannelConnectionSerializer, UnitChannelMappingSerializer
 
@@ -27,7 +27,8 @@ class ChannelConnectionViewSet(viewsets.ModelViewSet):
             return ChannelConnection.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return ChannelConnection.objects.all()
+            owner = get_effective_owner(self.request)
+            return ChannelConnection.objects.filter(user=owner) if owner else ChannelConnection.objects.none()
         return ChannelConnection.objects.filter(user=user.effective_owner)
 
     def perform_create(self, serializer):
@@ -47,5 +48,8 @@ class UnitChannelMappingViewSet(viewsets.ModelViewSet):
             return UnitChannelMapping.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return UnitChannelMapping.objects.all()
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return UnitChannelMapping.objects.none()
+            return UnitChannelMapping.objects.filter(connection__user=owner)
         return UnitChannelMapping.objects.filter(connection__user=user.effective_owner)

@@ -314,36 +314,49 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
         self.superuser.subscription_expires_at = None
         self.superuser.save()
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
-        # Суперпользователь обязан явно указать owner_id — иначе perform_create
+        # Суперпользователь обязан явно указать X-Act-As-User — иначе perform_create
         # не может понять, от чьего имени создаётся объект (см. resolve_owner_for_write).
         resp = self.client.post('/api/v1/services/', data={
-            'name': 'S', 'price': '1.00', 'owner_id': self.superuser.id,
-        }, format='json')
+            'name': 'S', 'price': '1.00',
+        }, format='json', HTTP_X_ACT_AS_USER=str(self.superuser.id))
         self.assertEqual(resp.status_code, 201, resp.data)
 
-    def test_superuser_without_owner_id_gets_clear_error(self):
+    def test_superuser_without_act_as_header_gets_clear_error(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
         resp = self.client.post('/api/v1/services/', data={'name': 'S', 'price': '1.00'}, format='json')
         self.assertEqual(resp.status_code, 400, resp.data)
-        self.assertIn('owner_id', str(resp.data))
+        self.assertIn('X-Act-As-User', str(resp.data))
 
-    def test_superuser_with_owner_id_creates_for_that_owner_not_self(self):
+    def test_superuser_with_act_as_header_creates_for_that_owner_not_self(self):
         """
         Раньше perform_create привязывал бы объект к effective_owner
         суперпользователя (т.е. к нему самому) — теперь суперпользователь
-        обязан явно указать owner_id, и объект должен принадлежать именно
-        этому владельцу, а не суперпользователю.
+        обязан явно указать X-Act-As-User, и объект должен принадлежать
+        именно этому владельцу, а не суперпользователю.
         """
         from hotels.models import Hotel
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
         resp = self.client.post('/api/v1/hotels/', data={
             'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C',
             'phone': '+1', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
-            'owner_id': self.active_user.id,
-        }, format='json')
+        }, format='json', HTTP_X_ACT_AS_USER=str(self.active_user.id))
         self.assertEqual(resp.status_code, 201, resp.data)
         hotel = Hotel.objects.get(pk=resp.data['id'])
         self.assertEqual(hotel.user_id, self.active_user.id)
+
+    def test_superuser_act_as_header_scopes_read_queryset(self):
+        """GET-списки для суперпользователя без X-Act-As-User пусты, а не 'видно всё'."""
+        from hotels.models import Hotel
+        Hotel.objects.create(user=self.active_user, name='H', address='A', city='C', country='C')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+
+        empty_resp = self.client.get('/api/v1/hotels/')
+        self.assertEqual(empty_resp.status_code, 200)
+        self.assertEqual(empty_resp.data['count'], 0)
+
+        scoped_resp = self.client.get('/api/v1/hotels/', HTTP_X_ACT_AS_USER=str(self.active_user.id))
+        self.assertEqual(scoped_resp.status_code, 200)
+        self.assertEqual(scoped_resp.data['count'], 1)
 
 
 class AvatarTests(APITestCase):
@@ -698,3 +711,79 @@ class AutoRenewTrialRestrictionTests(APITestCase):
         self.trial_user.auto_renew = True
         with self.assertRaises(DjangoValidationError):
             self.trial_user.full_clean()
+
+
+class SuperuserOwnerPickerTests(APITestCase):
+    """
+    Поддержка фронтового 'owner picker' для суперпользователя: is_superuser
+    в профиле, поиск по username/email и фильтр по роли в /api/v1/users/.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('picker_owner', tariff=self.trial, email='picker_owner@test.local')
+        self.manager = create_manager_user(self.owner, 'picker_manager')
+        superuser = User.objects.create_user(
+            username='picker_super', email='picker_super@test.local', password='TestPass123!', is_active=True
+        )
+        superuser.is_superuser = True
+        superuser.save()
+        self.superuser = superuser
+
+    def test_is_superuser_exposed_on_me(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.get('/api/v1/users/me/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIn('is_superuser', resp.data)
+        self.assertFalse(resp.data['is_superuser'])
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/users/me/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertTrue(resp.data['is_superuser'])
+
+    def test_is_superuser_is_read_only(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.patch('/api/v1/users/me/update/', data={'is_superuser': True}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.owner.refresh_from_db()
+        self.assertFalse(self.owner.is_superuser)
+
+    def test_superuser_can_search_users_by_username_or_email(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/users/', {'search': 'picker_owner'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = {row['id'] for row in resp.data['results']}
+        self.assertIn(self.owner.id, ids)
+        self.assertNotIn(self.manager.id, ids)
+
+    def test_superuser_can_filter_users_by_role(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/users/', {'role': 'owner'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = {row['id'] for row in resp.data['results']}
+        self.assertIn(self.owner.id, ids)
+        self.assertNotIn(self.manager.id, ids)
+
+    def test_non_superuser_cannot_see_other_users_regardless_of_filter(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.get('/api/v1/users/', {'role': 'owner'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = {row['id'] for row in resp.data['results']}
+        self.assertEqual(ids, {self.owner.id})
+
+    def test_act_as_header_with_unknown_id_gives_clear_error(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/hotels/', HTTP_X_ACT_AS_USER='999999')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('X-Act-As-User', str(resp.data))
+
+    def test_act_as_header_cannot_target_a_manager(self):
+        """
+        X-Act-As-User должен указывать на владельца (account_owner=None),
+        не на менеджера — иначе можно было бы "притвориться" сотрудником
+        чужого аккаунта в обход того, что менеджеры сами доступа сюда не имеют.
+        """
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/hotels/', HTTP_X_ACT_AS_USER=str(self.manager.id))
+        self.assertEqual(resp.status_code, 400, resp.data)

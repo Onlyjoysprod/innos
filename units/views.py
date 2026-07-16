@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from bookings.models import Booking
-from core.permissions import HasActiveSubscription, resolve_owner_for_write
+from core.permissions import HasActiveSubscription, resolve_owner_for_write, get_effective_owner
 from services.models import Service
 from uploads.mixins import UploadMixin
 from .filters_api import UnitFilter
@@ -32,7 +32,10 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:
-            return Unit.objects.all()
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return Unit.objects.none()
+            return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
         return user.get_accessible_units()
 
     def perform_create(self, serializer):
@@ -343,7 +346,8 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:
-            return UnitCategory.objects.all()
+            owner = get_effective_owner(self.request)
+            return UnitCategory.objects.filter(hotel__user=owner) if owner else UnitCategory.objects.none()
         return UnitCategory.objects.filter(hotel__user=user.effective_owner)
 
     def perform_create(self, serializer):

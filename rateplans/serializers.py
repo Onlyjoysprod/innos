@@ -1,6 +1,7 @@
 # rateplans/serializers.py
 
 from rest_framework import serializers
+from core.permissions import get_effective_owner
 from services.models import Service
 from .models import (
     RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod,
@@ -18,9 +19,9 @@ class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         self.fields['rate_plan'].queryset = RatePlan.objects.filter(owner=owner)
 
 
@@ -53,9 +54,9 @@ class RatePlanSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         instance_id = getattr(self.instance, 'id', None)
         self.fields['derived_from'].queryset = RatePlan.objects.filter(owner=owner).exclude(id=instance_id)
         self.fields['min_nights_source'].queryset = RatePlan.objects.filter(owner=owner).exclude(id=instance_id)
@@ -89,9 +90,9 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
 
     def create(self, validated_data):
@@ -128,9 +129,9 @@ class RatePlanRestrictionSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
 
     def create(self, validated_data):

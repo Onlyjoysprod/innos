@@ -22,7 +22,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write
+from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from bookings.models import Booking
 from hotels.models import Hotel
 from payments.serializers import PaymentSerializer
@@ -52,7 +52,8 @@ class WidgetViewSet(viewsets.ModelViewSet):
             return Widget.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return Widget.objects.all()
+            owner = get_effective_owner(self.request)
+            return Widget.objects.filter(user=owner) if owner else Widget.objects.none()
         return Widget.objects.filter(user=user.effective_owner)
 
     def perform_create(self, serializer):

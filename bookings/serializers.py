@@ -162,12 +162,13 @@ class BookingSerializer(serializers.ModelSerializer):
         # поэтому сравниваем через effective_owner, а не request.user напрямую.
         # (request.user.is_authenticated исключает анонимного пользователя,
         # в т.ч. фейковый запрос при генерации OpenAPI-схемы.)
-        if request and request.user.is_authenticated and not request.user.is_superuser:
+        if request and request.user.is_authenticated:
             from django.db.models import Q
             from units.models import Unit
             from rateplans.models import RatePlan
+            from core.permissions import get_effective_owner
             user = request.user
-            owner = user.effective_owner
+            owner = get_effective_owner(request)
             self.fields['guests'].child.fields['guest_id'].queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
                 Q(hotel__user=owner) | Q(owner=owner)

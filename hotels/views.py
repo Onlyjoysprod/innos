@@ -9,7 +9,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from .models import Hotel
 from .serializers import HotelSerializer
 from .filters_api import HotelFilter
-from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write
+from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from uploads.mixins import UploadMixin
 
 
@@ -25,9 +25,11 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
     ordering_fields = ['name', 'star_rating', 'created_at']
 
     def get_queryset(self):
-        if self.request.user.is_superuser:
-            return Hotel.objects.all()
-        return self.request.user.get_accessible_hotels()
+        user = self.request.user
+        if user.is_superuser:
+            owner = get_effective_owner(self.request)
+            return Hotel.objects.filter(user=owner) if owner else Hotel.objects.none()
+        return user.get_accessible_hotels()
 
     def perform_create(self, serializer):
         user = resolve_owner_for_write(self.request)

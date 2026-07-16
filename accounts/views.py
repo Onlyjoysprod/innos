@@ -18,13 +18,15 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework.filters import SearchFilter
+from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle
-from core.permissions import IsAccountOwner
+from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
@@ -49,6 +51,12 @@ class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.none()
     serializer_class = UserSerializer
     permission_classes = [IsAuthenticated]
+    # Поиск/фильтр по роли имеют смысл только для суперпользователя — он
+    # строит из этого списка "owner picker" (кого выбрать в X-Act-As-User).
+    # Обычным пользователям не нужны — их queryset и так ограничен собой.
+    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filterset_fields = ['role']
+    search_fields = ['username', 'email']
 
     def get_queryset(self):
         """
@@ -202,10 +210,13 @@ class StaffViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return User.objects.none()
+        if self.request.user.is_superuser:
+            owner = get_effective_owner(self.request)
+            return User.objects.filter(account_owner=owner) if owner else User.objects.none()
         return User.objects.filter(account_owner=self.request.user)
 
     def perform_create(self, serializer):
-        owner = self.request.user
+        owner = resolve_owner_for_write(self.request)
         tariff = owner.tariff
         if tariff:
             manager_count = User.objects.filter(account_owner=owner, role='manager').count()
@@ -229,7 +240,7 @@ class StaffViewSet(viewsets.ModelViewSet):
         if not isinstance(hotel_ids, list):
             raise ValidationError({'detail': _('hotel_ids должен быть списком')})
 
-        owner = request.user
+        owner = resolve_owner_for_write(request)
         hotels = Hotel.objects.filter(id__in=hotel_ids, user=owner)
         if len(hotels) != len(set(hotel_ids)):
             found_ids = set(hotels.values_list('id', flat=True))
@@ -258,7 +269,7 @@ class StaffViewSet(viewsets.ModelViewSet):
         if not isinstance(unit_ids, list):
             raise ValidationError({'detail': _('unit_ids должен быть списком')})
 
-        owner = request.user
+        owner = resolve_owner_for_write(request)
         units = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), id__in=unit_ids)
         if len(units) != len(set(unit_ids)):
             found_ids = set(units.values_list('id', flat=True))
@@ -371,14 +382,16 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         """
         Возвращает транзакции в зависимости от прав:
-        - Суперпользователь → все транзакции
+        - Суперпользователь → транзакции владельца, указанного в X-Act-As-User
+          (без заголовка — ничего)
         - Обычный пользователь → только свои
         """
         if getattr(self, 'swagger_fake_view', False):
             return Transaction.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return Transaction.objects.all()
+            owner = get_effective_owner(self.request)
+            return Transaction.objects.filter(user=owner) if owner else Transaction.objects.none()
         return Transaction.objects.filter(user=user.effective_owner)
 
 

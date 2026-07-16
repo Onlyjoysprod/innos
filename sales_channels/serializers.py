@@ -2,6 +2,7 @@
 
 from django.db.models import Q
 from rest_framework import serializers
+from core.permissions import get_effective_owner
 from units.models import Unit
 from .models import SalesChannel, ChannelConnection, UnitChannelMapping
 
@@ -40,8 +41,8 @@ class UnitChannelMappingSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         self.fields['unit'].queryset = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
         self.fields['connection'].queryset = ChannelConnection.objects.filter(user=owner)

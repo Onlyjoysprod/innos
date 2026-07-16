@@ -9,7 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
-from core.permissions import HasActiveSubscription
+from core.permissions import HasActiveSubscription, get_effective_owner
 from .models import Upload
 from .serializers import UploadSerializer, UploadLimitsSerializer
 
@@ -22,15 +22,19 @@ class UploadViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:
-            return Upload.objects.all()
-
-        # Аватар — личный, привязан к конкретному логину (request.user), а
-        # не к аккаунту целиком; отель/юнит/категория — общие объекты
-        # аккаунта, видны через effective_owner (свои у менеджера объекты
-        # отсутствуют).
-        owner = user.effective_owner
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return Upload.objects.none()
+            avatar_owner = owner
+        else:
+            # Аватар — личный, привязан к конкретному логину (request.user), а
+            # не к аккаунту целиком; отель/юнит/категория — общие объекты
+            # аккаунта, видны через effective_owner (свои у менеджера объекты
+            # отсутствуют).
+            owner = user.effective_owner
+            avatar_owner = user
         return Upload.objects.filter(
-            models.Q(user=user) |
+            models.Q(user=avatar_owner) |
             models.Q(hotel__user=owner) |
             models.Q(unit__hotel__user=owner) |
             models.Q(unit__owner=owner) |

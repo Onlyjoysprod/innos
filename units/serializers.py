@@ -1,6 +1,7 @@
 # units/serializers.py
 
 from rest_framework import serializers
+from core.permissions import get_effective_owner
 from core.utils import absolute_media_url
 from hotels.models import Hotel
 from .models import Unit, UnitCategory, UnitService
@@ -20,9 +21,9 @@ class UnitCategorySerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        self.fields['hotel'].queryset = Hotel.objects.filter(user=user.effective_owner)
+        self.fields['hotel'].queryset = Hotel.objects.filter(user=get_effective_owner(request))
 
     def validate(self, data):
         from core.utils import validate_child_age_settings
@@ -58,9 +59,9 @@ class UnitSerializer(serializers.ModelSerializer):
         super().__init__(*args, **kwargs)
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
-        owner = user.effective_owner
+        owner = get_effective_owner(request)
         self.fields['hotel'].queryset = Hotel.objects.filter(user=owner)
         self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=owner)
 

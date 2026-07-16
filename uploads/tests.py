@@ -101,12 +101,27 @@ class OwnershipRestrictionTests(UploadsTestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
 
     def test_superuser_not_restricted(self):
+        """
+        Суперпользователь может привязать загрузку к отелю любого владельца,
+        но только явно указав его через X-Act-As-User — иначе поле hotel
+        сериализатора ограничено пустым queryset (см. get_effective_owner).
+        """
         admin = create_active_user('uploads_admin', tariff=self.trial, is_superuser=True, is_staff=True)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(admin))
+        resp = self.client.post(
+            '/api/v1/uploads/',
+            data={'file': self._image(), 'media_type': 'image', 'hotel': self.other_hotel.id},
+            format='multipart', HTTP_X_ACT_AS_USER=str(self.other.id),
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_superuser_without_act_as_header_cannot_attach_to_any_hotel(self):
+        admin = create_active_user('uploads_admin2', tariff=self.trial, is_superuser=True, is_staff=True)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(admin))
         resp = self.client.post('/api/v1/uploads/', data={
             'file': self._image(), 'media_type': 'image', 'hotel': self.other_hotel.id,
         }, format='multipart')
-        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.status_code, 400, resp.data)
 
 
 class PerObjectLimitTests(UploadsTestCase):

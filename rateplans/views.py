@@ -13,7 +13,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write
+from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory
 from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
@@ -39,7 +39,8 @@ class RatePlanViewSet(viewsets.ModelViewSet):
             return RatePlan.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return RatePlan.objects.all()
+            owner = get_effective_owner(self.request)
+            return RatePlan.objects.filter(owner=owner) if owner else RatePlan.objects.none()
         return RatePlan.objects.filter(owner=user.effective_owner)
 
     def perform_create(self, serializer):
@@ -53,7 +54,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         if not unit_id:
             raise ValidationError({'detail': _('Необходимо указать unit_id')})
 
-        owner = request.user.effective_owner
+        owner = resolve_owner_for_write(request)
         unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
 
         if RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
@@ -70,7 +71,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         if not category_id:
             raise ValidationError({'detail': _('Необходимо указать category_id')})
 
-        owner = request.user.effective_owner
+        owner = resolve_owner_for_write(request)
         category = get_object_or_404(UnitCategory.objects.filter(hotel__user=owner), id=category_id)
 
         units = Unit.objects.filter(category=category)
@@ -91,7 +92,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         if not hotel_id:
             raise ValidationError({'detail': _('Необходимо указать hotel_id')})
 
-        owner = request.user.effective_owner
+        owner = resolve_owner_for_write(request)
         hotel = get_object_or_404(Hotel.objects.filter(user=owner), id=hotel_id)
 
         units = Unit.objects.filter(hotel=hotel)
@@ -242,7 +243,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         if not (unit_id and start_date_str and end_date_str):
             raise ValidationError({'detail': _('Необходимо указать unit_id, start_date и end_date')})
 
-        owner = request.user.effective_owner
+        owner = resolve_owner_for_write(request)
         unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
         if not RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
             raise ValidationError({'detail': _('Тариф не подключён к этой единице')})
@@ -269,7 +270,10 @@ class RatePlanPeriodViewSet(viewsets.ModelViewSet):
             return RatePlanPeriod.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return RatePlanPeriod.objects.all()
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return RatePlanPeriod.objects.none()
+            return RatePlanPeriod.objects.filter(rate_plan_unit__rate_plan__owner=owner)
         return RatePlanPeriod.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)
 
 
@@ -289,7 +293,10 @@ class RatePlanRestrictionViewSet(viewsets.ModelViewSet):
             return RatePlanRestriction.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return RatePlanRestriction.objects.all()
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return RatePlanRestriction.objects.none()
+            return RatePlanRestriction.objects.filter(rate_plan_unit__rate_plan__owner=owner)
         return RatePlanRestriction.objects.filter(rate_plan_unit__rate_plan__owner=user.effective_owner)
 
 
@@ -304,5 +311,8 @@ class RatePlanCancellationPeriodViewSet(viewsets.ModelViewSet):
             return RatePlanCancellationPeriod.objects.none()
         user = self.request.user
         if user.is_superuser:
-            return RatePlanCancellationPeriod.objects.all()
+            owner = get_effective_owner(self.request)
+            if not owner:
+                return RatePlanCancellationPeriod.objects.none()
+            return RatePlanCancellationPeriod.objects.filter(rate_plan__owner=owner)
         return RatePlanCancellationPeriod.objects.filter(rate_plan__owner=user.effective_owner)

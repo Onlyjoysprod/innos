@@ -3,6 +3,7 @@
 from django.contrib.auth import get_user_model
 from django.db.models import Q
 from rest_framework import serializers
+from core.permissions import get_effective_owner
 from core.utils import absolute_media_url
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory
@@ -38,18 +39,21 @@ class UploadSerializer(serializers.ModelSerializer):
         # Без этого пользователь мог бы передать hotel/unit/category/user
         # чужого владельца и привязать (или переподвесить существующую)
         # загрузку на чужой объект — DRF по умолчанию не ограничивает
-        # queryset PK-полей владельцем. Суперпользователю ограничение не нужно.
+        # queryset PK-полей владельцем.
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if not (user and user.is_authenticated) or user.is_superuser:
+        if not (user and user.is_authenticated):
             return
         # Отель/юнит/категория — общие объекты аккаунта (у менеджера видны
-        # через effective_owner); user (аватар) — личный, только свой логин.
-        owner = user.effective_owner
+        # через effective_owner); user (аватар) — личный логин. Суперпользователь
+        # действует через X-Act-As-User — аватар в этом случае относится к
+        # выбранному владельцу, а не к самому суперпользователю.
+        owner = get_effective_owner(request)
+        avatar_owner = owner if user.is_superuser else user
         self.fields['hotel'].queryset = Hotel.objects.filter(user=owner)
         self.fields['unit'].queryset = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
         self.fields['category'].queryset = UnitCategory.objects.filter(hotel__user=owner)
-        self.fields['user'].queryset = User.objects.filter(pk=user.pk)
+        self.fields['user'].queryset = User.objects.filter(pk=avatar_owner.pk) if avatar_owner else User.objects.none()
 
     def get_file_url(self, obj) -> str | None:
         """Получить URL файла"""
