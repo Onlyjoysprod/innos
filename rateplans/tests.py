@@ -97,6 +97,65 @@ class RatePlanPriceTests(APITestCase):
             a.save()
 
 
+class PricingModeValidationTests(APITestCase):
+    """RatePlan.pricing_mode ('per_unit' — цена за номер, 'per_guest' — цена за 1 человека) и его связь с use_child_pricing."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('pricing_mode_owner', tariff=self.trial)
+
+    def test_use_child_pricing_rejected_on_per_unit_plan(self):
+        with self.assertRaises(ValidationError):
+            RatePlan.objects.create(
+                owner=self.owner, name='Test', pricing_mode='per_unit', use_child_pricing=True,
+            )
+
+    def test_use_child_pricing_allowed_on_per_guest_plan(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='Test', pricing_mode='per_guest', use_child_pricing=True,
+        )
+        self.assertTrue(plan.use_child_pricing)
+
+    def test_default_pricing_mode_is_per_unit(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='Test')
+        self.assertEqual(plan.pricing_mode, 'per_unit')
+
+    def test_min_guests_above_default_rejected_on_per_unit_plan(self):
+        with self.assertRaises(ValidationError):
+            RatePlan.objects.create(owner=self.owner, name='Test', pricing_mode='per_unit', min_guests=3)
+
+    def test_max_guests_rejected_on_per_unit_plan(self):
+        with self.assertRaises(ValidationError):
+            RatePlan.objects.create(owner=self.owner, name='Test', pricing_mode='per_unit', max_guests=4)
+
+    def test_guests_range_allowed_on_per_guest_plan(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='Test', pricing_mode='per_guest', min_guests=3, max_guests=6,
+        )
+        self.assertEqual(plan.min_guests, 3)
+        self.assertEqual(plan.max_guests, 6)
+
+    def test_max_guests_below_min_guests_rejected(self):
+        with self.assertRaises(ValidationError):
+            RatePlan.objects.create(
+                owner=self.owner, name='Test', pricing_mode='per_guest', min_guests=5, max_guests=3,
+            )
+
+    def test_accepts_guests_count(self):
+        plan = RatePlan.objects.create(
+            owner=self.owner, name='Test', pricing_mode='per_guest', min_guests=3, max_guests=6,
+        )
+        self.assertFalse(plan.accepts_guests_count(2))
+        self.assertTrue(plan.accepts_guests_count(3))
+        self.assertTrue(plan.accepts_guests_count(6))
+        self.assertFalse(plan.accepts_guests_count(7))
+
+    def test_accepts_guests_count_no_upper_bound(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='Test', pricing_mode='per_guest', min_guests=3)
+        self.assertFalse(plan.accepts_guests_count(2))
+        self.assertTrue(plan.accepts_guests_count(100))
+
+
 class MinNightsInheritanceTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()
@@ -161,6 +220,32 @@ class EligibleRatePlansTests(APITestCase):
 
         eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
         self.assertNotIn(plan, eligible)
+
+    def test_guests_count_outside_range_excludes_plan(self):
+        from bookings.utils import get_eligible_rate_plans
+        plan = self._plan(
+            name='GroupOnly', available_booking_engine=True, pricing_mode='per_guest',
+            min_guests=3, max_guests=6,
+        )
+        default_plan = self._plan(name='Regular', available_booking_engine=True)
+
+        too_few = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine', guests_count=2)
+        self.assertNotIn(plan, too_few)
+        self.assertIn(default_plan, too_few)
+
+        in_range = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine', guests_count=4)
+        self.assertIn(plan, in_range)
+
+        too_many = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine', guests_count=7)
+        self.assertNotIn(plan, too_many)
+
+    def test_guests_count_none_does_not_filter(self):
+        from bookings.utils import get_eligible_rate_plans
+        plan = self._plan(
+            name='GroupOnly', available_booking_engine=True, pricing_mode='per_guest', min_guests=3,
+        )
+        eligible = get_eligible_rate_plans(self.unit, self.start, self.end, channel='booking_engine')
+        self.assertIn(plan, eligible)
 
     def test_gap_in_price_excludes_plan(self):
         from bookings.utils import get_eligible_rate_plans

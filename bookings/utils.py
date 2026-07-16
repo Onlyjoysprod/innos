@@ -46,14 +46,24 @@ def find_unavailable_dates(rate_plan, unit, check_in, check_out):
     return gaps
 
 
-def calculate_price_for_period(rate_plan, unit, check_in, check_out):
-    """Рассчитать итоговую стоимость за период по тарифу."""
+def calculate_price_for_period(rate_plan, unit, check_in, check_out, adults_count=1, child_ages=None):
+    """
+    Итоговая стоимость проживания за период. Модель цены определяется
+    rate_plan.pricing_mode:
+    - per_unit — RatePlanPeriod.price это цена за сутки на весь номер, состав
+      гостей не влияет на стоимость (use_child_pricing в этом режиме запрещён
+      на уровне RatePlan.clean(), поэтому детская надбавка ниже не начисляется);
+    - per_guest — цена периода трактуется как цена за сутки на ОДНОГО взрослого,
+      умножается на adults_count, плюс надбавка за каждого ребёнка (calculate_children_surcharge).
+    """
     total = Decimal('0')
     current_date = check_in
     while current_date < check_out:
-        price = rate_plan.get_price_for_unit_date(unit, current_date)
-        total += price or Decimal('0')
+        price = rate_plan.get_price_for_unit_date(unit, current_date) or Decimal('0')
+        total += price * adults_count if rate_plan.pricing_mode == 'per_guest' else price
         current_date += timedelta(days=1)
+    if rate_plan.pricing_mode == 'per_guest':
+        total += calculate_children_surcharge(rate_plan, unit, check_in, check_out, child_ages or [])
     return total
 
 
@@ -133,44 +143,79 @@ def get_child_nightly_price(rate_plan, unit, night_date, age):
     return rate_plan.get_price_for_unit_date(unit, night_date) or Decimal('0')
 
 
-def calculate_children_surcharge(rate_plan, unit, check_in, check_out, child_ages):
-    """Сумма детских надбавок за весь период по списку возрастов гостей-детей."""
-    if not child_ages or not rate_plan or not rate_plan.use_child_pricing:
-        return Decimal('0')
+def get_guest_nightly_price(rate_plan, unit, night_date, child_age=None):
+    """
+    Цена размещения ОДНОГО гостя за одну ночь: child_age=None — взрослый
+    (полная цена тарифа за эту ночь), иначе — по возрастным правилам
+    (get_child_nightly_price).
+    """
+    if child_age is not None:
+        return get_child_nightly_price(rate_plan, unit, night_date, child_age)
+    return rate_plan.get_price_for_unit_date(unit, night_date) or Decimal('0')
+
+
+def calculate_guest_stay_price(rate_plan, unit, check_in, check_out, child_age=None):
+    """
+    Стоимость размещения ОДНОГО гостя (взрослого или ребёнка) за весь период —
+    используется для симметричного начисления/списания при add_guest/remove_guest
+    в pricing_mode='per_guest' (в 'per_unit' состав гостей не влияет на цену
+    номера — вызывающие функции гейтят это по pricing_mode).
+    """
     total = Decimal('0')
-    for age in child_ages:
-        current_date = check_in
-        while current_date < check_out:
-            total += get_child_nightly_price(rate_plan, unit, current_date, age)
-            current_date += timedelta(days=1)
+    current_date = check_in
+    while current_date < check_out:
+        total += get_guest_nightly_price(rate_plan, unit, current_date, child_age)
+        current_date += timedelta(days=1)
     return total
 
 
-def apply_single_child_guest_pricing(booking_guest):
+def calculate_children_surcharge(rate_plan, unit, check_in, check_out, child_ages):
     """
-    Добавляет надбавку ОДНОГО детского гостя к total_price брони — вызывается
-    ровно один раз в момент создания BookingGuest с заполненным child_age,
-    аддитивно (как services.utils.attach_additional_services), чтобы не
-    затирать уже накопленный total_price (доп. услуги и т.д.).
+    Сумма детских надбавок за весь период по списку возрастов гостей-детей —
+    используется при первоначальном расчёте total_price (см. calculate_price_for_period).
+    """
+    if not child_ages or not rate_plan or not rate_plan.use_child_pricing:
+        return Decimal('0')
+    return sum(
+        (calculate_guest_stay_price(rate_plan, unit, check_in, check_out, age) for age in child_ages),
+        Decimal('0'),
+    )
+
+
+def get_booking_guest_composition(booking):
+    """(adults_count, child_ages) фактического состава гостей уже созданной брони."""
+    guests = list(booking.booking_guests.all())
+    child_ages = [bg.child_age for bg in guests if bg.child_age is not None]
+    return len(guests) - len(child_ages), child_ages
+
+
+def apply_single_guest_pricing(booking_guest):
+    """
+    Начисляет стоимость ОДНОГО гостя (взрослого или ребёнка), добавленного к
+    уже существующей брони через add_guest — аддитивно поверх total_price (как
+    services.utils.attach_additional_services), не трогая цену, уже
+    посчитанную при создании брони за исходный состав гостей. В
+    pricing_mode='per_unit' состав гостей не влияет на цену номера — функция
+    не делает ничего.
     """
     booking = booking_guest.booking
-    if booking_guest.child_age is None or not booking.rate_plan or not booking.rate_plan.use_child_pricing:
+    if not booking.rate_plan or booking.rate_plan.pricing_mode != 'per_guest':
         return
-    surcharge = calculate_children_surcharge(
-        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, [booking_guest.child_age]
+    surcharge = calculate_guest_stay_price(
+        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, booking_guest.child_age
     )
     if surcharge:
         booking.total_price += surcharge
         booking.save(update_fields=['total_price'])
 
 
-def remove_single_child_guest_pricing(booking_guest):
-    """Симметрично вычитает надбавку — вызывается перед удалением детского BookingGuest."""
+def remove_single_guest_pricing(booking_guest):
+    """Симметрично вычитает стоимость гостя — вызывается перед удалением BookingGuest."""
     booking = booking_guest.booking
-    if booking_guest.child_age is None or not booking.rate_plan or not booking.rate_plan.use_child_pricing:
+    if not booking.rate_plan or booking.rate_plan.pricing_mode != 'per_guest':
         return
-    surcharge = calculate_children_surcharge(
-        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, [booking_guest.child_age]
+    surcharge = calculate_guest_stay_price(
+        booking.rate_plan, booking.unit, booking.check_in, booking.check_out, booking_guest.child_age
     )
     if surcharge:
         booking.total_price = max(booking.total_price - surcharge, Decimal('0'))
@@ -271,11 +316,13 @@ def get_early_late_checkin_options(rate_plan, unit, check_in, check_out, exclude
     return {'early_checkin': early, 'late_checkout': late}
 
 
-def get_eligible_rate_plans(unit, check_in, check_out, channel):
+def get_eligible_rate_plans(unit, check_in, check_out, channel, guests_count=None):
     """
     Тарифы, подключённые к единице, доступные для указанного канала
     ('front_desk' | 'booking_engine' | 'ota'), без пробелов в цене на весь
     период, с разрешённым заездом и подходящим мин. количеством ночей.
+    guests_count (если известен) дополнительно отсекает тарифы с
+    min_guests/max_guests, не покрывающими это количество гостей.
     """
     from rateplans.models import RatePlan
     channel_field = CHANNEL_FIELDS[channel]
@@ -288,6 +335,8 @@ def get_eligible_rate_plans(unit, check_in, check_out, channel):
     eligible = []
     for rate_plan in candidates:
         if nights < rate_plan.get_effective_min_nights():
+            continue
+        if guests_count is not None and not rate_plan.accepts_guests_count(guests_count):
             continue
         if not is_checkin_allowed(rate_plan, unit, check_in):
             continue
@@ -327,18 +376,39 @@ def calculate_cancellation_penalty(booking, at=None):
     if penalty_type == 'fixed':
         return min(rate_plan.cancellation_penalty_amount, total)
     if penalty_type == 'first_night':
+        if rate_plan.pricing_mode == 'per_guest':
+            adults_count, child_ages = get_booking_guest_composition(booking)
+            adult_price = rate_plan.get_price_for_unit_date(booking.unit, booking.check_in) or Decimal('0')
+            children_total = sum(
+                (get_child_nightly_price(rate_plan, booking.unit, booking.check_in, age) for age in child_ages),
+                Decimal('0'),
+            )
+            return adult_price * (adults_count or 1) + children_total
         return rate_plan.get_price_for_unit_date(booking.unit, booking.check_in) or Decimal('0')
     if penalty_type == 'full':
         return total
     return Decimal('0')
 
 
-def get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel):
-    """Самый дешёвый подходящий тариф для канала, либо None — нет ни одного."""
-    eligible = get_eligible_rate_plans(unit, check_in, check_out, channel)
+def get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel, adults_count=1, child_ages=None):
+    """
+    Самый дешёвый подходящий тариф для канала, либо None — нет ни одного.
+    adults_count/child_ages — фактический состав гостей (если уже известен на
+    момент выбора тарифа, например при создании брони через виджет): влияет
+    на сравнение стоимости для тарифов с pricing_mode='per_guest', а также
+    отсекает тарифы, у которых общее количество гостей не подходит под их
+    min_guests/max_guests (RatePlan.accepts_guests_count).
+    """
+    child_ages = child_ages or []
+    eligible = get_eligible_rate_plans(
+        unit, check_in, check_out, channel, guests_count=adults_count + len(child_ages)
+    )
     if not eligible:
         return None
-    return min(eligible, key=lambda rp: calculate_price_for_period(rp, unit, check_in, check_out))
+    return min(
+        eligible,
+        key=lambda rp: calculate_price_for_period(rp, unit, check_in, check_out, adults_count, child_ages),
+    )
 
 
 def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):

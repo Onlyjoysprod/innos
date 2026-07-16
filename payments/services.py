@@ -217,9 +217,11 @@ def _create_manual_payment(booking, amount):
 
     base_amount = None
     if booking.rate_plan_id:
-        from bookings.utils import calculate_price_for_period
+        from bookings.utils import calculate_price_for_period, get_booking_guest_composition
+        adults_count, child_ages = get_booking_guest_composition(booking)
         base_amount = calculate_price_for_period(
-            booking.rate_plan, booking.unit, booking.check_in, booking.check_out
+            booking.rate_plan, booking.unit, booking.check_in, booking.check_out,
+            adults_count=adults_count or 1, child_ages=child_ages,
         )
 
     payment = Payment(

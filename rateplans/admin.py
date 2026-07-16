@@ -54,7 +54,10 @@ class RatePlanAdmin(admin.ModelAdmin):
             'fields': ('price_mode', 'derived_from', 'price_adjustment_percent', 'price_rounding')
         }),
         ('Ограничения', {
-            'fields': ('min_nights_mode', 'min_nights', 'min_nights_source', 'included_services')
+            'fields': (
+                'min_nights_mode', 'min_nights', 'min_nights_source',
+                'min_guests', 'max_guests', 'included_services',
+            )
         }),
         ('Ранний заезд / поздний выезд', {
             'fields': (

@@ -75,6 +75,10 @@ class RatePlan(models.Model):
         ('manual', 'Указывается вручную'),
         ('inherited', 'Наследуется от другого тарифа'),
     ]
+    PRICING_MODE_CHOICES = [
+        ('per_unit', 'За сутки на весь номер'),
+        ('per_guest', 'За сутки за 1 человека'),
+    ]
 
     owner = models.ForeignKey(
         'accounts.User', on_delete=models.CASCADE, related_name='rate_plans', verbose_name='Владелец'
@@ -99,6 +103,13 @@ class RatePlan(models.Model):
     price_rounding = models.CharField(
         max_length=4, choices=ROUNDING_CHOICES, default='none', verbose_name='Округление цены'
     )
+    pricing_mode = models.CharField(
+        max_length=10, choices=PRICING_MODE_CHOICES, default='per_unit', verbose_name='Модель цены',
+        help_text='per_unit — RatePlanPeriod.price это цена за сутки на весь номер, состав гостей не '
+                   'влияет на стоимость (только на проверку вместимости). per_guest — RatePlanPeriod.price '
+                   'это цена за сутки на ОДНОГО взрослого, итог умножается на кол-во взрослых гостей; '
+                   'только в этом режиме доступны детские цены (use_child_pricing).'
+    )
 
     min_nights_mode = models.CharField(
         max_length=10, choices=MIN_NIGHTS_MODE_CHOICES, default='manual',
@@ -109,6 +120,18 @@ class RatePlan(models.Model):
         'self', on_delete=models.SET_NULL, null=True, blank=True, related_name='min_nights_dependents',
         verbose_name='Тариф-источник мин. количества ночей',
         help_text='Используется, если min_nights_mode=inherited'
+    )
+
+    min_guests = models.PositiveIntegerField(
+        default=1, verbose_name='Минимальное количество гостей',
+        help_text='Тариф применяется только при guests_count >= min_guests. Значение 1 (по умолчанию) '
+                   'означает отсутствие ограничения. Доступно только при pricing_mode=per_guest — цена '
+                   'номера целиком (per_unit) не зависит от количества гостей, поэтому такое ограничение '
+                   'там не имеет смысла.'
+    )
+    max_guests = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Максимальное количество гостей',
+        help_text='Пусто — без ограничения сверху. Доступно только при pricing_mode=per_guest.'
     )
 
     included_services = models.ManyToManyField(
@@ -127,8 +150,9 @@ class RatePlan(models.Model):
 
     use_child_pricing = models.BooleanField(
         default=False, verbose_name='Использовать детские цены',
-        help_text='Разрешает отмечать гостей брони детьми (BookingGuest.child_age) и задавать '
-                   'вторую (детскую) цену на периоды тарифа (RatePlanPeriod.child_price)'
+        help_text='Доступно только при pricing_mode=per_guest. Разрешает отмечать гостей брони детьми '
+                   '(BookingGuest.child_age) и задавать вторую (детскую) цену на периоды тарифа '
+                   '(RatePlanPeriod.child_price)'
     )
 
     # --- Ранний заезд / поздний выезд ---
@@ -255,6 +279,17 @@ class RatePlan(models.Model):
     def clean(self):
         self._check_no_cycle('derived_from')
         self._check_no_cycle('min_nights_source')
+        if self.use_child_pricing and self.pricing_mode != 'per_guest':
+            raise ValidationError(
+                {'use_child_pricing': 'Детские цены доступны только при pricing_mode=per_guest'}
+            )
+        if self.max_guests is not None and self.min_guests > self.max_guests:
+            raise ValidationError({'max_guests': 'max_guests не может быть меньше min_guests'})
+        has_guests_restriction = self.min_guests > 1 or self.max_guests is not None
+        if has_guests_restriction and self.pricing_mode != 'per_guest':
+            raise ValidationError(
+                {'min_guests': 'Ограничение по количеству гостей доступно только при pricing_mode=per_guest'}
+            )
 
     def _check_no_cycle(self, field_name):
         source_id_attr = f'{field_name}_id'
@@ -282,6 +317,14 @@ class RatePlan(models.Model):
             seen.add(node.id)
             node = node.min_nights_source
         return node.min_nights
+
+    def accepts_guests_count(self, guests_count):
+        """True, если тариф применим при данном общем количестве гостей (взрослые + дети)."""
+        if guests_count < self.min_guests:
+            return False
+        if self.max_guests is not None and guests_count > self.max_guests:
+            return False
+        return True
 
     def get_free_cancellation_days_before(self, check_in):
         """

@@ -142,7 +142,7 @@ class ChildPricingCalculationTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, name='Room', is_active=True)
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)
-        self.rate_plan = make_rate_plan(self.owner, self.unit, use_child_pricing=True)
+        self.rate_plan = make_rate_plan(self.owner, self.unit, pricing_mode='per_guest', use_child_pricing=True)
         add_rate_plan_period(
             self.rate_plan, self.unit, self.check_in, self.check_out, price=1000, child_price=300,
         )
@@ -202,7 +202,10 @@ class BookingGuestChildValidationTests(APITestCase):
         )
 
     def _make_booking(self, use_child_pricing):
-        rate_plan = make_rate_plan(self.owner, self.unit, use_child_pricing=use_child_pricing)
+        pricing_mode = 'per_guest' if use_child_pricing else 'per_unit'
+        rate_plan = make_rate_plan(
+            self.owner, self.unit, pricing_mode=pricing_mode, use_child_pricing=use_child_pricing
+        )
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
         return Booking.objects.create(
             unit=self.unit, rate_plan=rate_plan, check_in=self.check_in, check_out=self.check_out,
@@ -261,7 +264,8 @@ class BookingChildPricingIntegrationTests(APITestCase):
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)  # 2 ночи
         self.rate_plan = make_rate_plan(
-            self.owner, self.unit, use_child_pricing=True, available_booking_engine=True,
+            self.owner, self.unit, pricing_mode='per_guest', use_child_pricing=True,
+            available_booking_engine=True,
         )
         add_rate_plan_period(
             self.rate_plan, self.unit, self.check_in, self.check_out, price=1000, child_price=300,
@@ -374,6 +378,177 @@ class BookingChildPricingIntegrationTests(APITestCase):
 
         booking = Booking.objects.get(id=booking_id)
         self.assertEqual(float(booking.total_price), 2000.0)
+
+
+class PricingModeCalculationTests(APITestCase):
+    """
+    bookings.utils.calculate_price_for_period — pricing_mode='per_unit' игнорирует
+    состав гостей (цена за номер целиком), pricing_mode='per_guest' умножает
+    цену периода на adults_count (цена за 1 взрослого).
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('pricing_mode_calc_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.owner, name='H', address='A', city='C', country='C', is_active=True
+        )
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=4, is_active=True)
+        self.check_in = date.today() + timedelta(days=10)
+        self.check_out = self.check_in + timedelta(days=2)  # 2 ночи
+
+    def test_per_unit_ignores_adults_count(self):
+        from bookings.utils import calculate_price_for_period
+        rate_plan = make_rate_plan(self.owner, self.unit, pricing_mode='per_unit')
+        add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
+        price_1 = calculate_price_for_period(rate_plan, self.unit, self.check_in, self.check_out, adults_count=1)
+        price_4 = calculate_price_for_period(rate_plan, self.unit, self.check_in, self.check_out, adults_count=4)
+        self.assertEqual(price_1, Decimal('2000'))
+        self.assertEqual(price_4, Decimal('2000'))  # цена номера не зависит от кол-ва гостей
+
+    def test_per_guest_multiplies_by_adults_count(self):
+        from bookings.utils import calculate_price_for_period
+        rate_plan = make_rate_plan(self.owner, self.unit, pricing_mode='per_guest')
+        add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
+        price_1 = calculate_price_for_period(rate_plan, self.unit, self.check_in, self.check_out, adults_count=1)
+        price_3 = calculate_price_for_period(rate_plan, self.unit, self.check_in, self.check_out, adults_count=3)
+        self.assertEqual(price_1, Decimal('2000'))
+        self.assertEqual(price_3, Decimal('6000'))
+
+    def test_add_remove_adult_guest_changes_total_price_in_per_guest_mode(self):
+        rate_plan = make_rate_plan(
+            self.owner, self.unit, pricing_mode='per_guest', available_front_desk=True,
+        )
+        add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
+        adult = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        create_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': adult.id}],
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(create_resp.status_code, 201, create_resp.data)
+        booking_id = create_resp.data['id']
+        self.assertEqual(float(create_resp.data['total_price']), 2000.0)
+
+        extra_adult = Guest.objects.create(
+            created_by=self.owner, first_name='C', last_name='D', email='c@test.local', phone='+2'
+        )
+        add_resp = self.client.post(
+            f'/api/v1/bookings/{booking_id}/add_guest/', data={'guest_id': extra_adult.id}
+        )
+        self.assertEqual(add_resp.status_code, 201, add_resp.data)
+        booking = Booking.objects.get(id=booking_id)
+        self.assertEqual(float(booking.total_price), 4000.0)  # +1 взрослый * 1000 * 2 ночи
+
+        remove_resp = self.client.post(
+            f'/api/v1/bookings/{booking_id}/remove_guest/', data={'guest_id': extra_adult.id}
+        )
+        self.assertEqual(remove_resp.status_code, 204, remove_resp.data)
+        booking.refresh_from_db()
+        self.assertEqual(float(booking.total_price), 2000.0)
+
+    def test_add_adult_guest_does_not_change_total_price_in_per_unit_mode(self):
+        rate_plan = make_rate_plan(
+            self.owner, self.unit, pricing_mode='per_unit', available_front_desk=True,
+        )
+        add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
+        adult = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        create_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': adult.id}],
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(create_resp.status_code, 201, create_resp.data)
+        booking_id = create_resp.data['id']
+        self.assertEqual(float(create_resp.data['total_price']), 2000.0)
+
+        extra_adult = Guest.objects.create(
+            created_by=self.owner, first_name='C', last_name='D', email='c@test.local', phone='+2'
+        )
+        add_resp = self.client.post(
+            f'/api/v1/bookings/{booking_id}/add_guest/', data={'guest_id': extra_adult.id}
+        )
+        self.assertEqual(add_resp.status_code, 201, add_resp.data)
+        booking = Booking.objects.get(id=booking_id)
+        self.assertEqual(float(booking.total_price), 2000.0)  # цена номера не меняется от кол-ва гостей
+
+
+class RatePlanGuestsCountRestrictionTests(APITestCase):
+    """RatePlan.min_guests/max_guests — тариф применим только при подходящем guests_count."""
+
+    def setUp(self):
+        cache.clear()
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('guests_restriction_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.owner, name='H', address='A', city='C', country='C', is_active=True
+        )
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=6, is_active=True)
+        self.check_in = date.today() + timedelta(days=10)
+        self.check_out = self.check_in + timedelta(days=2)
+        self.rate_plan = make_rate_plan(
+            self.owner, self.unit, pricing_mode='per_guest', min_guests=3, max_guests=6,
+            available_front_desk=True, available_booking_engine=True,
+        )
+        add_rate_plan_period(self.rate_plan, self.unit, self.check_in, self.check_out, price=1000)
+        self.widget = Widget.objects.create(user=self.owner, name='Widget')
+
+    def _adult_guest(self, suffix):
+        return Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name=f'B{suffix}',
+            email=f'a{suffix}@test.local', phone='+1',
+        )
+
+    def test_owner_booking_rejected_when_too_few_guests(self):
+        guests = [{'guest_id': self._adult_guest(i).id} for i in range(2)]
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': guests,
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 2,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_owner_booking_accepted_within_guests_range(self):
+        guests = [{'guest_id': self._adult_guest(i).id} for i in range(3)]
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': guests,
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 3,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_owner_booking_rejected_when_too_many_guests(self):
+        guests = [{'guest_id': self._adult_guest(i).id} for i in range(7)]
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': guests,
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 7,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_widget_does_not_pick_plan_when_guests_count_too_low(self):
+        # Единственный подключённый тариф требует от 3 гостей — при двух
+        # гостях виджет не найдёт подходящий тариф вовсе.
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov', 'email': 'guest@test.local', 'phone': '+79990000000',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_widget_picks_plan_when_guests_count_fits(self):
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 4,
+            'first_name': 'Ivan', 'last_name': 'Petrov', 'email': 'guest@test.local', 'phone': '+79990000000',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 4 взрослых * 1000 * 2 ночи
+        self.assertEqual(float(resp.data['total_price']), 8000.0)
 
 
 class GuestDocumentFieldsTests(APITestCase):

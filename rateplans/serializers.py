@@ -31,8 +31,8 @@ class RatePlanSerializer(serializers.ModelSerializer):
         model = RatePlan
         fields = [
             'id', 'name',
-            'price_mode', 'derived_from', 'price_adjustment_percent', 'price_rounding',
-            'min_nights_mode', 'min_nights', 'min_nights_source',
+            'price_mode', 'derived_from', 'price_adjustment_percent', 'price_rounding', 'pricing_mode',
+            'min_nights_mode', 'min_nights', 'min_nights_source', 'min_guests', 'max_guests',
             'included_services',
             'early_checkin_enabled', 'early_checkin_mode', 'early_checkin_percent', 'early_checkin_fixed_amount',
             'late_checkout_enabled', 'late_checkout_mode', 'late_checkout_percent', 'late_checkout_fixed_amount',

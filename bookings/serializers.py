@@ -302,6 +302,13 @@ class BookingSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         f'Тариф «{rate_plan.name}» требует минимум {min_nights} ноч(ей)'
                     )
+                if guests and not rate_plan.accepts_guests_count(len(guests)):
+                    bounds = f'от {rate_plan.min_guests}'
+                    if rate_plan.max_guests:
+                        bounds += f' до {rate_plan.max_guests}'
+                    raise serializers.ValidationError(
+                        f'Тариф «{rate_plan.name}» применяется только при количестве гостей {bounds}'
+                    )
                 if not is_checkin_allowed(rate_plan, unit, check_in):
                     raise serializers.ValidationError(
                         f'Заезд {check_in.isoformat()} закрыт для тарифа «{rate_plan.name}»'
@@ -382,13 +389,15 @@ class BookingSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """Создание бронирования с автоматическим расчётом цены"""
         from decimal import Decimal
-        from .utils import calculate_price_for_period, apply_single_child_guest_pricing
+        from .utils import calculate_price_for_period
         from rateplans.models import round_price
 
         # Извлекаем guests/additional_service_ids/payment_type — не поля модели
         validated_data.pop('payment_type', None)
         guests = validated_data.pop('guests', [])
         additional_services = validated_data.pop('additional_service_ids', [])
+        children_ages = [g['child_age'] for g in guests if g.get('child_age') is not None]
+        adults_count = len(guests) - len(children_ages)
 
         # guests_count всегда выводится из реального списка guests, а не из
         # отдельно переданного числа — иначе оно могло бы разойтись с
@@ -412,7 +421,8 @@ class BookingSerializer(serializers.ModelSerializer):
         # бронь без rate_plan приходит со своей ценой, указанной явно в total_price.
         if unit and rate_plan and not validated_data.get('total_price'):
             base_price = calculate_price_for_period(
-                rate_plan, unit, validated_data['check_in'], validated_data['check_out']
+                rate_plan, unit, validated_data['check_in'], validated_data['check_out'],
+                adults_count=adults_count or 1, child_ages=children_ages,
             )
             if is_manual and price_adjustment_value:
                 if price_adjustment_type == 'fixed':
@@ -448,14 +458,12 @@ class BookingSerializer(serializers.ModelSerializer):
         # проверено в validate()), остальные — взрослые (guest_id) и/или
         # дети (child_age, надбавка начисляется сразу при создании слота).
         for i, guest_data in enumerate(guests):
-            booking_guest = BookingGuest.objects.create(
+            BookingGuest.objects.create(
                 booking=booking,
                 guest=guest_data.get('guest_id'),
                 is_main=(i == 0),
                 child_age=guest_data.get('child_age'),
             )
-            if booking_guest.child_age is not None:
-                apply_single_child_guest_pricing(booking_guest)
 
         # Услуги: сперва бесплатные/входящие в тариф (без доплаты), затем
         # выбранные гостем платные допы (увеличивают total_price) — порядок

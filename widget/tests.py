@@ -539,7 +539,10 @@ class WidgetChildPricingVisibilityTests(APITestCase):
         self.assertEqual(result['child_pricing'], {'enabled': False})
 
     def test_enabled_returns_effective_settings(self):
-        rate_plan = make_rate_plan(self.owner, self.unit, available_booking_engine=True, use_child_pricing=True)
+        rate_plan = make_rate_plan(
+            self.owner, self.unit, available_booking_engine=True,
+            pricing_mode='per_guest', use_child_pricing=True,
+        )
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000, child_price=300)
         result = self._get_unit_result()
         self.assertEqual(result['child_pricing'], {
@@ -547,7 +550,10 @@ class WidgetChildPricingVisibilityTests(APITestCase):
         })
 
     def test_disabled_without_start_end_dates(self):
-        rate_plan = make_rate_plan(self.owner, self.unit, available_booking_engine=True, use_child_pricing=True)
+        rate_plan = make_rate_plan(
+            self.owner, self.unit, available_booking_engine=True,
+            pricing_mode='per_guest', use_child_pricing=True,
+        )
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000, child_price=300)
         resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/')
         results = resp.data['results'] if isinstance(resp.data, dict) else resp.data

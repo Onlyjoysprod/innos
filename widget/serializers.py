@@ -262,15 +262,22 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         if not is_available_for_dates(unit, check_in, check_out):
             raise serializers.ValidationError(f'"{unit.name}" занята на выбранные даты')
 
+        children = data.get('children') or []
+        adults_count = data['guests_count'] - len(children)
+
         # Виджет — публичный "модуль бронирования": выбираем самый дешёвый
         # из тарифов, у которых available_booking_engine=True и которые
-        # покрывают весь период без пробелов в цене.
-        rate_plan = get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel='booking_engine')
+        # покрывают весь период без пробелов в цене. Известный на этот момент
+        # состав гостей (adults_count/children) участвует в сравнении цены
+        # для тарифов с pricing_mode='per_guest'.
+        rate_plan = get_cheapest_eligible_rate_plan(
+            unit, check_in, check_out, channel='booking_engine',
+            adults_count=adults_count if adults_count > 0 else 1, child_ages=children,
+        )
         if not rate_plan:
             raise serializers.ValidationError(f'"{unit.name}" не продаётся на выбранные даты')
         self._resolved_rate_plan = rate_plan
 
-        children = data.get('children') or []
         if children:
             if not rate_plan.use_child_pricing:
                 raise serializers.ValidationError(
@@ -311,12 +318,14 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         import uuid
         from bookings.models import Guest, BookingGuest
         from bookings.notifications import notify_guest_booking_created, notify_owner_booking_created
-        from bookings.utils import calculate_price_for_period, apply_single_child_guest_pricing
+        from bookings.utils import calculate_price_for_period
 
         widget = self.context['widget']
         owner = widget.user
         unit = validated_data['unit']
         rate_plan = self._resolved_rate_plan
+        children = validated_data.get('children') or []
+        adults_count = validated_data['guests_count'] - len(children)
 
         guest = Guest.objects.create(
             created_by=owner,
@@ -326,7 +335,8 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             phone=validated_data['phone'],
         )
         total_price = calculate_price_for_period(
-            rate_plan, unit, validated_data['check_in'], validated_data['check_out']
+            rate_plan, unit, validated_data['check_in'], validated_data['check_out'],
+            adults_count=adults_count or 1, child_ages=children,
         )
         booking = Booking.objects.create(
             unit=unit,
@@ -342,9 +352,8 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 
-        for age in validated_data.get('children') or []:
-            child_guest = BookingGuest.objects.create(booking=booking, child_age=age)
-            apply_single_child_guest_pricing(child_guest)
+        for age in children:
+            BookingGuest.objects.create(booking=booking, child_age=age)
 
         from services.utils import attach_included_and_free_services, attach_additional_services
         attach_included_and_free_services(booking)

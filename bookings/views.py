@@ -124,9 +124,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             is_main=is_main,
             child_age=child_age,
         )
-        if booking_guest.child_age is not None:
-            from .utils import apply_single_child_guest_pricing
-            apply_single_child_guest_pricing(booking_guest)
+        from .utils import apply_single_guest_pricing
+        apply_single_guest_pricing(booking_guest)
 
         serializer = BookingGuestSerializer(booking_guest)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -161,9 +160,8 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': 'Нельзя удалить основного гостя'
             })
 
-        if booking_guest.child_age is not None:
-            from .utils import remove_single_child_guest_pricing
-            remove_single_child_guest_pricing(booking_guest)
+        from .utils import remove_single_guest_pricing
+        remove_single_guest_pricing(booking_guest)
 
         booking_guest.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

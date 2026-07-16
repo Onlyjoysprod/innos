@@ -74,7 +74,8 @@ class BookingCapacityIntegrationTests(APITestCase):
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)
         self.rate_plan = make_rate_plan(
-            self.owner, self.unit, use_child_pricing=True, available_booking_engine=True,
+            self.owner, self.unit, pricing_mode='per_guest', use_child_pricing=True,
+            available_booking_engine=True,
         )
         add_rate_plan_period(self.rate_plan, self.unit, self.check_in, self.check_out, price=1000)
         self.widget = Widget.objects.create(user=self.owner, name='Widget')
