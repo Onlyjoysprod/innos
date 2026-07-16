@@ -3,6 +3,7 @@
 import os
 from django.db import models, transaction
 from django.core.exceptions import ValidationError
+from django.utils.translation import gettext_lazy as _
 from django.db.models import Q
 from PIL import Image, UnidentifiedImageError
 from .utils import get_upload_path
@@ -142,9 +143,9 @@ class Upload(models.Model):
             bool(self.category_id)
         ])
         if count == 0:
-            raise ValidationError('Загрузка должна быть привязана к пользователю, отелю, единице или категории')
+            raise ValidationError(_('Загрузка должна быть привязана к пользователю, отелю, единице или категории'))
         if count > 1:
-            raise ValidationError('Загрузка может быть привязана только к одному объекту')
+            raise ValidationError(_('Загрузка может быть привязана только к одному объекту'))
 
         self._validate_logo()
 
@@ -155,8 +156,9 @@ class Upload(models.Model):
 
             if ext not in allowed:
                 raise ValidationError({
-                    'file': f'Недопустимый тип файла для {self.get_media_type_display()}. '
-                            f'Разрешены: {", ".join(allowed)}'
+                    'file': _('Недопустимый тип файла для %(media_type)s. Разрешены: %(allowed)s') % {
+                        'media_type': self.get_media_type_display(), 'allowed': ", ".join(allowed),
+                    }
                 })
 
             self._validate_file_size()
@@ -173,7 +175,9 @@ class Upload(models.Model):
         max_mb = self.MAX_FILE_SIZE_MB.get(self.media_type)
         if max_mb and self.file.size > max_mb * 1024 * 1024:
             raise ValidationError({
-                'file': f'Максимальный размер файла для {self.get_media_type_display()} — {max_mb} МБ'
+                'file': _('Максимальный размер файла для %(media_type)s — %(max_mb)s МБ') % {
+                    'media_type': self.get_media_type_display(), 'max_mb': max_mb,
+                }
             })
 
     def _validate_image_content(self):
@@ -189,7 +193,7 @@ class Upload(models.Model):
             self.file.seek(0)
             Image.open(self.file).verify()
         except (UnidentifiedImageError, OSError, ValueError):
-            raise ValidationError({'file': 'Файл повреждён или не является настоящим изображением'})
+            raise ValidationError({'file': _('Файл повреждён или не является настоящим изображением')})
         finally:
             self.file.seek(0)
 
@@ -197,19 +201,25 @@ class Upload(models.Model):
         if self.user_id:
             existing = self.user.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_AVATAR_PER_USER:
-                raise ValidationError('У пользователя не может быть больше 1 аватара')
+                raise ValidationError(_('У пользователя не может быть больше 1 аватара'))
         elif self.hotel_id:
             existing = self.hotel.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
-                raise ValidationError(f'У отеля не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+                raise ValidationError(
+                    _('У отеля не может быть больше %(max)s файлов') % {'max': self.MAX_UPLOADS_PER_OBJECT}
+                )
         elif self.unit_id:
             existing = self.unit.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
-                raise ValidationError(f'У единицы не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+                raise ValidationError(
+                    _('У единицы не может быть больше %(max)s файлов') % {'max': self.MAX_UPLOADS_PER_OBJECT}
+                )
         elif self.category_id:
             existing = self.category.uploads.exclude(pk=self.pk).count()
             if existing >= self.MAX_UPLOADS_PER_OBJECT:
-                raise ValidationError(f'У категории не может быть больше {self.MAX_UPLOADS_PER_OBJECT} файлов')
+                raise ValidationError(
+                    _('У категории не может быть больше %(max)s файлов') % {'max': self.MAX_UPLOADS_PER_OBJECT}
+                )
 
     def _validate_logo(self):
         """
@@ -220,18 +230,20 @@ class Upload(models.Model):
         if not self.is_logo:
             return
         if self.user_id:
-            raise ValidationError({'is_logo': 'Логотип нельзя привязать к пользователю — это поле для аватара'})
+            raise ValidationError({'is_logo': _('Логотип нельзя привязать к пользователю — это поле для аватара')})
         if self.category_id:
-            raise ValidationError({'is_logo': 'Логотип нельзя привязать к категории'})
+            raise ValidationError({'is_logo': _('Логотип нельзя привязать к категории')})
         if self.unit_id and self.unit.hotel_id:
             raise ValidationError({
-                'is_logo': 'Логотип нельзя привязать к единице отеля — он задаётся на самом отеле'
+                'is_logo': _('Логотип нельзя привязать к единице отеля — он задаётся на самом отеле')
             })
 
         owner_qs = self.hotel.uploads if self.hotel_id else self.unit.uploads
         existing = owner_qs.filter(is_logo=True).exclude(pk=self.pk).count()
         if existing >= self.MAX_LOGO_PER_OBJECT:
-            raise ValidationError({'is_logo': f'Может быть только {self.MAX_LOGO_PER_OBJECT} логотип на объект'})
+            raise ValidationError({
+                'is_logo': _('Может быть только %(max)s логотип на объект') % {'max': self.MAX_LOGO_PER_OBJECT}
+            })
 
     def _validate_media_type_for_parent(self):
         """
@@ -241,25 +253,25 @@ class Upload(models.Model):
             # Аватар: только изображения
             if self.media_type != 'image':
                 raise ValidationError({
-                    'media_type': 'Для аватара разрешены только изображения'
+                    'media_type': _('Для аватара разрешены только изображения')
                 })
         elif self.hotel:
             # Отель: только изображения
             if self.media_type != 'image':
                 raise ValidationError({
-                    'media_type': 'Для отелей разрешены только изображения'
+                    'media_type': _('Для отелей разрешены только изображения')
                 })
         elif self.unit:
             # Бронируемая единица: изображения, видео, документы
             if self.media_type not in ['image', 'video', 'document']:
                 raise ValidationError({
-                    'media_type': 'Для бронируемых единиц разрешены изображения, видео и документы'
+                    'media_type': _('Для бронируемых единиц разрешены изображения, видео и документы')
                 })
         elif self.category:
             # Категория единиц: изображения и видео
             if self.media_type not in ['image', 'video']:
                 raise ValidationError({
-                    'media_type': 'Для категорий разрешены изображения и видео'
+                    'media_type': _('Для категорий разрешены изображения и видео')
                 })
 
     def save(self, *args, **kwargs):

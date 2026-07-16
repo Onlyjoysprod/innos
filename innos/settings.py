@@ -107,6 +107,7 @@ MIDDLEWARE = [
     # (просто раздаёт файлы из STATIC_ROOT после collectstatic), и в проде.
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.locale.LocaleMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -197,10 +198,19 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/6.0/topics/i18n/
 
 # Язык и временная зона
-LANGUAGE_CODE = 'ru-ru'
+LANGUAGE_CODE = 'ru'
 TIME_ZONE = 'Europe/Moscow'
 USE_I18N = True
 USE_TZ = True
+
+# Определение языка ответа — по заголовку Accept-Language (штатный механизм
+# LocaleMiddleware, см. MIDDLEWARE ниже). Фронт присылает Accept-Language:
+# ru или en на каждый запрос в зависимости от выбранного в интерфейсе языка.
+LANGUAGES = [
+    ('ru', 'Русский'),
+    ('en', 'English'),
+]
+LOCALE_PATHS = [BASE_DIR / 'locale']
 
 # Форматы даты и времени
 DATE_FORMAT = 'd.m.Y'  # 18.06.2026

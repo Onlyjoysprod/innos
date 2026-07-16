@@ -1,4 +1,5 @@
 # uploads/mixins.py
+from django.utils.translation import gettext_lazy as _
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework import status
@@ -71,11 +72,11 @@ class UploadMixin:
 
         # POST – загрузка одного или нескольких файлов
         if not self._is_owner(obj, request.user):
-            return Response({'detail': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': _('Доступ запрещён')}, status=status.HTTP_403_FORBIDDEN)
 
         files = request.FILES.getlist('file')
         if not files:
-            return Response({'detail': 'No files provided'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': _('Не переданы файлы')}, status=status.HTTP_400_BAD_REQUEST)
 
         # Парсим метаданные (JSON-массив)
         metadata_str = request.data.get('metadata', '[]')
@@ -83,16 +84,19 @@ class UploadMixin:
             metadata = json.loads(metadata_str)
             if not isinstance(metadata, list):
                 return Response(
-                    {'detail': 'metadata must be a JSON array'},
+                    {'detail': _('metadata должен быть JSON-массивом')},
                     status=status.HTTP_400_BAD_REQUEST
                 )
             if len(metadata) != len(files):
                 return Response({
-                    'detail': f'Number of metadata items ({len(metadata)}) does not match number of files ({len(files)})'
+                    'detail': _(
+                        'Количество элементов metadata (%(metadata_count)s) не совпадает '
+                        'с количеством файлов (%(files_count)s)'
+                    ) % {'metadata_count': len(metadata), 'files_count': len(files)}
                 }, status=status.HTTP_400_BAD_REQUEST)
         except json.JSONDecodeError:
             return Response(
-                {'detail': 'Invalid JSON in metadata field'},
+                {'detail': _('Некорректный JSON в поле metadata')},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -102,7 +106,9 @@ class UploadMixin:
         current_count = obj.uploads.count()
         if current_count + len(files) > max_uploads:
             return Response({
-                'detail': f'Cannot upload {len(files)} files, limit is {max_uploads} (already {current_count})'
+                'detail': _('Нельзя загрузить %(count)s файлов, лимит %(max)s (уже загружено %(current)s)') % {
+                    'count': len(files), 'max': max_uploads, 'current': current_count,
+                }
             }, status=status.HTTP_400_BAD_REQUEST)
 
         created = []
@@ -139,7 +145,7 @@ class UploadMixin:
             for item in created:
                 item.delete()
             return Response({
-                'detail': 'Some files failed validation',
+                'detail': _('Часть файлов не прошла валидацию'),
                 'errors': errors
             }, status=status.HTTP_400_BAD_REQUEST)
 
@@ -154,11 +160,11 @@ class UploadMixin:
     def media_item(self, request, pk=None, media_id=None):
         obj = self.get_object()
         if not self._is_owner(obj, request.user):
-            return Response({'detail': 'Permission denied'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': _('Доступ запрещён')}, status=status.HTTP_403_FORBIDDEN)
 
         upload = Upload.objects.filter(**{self.upload_relation_field: obj, 'id': media_id}).first()
         if not upload:
-            return Response({'detail': 'Media not found'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': _('Медиафайл не найден')}, status=status.HTTP_404_NOT_FOUND)
 
         if request.method == 'DELETE':
             upload.delete()

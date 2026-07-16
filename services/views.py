@@ -1,3 +1,4 @@
+from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
@@ -23,14 +24,16 @@ class ServiceViewSet(viewsets.ModelViewSet):
 
         if not tariff:
             raise ValidationError({
-                'detail': 'У вас нет активного тарифа. Обратитесь к администратору.'
+                'detail': _('У вас нет активного тарифа. Обратитесь к администратору.')
             })
 
         # Проверяем лимит услуг по тарифу
         service_count = Service.objects.filter(user=user).count()
         if service_count >= tariff.max_services:
             raise ValidationError({
-                'detail': f'Вы достигли лимита услуг по вашему тарифу "{tariff.name}". Максимум: {tariff.max_services} услуг.'
+                'detail': _('Вы достигли лимита услуг по вашему тарифу "%(name)s". Максимум: %(max)s услуг.') % {
+                    'name': tariff.name, 'max': tariff.max_services,
+                }
             })
 
         serializer.save(user=user)

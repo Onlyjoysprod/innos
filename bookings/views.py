@@ -1,5 +1,6 @@
 # bookings/views.py
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -63,7 +64,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         if unit and unit not in user.get_accessible_units():
             raise ValidationError({
-                'detail': 'Вы не можете бронировать эту единицу'
+                'detail': _('Вы не можете бронировать эту единицу')
             })
 
         # payment_type читаем до save() — BookingSerializer.create() выкидывает
@@ -88,7 +89,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         if not guest_id and child_age is None:
             raise ValidationError({
-                'detail': 'Необходимо указать guest_id и/или child_age'
+                'detail': _('Необходимо указать guest_id и/или child_age')
             })
 
         guest = None
@@ -100,12 +101,12 @@ class BookingViewSet(viewsets.ModelViewSet):
                 guest = guest_qs.get(id=guest_id)
             except Guest.DoesNotExist:
                 raise ValidationError({
-                    'detail': 'Гость не найден или не принадлежит вам'
+                    'detail': _('Гость не найден или не принадлежит вам')
                 })
 
             if BookingGuest.objects.filter(booking=booking, guest=guest).exists():
                 raise ValidationError({
-                    'detail': 'Гость уже добавлен к этому бронированию'
+                    'detail': _('Гость уже добавлен к этому бронированию')
                 })
 
         from .utils import validate_occupancy
@@ -142,7 +143,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         if not guest_id and not booking_guest_id:
             raise ValidationError({
-                'detail': 'Необходимо указать guest_id или booking_guest_id'
+                'detail': _('Необходимо указать guest_id или booking_guest_id')
             })
 
         try:
@@ -152,12 +153,12 @@ class BookingViewSet(viewsets.ModelViewSet):
                 booking_guest = BookingGuest.objects.get(booking=booking, guest_id=guest_id)
         except BookingGuest.DoesNotExist:
             raise ValidationError({
-                'detail': 'Гость не найден в этом бронировании'
+                'detail': _('Гость не найден в этом бронировании')
             })
 
         if booking_guest.is_main:
             raise ValidationError({
-                'detail': 'Нельзя удалить основного гостя'
+                'detail': _('Нельзя удалить основного гостя')
             })
 
         from .utils import remove_single_guest_pricing
@@ -175,19 +176,19 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         if not service_id:
             raise ValidationError({
-                'detail': 'Необходимо указать service_id'
+                'detail': _('Необходимо указать service_id')
             })
 
         try:
             service = Service.objects.get(id=service_id, user=request.user.effective_owner)
         except Service.DoesNotExist:
             raise ValidationError({
-                'detail': 'Услуга не найдена или не принадлежит вам'
+                'detail': _('Услуга не найдена или не принадлежит вам')
             })
 
         if BookingService.objects.filter(booking=booking, service=service).exists():
             raise ValidationError({
-                'detail': 'Услуга уже добавлена к этому бронированию'
+                'detail': _('Услуга уже добавлена к этому бронированию')
             })
 
         booking_service = BookingService.objects.create(
@@ -210,7 +211,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         if not service_id:
             raise ValidationError({
-                'detail': 'Необходимо указать service_id'
+                'detail': _('Необходимо указать service_id')
             })
 
         try:
@@ -220,7 +221,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             )
         except BookingService.DoesNotExist:
             raise ValidationError({
-                'detail': 'Услуга не найдена в этом бронировании'
+                'detail': _('Услуга не найдена в этом бронировании')
             })
 
         booking_service.delete()
@@ -273,9 +274,9 @@ class BookingViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         booking = self.get_object()
         if booking.status != 'confirmed':
-            raise ValidationError({'detail': 'Заселить можно только подтверждённую бронь'})
+            raise ValidationError({'detail': _('Заселить можно только подтверждённую бронь')})
         if booking.actual_check_in_at:
-            raise ValidationError({'detail': 'Гость уже заселён'})
+            raise ValidationError({'detail': _('Гость уже заселён')})
         booking.actual_check_in_at = timezone.now()
         booking.save()
         return Response(BookingSerializer(booking, context={'request': request}).data)
@@ -286,9 +287,9 @@ class BookingViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         booking = self.get_object()
         if not booking.actual_check_in_at:
-            raise ValidationError({'detail': 'Гость ещё не заселён'})
+            raise ValidationError({'detail': _('Гость ещё не заселён')})
         if booking.actual_check_out_at:
-            raise ValidationError({'detail': 'Гость уже выселен'})
+            raise ValidationError({'detail': _('Гость уже выселен')})
         booking.actual_check_out_at = timezone.now()
         booking.status = 'completed'
         booking.save()

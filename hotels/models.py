@@ -4,7 +4,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.contrib.auth import get_user_model
-from core.constants import CURRENCY_CHOICES, LANGUAGE_CHOICES, PROPERTY_TYPE_CHOICES
+from django.utils.translation import gettext_lazy as _
+from core.constants import INHERIT_FROM_OWNER_FIELDS, LANGUAGE_CHOICES, PROPERTY_TYPE_CHOICES
 from core.tz import validate_timezone_name
 from core.utils import absolute_media_url
 
@@ -24,17 +25,30 @@ class Hotel(models.Model):
     )
     website = models.URLField(blank=True, null=True, verbose_name='Сайт')
 
-    # Локализация/финансы
+    # Локализация — пусто означает "наследовать от владельца" (см.
+    # get_effective()); переопределяются только объекты в другом регионе,
+    # чем основной у владельца. Валюта сюда не входит — она едина на весь
+    # аккаунт (accounts.User.currency), переопределения на отеле нет.
     timezone = models.CharField(
-        max_length=50, default='Europe/Moscow', validators=[validate_timezone_name],
-        verbose_name='Часовой пояс'
+        max_length=50, null=True, blank=True, validators=[validate_timezone_name],
+        verbose_name='Часовой пояс',
+        help_text='Пусто — наследуется от владельца. Задайте, только если отель физически '
+                   'находится в другом часовом поясе.'
     )
-    currency = models.CharField(max_length=3, choices=CURRENCY_CHOICES, default='RUB', verbose_name='Валюта')
-    language = models.CharField(max_length=10, choices=LANGUAGE_CHOICES, default='ru', verbose_name='Язык')
+    language = models.CharField(
+        max_length=10, choices=LANGUAGE_CHOICES, null=True, blank=True, verbose_name='Язык',
+        help_text='Пусто — наследуется от владельца.'
+    )
 
-    # Заезд/выезд
-    check_in_time = models.TimeField(default='14:00:00', verbose_name='Время заезда')
-    check_out_time = models.TimeField(default='12:00:00', verbose_name='Время выезда')
+    # Заезд/выезд — пусто означает "наследовать от владельца".
+    check_in_time = models.TimeField(
+        null=True, blank=True, verbose_name='Время заезда',
+        help_text='Пусто — наследуется от владельца.'
+    )
+    check_out_time = models.TimeField(
+        null=True, blank=True, verbose_name='Время выезда',
+        help_text='Пусто — наследуется от владельца.'
+    )
 
     # Контакты и адрес
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
@@ -82,6 +96,19 @@ class Hotel(models.Model):
     def clean(self):
         from core.utils import validate_child_age_settings
         validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
+
+    def get_effective(self, field_name):
+        """
+        Значение поля с учётом наследования от владельца — для timezone/
+        language/check_in_time/check_out_time (INHERIT_FROM_OWNER_FIELDS):
+        собственное значение, если задано, иначе — accounts.User того же
+        владельца (у него эти поля обязательны, поэтому итог никогда не
+        будет пустым). Для остальных полей — просто собственное значение.
+        """
+        value = getattr(self, field_name)
+        if value is None and field_name in INHERIT_FROM_OWNER_FIELDS:
+            return getattr(self.user, field_name)
+        return value
 
     @property
     def logo_url(self) -> str | None:
@@ -140,9 +167,9 @@ class ManagerHotelAccess(models.Model):
 
     def clean(self):
         if self.manager_id and self.manager.role != 'manager':
-            raise ValidationError({'manager': 'Доступ можно выдать только пользователю с ролью manager'})
+            raise ValidationError({'manager': _('Доступ можно выдать только пользователю с ролью manager')})
         if self.manager_id and self.hotel_id and self.manager.account_owner_id != self.hotel.user_id:
-            raise ValidationError('Менеджер должен принадлежать тому же владельцу, что и отель')
+            raise ValidationError(_('Менеджер должен принадлежать тому же владельцу, что и отель'))
 
     def save(self, *args, **kwargs):
         self.full_clean()

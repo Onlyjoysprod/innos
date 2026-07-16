@@ -1,5 +1,6 @@
 # payments/views.py
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -68,7 +69,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
         """Повторно создать платёж у провайдера (если статус created или failed)."""
         payment = self.get_object()
         if payment.status not in ['created', 'failed']:
-            raise ValidationError("Платёж нельзя повторить в текущем статусе")
+            raise ValidationError(_("Платёж нельзя повторить в текущем статусе"))
 
         from .handlers import get_handler
         handler = get_handler(payment.provider)
@@ -90,7 +91,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
         """
         payment = self.get_object()
         if payment.status not in ['created', 'pending']:
-            raise ValidationError({'detail': 'Отменить можно только платёж в статусе created или pending'})
+            raise ValidationError({'detail': _('Отменить можно только платёж в статусе created или pending')})
 
         payment.status = 'canceled'
         payment.save()
@@ -107,9 +108,9 @@ class PaymentViewSet(viewsets.ModelViewSet):
         """
         payment = self.get_object()
         if payment.status != 'paid':
-            raise ValidationError({'detail': 'Вернуть можно только оплаченный платёж'})
+            raise ValidationError({'detail': _('Вернуть можно только оплаченный платёж')})
         if payment.payment_type not in ['deposit', 'full']:
-            raise ValidationError({'detail': 'Возврат пока поддерживается только для оплаты бронирования'})
+            raise ValidationError({'detail': _('Возврат пока поддерживается только для оплаты бронирования')})
 
         payment.process_refund()
         return Response(PaymentSerializer(payment).data)

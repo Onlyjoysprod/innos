@@ -5,7 +5,8 @@ import shutil
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from core.constants import CURRENCY_CHOICES, LANGUAGE_CHOICES
+from django.utils.translation import gettext_lazy as _
+from core.constants import INHERIT_FROM_OWNER_FIELDS, LANGUAGE_CHOICES
 from core.tz import validate_timezone_name
 
 
@@ -14,9 +15,10 @@ class Unit(models.Model):
     Бронируемая единица: номер отеля (hotel задан) или самостоятельная
     единица размещения вне отеля (hotel пуст, тогда обязателен owner).
 
-    Общие поля объекта размещения (часовой пояс, валюта, время заезда/выезда,
-    адрес и т.д.) для единицы отеля берутся у отеля через get_effective() —
+    Общие поля объекта размещения (часовой пояс, время заезда/выезда, адрес
+    и т.д.) для единицы отеля берутся у отеля через get_effective() —
     собственные "override"-поля ниже используются только когда hotel пуст.
+    Валюта сюда не входит — она едина на весь аккаунт (accounts.User.currency).
     """
     hotel = models.ForeignKey(
         'hotels.Hotel', on_delete=models.CASCADE, null=True, blank=True,
@@ -53,7 +55,6 @@ class Unit(models.Model):
     timezone = models.CharField(
         max_length=50, null=True, blank=True, validators=[validate_timezone_name], verbose_name='Часовой пояс'
     )
-    currency = models.CharField(max_length=3, choices=CURRENCY_CHOICES, null=True, blank=True, verbose_name='Валюта')
     check_in_time = models.TimeField(null=True, blank=True, verbose_name='Время заезда')
     check_out_time = models.TimeField(null=True, blank=True, verbose_name='Время выезда')
     language = models.CharField(max_length=10, choices=LANGUAGE_CHOICES, null=True, blank=True, verbose_name='Язык')
@@ -75,7 +76,7 @@ class Unit(models.Model):
     # Единый список полей-переопределений — используется и в валидации, и в
     # сериализаторе (для effective-значений), чтобы не дублировать список.
     OVERRIDE_FIELDS = [
-        'star_rating', 'timezone', 'currency', 'check_in_time', 'check_out_time', 'language',
+        'star_rating', 'timezone', 'check_in_time', 'check_out_time', 'language',
         'website', 'phone', 'email', 'country', 'postal_code', 'city', 'address',
         'city_latin', 'address_latin', 'latitude', 'longitude',
     ]
@@ -129,10 +130,19 @@ class Unit(models.Model):
         return self.adult_capacity + self.child_capacity
 
     def get_effective(self, field_name):
-        """Значение поля с учётом наследования от отеля (для единиц отеля)."""
+        """
+        Значение поля с учётом наследования: для единицы отеля — через
+        Hotel.get_effective() (тот сам падает на владельца, если у отеля не
+        задано); для самостоятельной единицы — собственное значение, а для
+        timezone/language/check_in_time/check_out_time (INHERIT_FROM_OWNER_FIELDS),
+        если не задано явно — напрямую от владельца.
+        """
         if self.hotel_id:
-            return getattr(self.hotel, field_name)
-        return getattr(self, field_name)
+            return self.hotel.get_effective(field_name)
+        value = getattr(self, field_name)
+        if value is None and field_name in INHERIT_FROM_OWNER_FIELDS:
+            return getattr(self.owner, field_name)
+        return value
 
     def get_effective_uploads(self):
         """
@@ -147,19 +157,19 @@ class Unit(models.Model):
     def clean(self):
         if bool(self.hotel_id) == bool(self.owner_id):
             raise ValidationError(
-                'Единица должна быть привязана либо к отелю, либо к владельцу (ровно одно из двух)'
+                _('Единица должна быть привязана либо к отелю, либо к владельцу (ровно одно из двух)')
             )
         if self.category_id:
             if not self.hotel_id:
-                raise ValidationError({'category': 'Категория доступна только для единиц, привязанных к отелю'})
+                raise ValidationError({'category': _('Категория доступна только для единиц, привязанных к отелю')})
             if self.category.hotel_id != self.hotel_id:
-                raise ValidationError({'category': 'Категория должна принадлежать тому же отелю, что и единица'})
+                raise ValidationError({'category': _('Категория должна принадлежать тому же отелю, что и единица')})
         if self.hotel_id:
             populated = [f for f in self.OVERRIDE_FIELDS if getattr(self, f) not in (None, '')]
             if populated:
                 raise ValidationError(
-                    f'Поля {", ".join(populated)} задаются только у самостоятельных единиц (без отеля) — '
-                    f'для единицы отеля значение всегда берётся у отеля'
+                    _('Поля %(fields)s задаются только у самостоятельных единиц (без отеля) — '
+                      'для единицы отеля значение всегда берётся у отеля') % {'fields': ", ".join(populated)}
                 )
         from core.utils import validate_child_age_settings
         validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
@@ -281,9 +291,9 @@ class ManagerUnitAccess(models.Model):
 
     def clean(self):
         if self.manager_id and self.manager.role != 'manager':
-            raise ValidationError({'manager': 'Доступ можно выдать только пользователю с ролью manager'})
+            raise ValidationError({'manager': _('Доступ можно выдать только пользователю с ролью manager')})
         if self.manager_id and self.unit_id and self.manager.account_owner_id != self.unit.user.id:
-            raise ValidationError('Менеджер должен принадлежать тому же владельцу, что и единица')
+            raise ValidationError(_('Менеджер должен принадлежать тому же владельцу, что и единица'))
 
     def save(self, *args, **kwargs):
         self.full_clean()

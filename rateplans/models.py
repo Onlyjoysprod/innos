@@ -13,6 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 
 ROUNDING_CHOICES = [
     ('none', 'Без округления'),
@@ -281,15 +282,15 @@ class RatePlan(models.Model):
         self._check_no_cycle('min_nights_source')
         if self.use_child_pricing and self.pricing_mode != 'per_guest':
             raise ValidationError(
-                {'use_child_pricing': 'Детские цены доступны только при pricing_mode=per_guest'}
+                {'use_child_pricing': _('Детские цены доступны только при pricing_mode=per_guest')}
             )
         if self.max_guests is not None and self.min_guests > self.max_guests:
-            raise ValidationError({'max_guests': 'max_guests не может быть меньше min_guests'})
+            raise ValidationError({'max_guests': _('max_guests не может быть меньше min_guests')})
         has_guests_restriction = self.min_guests > 1 or self.max_guests is not None
         if has_guests_restriction and self.pricing_mode != 'per_guest':
-            raise ValidationError(
-                {'min_guests': 'Ограничение по количеству гостей доступно только при pricing_mode=per_guest'}
-            )
+            raise ValidationError({
+                'min_guests': _('Ограничение по количеству гостей доступно только при pricing_mode=per_guest')
+            })
 
     def _check_no_cycle(self, field_name):
         source_id_attr = f'{field_name}_id'
@@ -297,12 +298,12 @@ class RatePlan(models.Model):
         if not source_id:
             return
         if source_id == self.id:
-            raise ValidationError({field_name: 'Тариф не может ссылаться сам на себя'})
+            raise ValidationError({field_name: _('Тариф не может ссылаться сам на себя')})
         seen = {self.id} if self.id else set()
         node = getattr(self, field_name)
         while node is not None:
             if node.id in seen:
-                raise ValidationError({field_name: 'Обнаружен цикл в цепочке тарифов-источников'})
+                raise ValidationError({field_name: _('Обнаружен цикл в цепочке тарифов-источников')})
             seen.add(node.id)
             node = getattr(node, field_name)
 
@@ -530,7 +531,7 @@ class RatePlanUnit(models.Model):
 
     def clean(self):
         if self.unit_id and self.rate_plan_id and self.unit.user != self.rate_plan.owner:
-            raise ValidationError('Единица должна принадлежать тому же владельцу, что и тариф')
+            raise ValidationError(_('Единица должна принадлежать тому же владельцу, что и тариф'))
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -581,15 +582,15 @@ class RatePlanPeriod(models.Model):
         if self.rate_plan_unit_id:
             price_mode = self.rate_plan_unit.rate_plan.price_mode
             if price_mode == 'manual' and self.price is None:
-                raise ValidationError({'price': 'Цена обязательна для тарифа с price_mode=manual'})
+                raise ValidationError({'price': _('Цена обязательна для тарифа с price_mode=manual')})
             overlapping = RatePlanPeriod.objects.filter(
                 rate_plan_unit_id=self.rate_plan_unit_id,
                 start_date__lte=self.end_date, end_date__gte=self.start_date,
             ).exclude(pk=self.pk)
             if overlapping.exists():
                 raise ValidationError(
-                    'Период пересекается с уже существующим для этой единицы — '
-                    'используйте set_price_period() для редактирования пересекающихся диапазонов'
+                    _('Период пересекается с уже существующим для этой единицы — '
+                      'используйте set_price_period() для редактирования пересекающихся диапазонов')
                 )
 
     def save(self, *args, **kwargs):
@@ -656,21 +657,21 @@ class RatePlanRestriction(models.Model):
         if self.rate_plan_unit_id:
             rate_plan = self.rate_plan_unit.rate_plan
             if self.early_checkin_allowed and not rate_plan.early_checkin_enabled:
-                raise ValidationError(
-                    {'early_checkin_allowed': 'Тариф не поддерживает ранний заезд (early_checkin_enabled=False)'}
-                )
+                raise ValidationError({
+                    'early_checkin_allowed': _('Тариф не поддерживает ранний заезд (early_checkin_enabled=False)')
+                })
             if self.late_checkout_allowed and not rate_plan.late_checkout_enabled:
-                raise ValidationError(
-                    {'late_checkout_allowed': 'Тариф не поддерживает поздний выезд (late_checkout_enabled=False)'}
-                )
+                raise ValidationError({
+                    'late_checkout_allowed': _('Тариф не поддерживает поздний выезд (late_checkout_enabled=False)')
+                })
             overlapping = RatePlanRestriction.objects.filter(
                 rate_plan_unit_id=self.rate_plan_unit_id,
                 start_date__lte=self.end_date, end_date__gte=self.start_date,
             ).exclude(pk=self.pk)
             if overlapping.exists():
                 raise ValidationError(
-                    'Период пересекается с уже существующим для этой единицы — '
-                    'используйте set_restriction() для редактирования пересекающихся диапазонов'
+                    _('Период пересекается с уже существующим для этой единицы — '
+                      'используйте set_restriction() для редактирования пересекающихся диапазонов')
                 )
 
     def save(self, *args, **kwargs):
@@ -775,9 +776,13 @@ def set_restriction(rate_plan_unit, start_date, end_date, sales_closed=False, ch
 
     rate_plan = rate_plan_unit.rate_plan
     if early_checkin_allowed and not rate_plan.early_checkin_enabled:
-        raise ValidationError({'early_checkin_allowed': 'Тариф не поддерживает ранний заезд (early_checkin_enabled=False)'})
+        raise ValidationError({
+            'early_checkin_allowed': _('Тариф не поддерживает ранний заезд (early_checkin_enabled=False)')
+        })
     if late_checkout_allowed and not rate_plan.late_checkout_enabled:
-        raise ValidationError({'late_checkout_allowed': 'Тариф не поддерживает поздний выезд (late_checkout_enabled=False)'})
+        raise ValidationError({
+            'late_checkout_allowed': _('Тариф не поддерживает поздний выезд (late_checkout_enabled=False)')
+        })
 
     with transaction.atomic():
         overlapping = RatePlanRestriction.objects.select_for_update().filter(

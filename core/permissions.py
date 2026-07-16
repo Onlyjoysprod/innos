@@ -1,4 +1,5 @@
 from rest_framework import permissions
+from django.utils.translation import gettext_lazy as _
 
 
 class IsOwner(permissions.BasePermission):
@@ -50,7 +51,7 @@ class IsAccountOwner(permissions.BasePermission):
     write (HotelViewSet), и в чисто POST-действиях (subscribe/refund/staff),
     где эта оговорка ничего не меняет.
     """
-    message = 'Это действие доступно только владельцу аккаунта.'
+    message = _('Это действие доступно только владельцу аккаунта.')
 
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:
@@ -65,7 +66,7 @@ class HasActiveSubscription(permissions.BasePermission):
     не активна (истёк срок действия тарифа) — кроме оплаты подписки,
     которая идёт через отдельный, не защищённый этим классом эндпоинт.
     """
-    message = 'Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу.'
+    message = _('Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу.')
 
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:

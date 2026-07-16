@@ -22,7 +22,7 @@ class UnitModelValidationTests(APITestCase):
         self.user = create_active_user('unit_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(
             user=self.user, name='H', address='A', city='C', country='C',
-            timezone='Europe/Moscow', currency='RUB'
+            timezone='Europe/Moscow'
         )
 
     def test_cannot_create_without_hotel_or_owner(self):
@@ -42,14 +42,26 @@ class UnitModelValidationTests(APITestCase):
         unit = Unit.objects.create(
             owner=self.user, name='Standalone', adult_capacity=2,
             city='Sochi', address='Beach', country='RU',
-            timezone='Europe/Moscow', currency='RUB'
+            timezone='Europe/Moscow'
         )
         self.assertEqual(unit.get_effective('timezone'), 'Europe/Moscow')
+
+    def test_standalone_unit_inherits_timezone_from_owner_when_not_set(self):
+        unit = Unit.objects.create(
+            owner=self.user, name='Standalone2', adult_capacity=2,
+            city='Sochi', address='Beach', country='RU',
+        )
+        self.assertEqual(unit.get_effective('timezone'), self.user.timezone)
 
     def test_effective_inherits_from_hotel_for_hotel_linked_unit(self):
         unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2)
         self.assertEqual(unit.get_effective('timezone'), self.hotel.timezone)
-        self.assertEqual(unit.get_effective('currency'), self.hotel.currency)
+
+    def test_effective_falls_back_to_owner_when_hotel_does_not_override(self):
+        hotel_no_tz = Hotel.objects.create(user=self.user, name='H2', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel_no_tz, name='Room', adult_capacity=2)
+        self.assertIsNone(hotel_no_tz.timezone)
+        self.assertEqual(unit.get_effective('timezone'), self.user.timezone)
 
     def test_user_property_resolves_owner_both_ways(self):
         hotel_unit = Unit.objects.create(hotel=self.hotel, name='Room2', adult_capacity=2)

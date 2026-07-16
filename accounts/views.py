@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.utils.translation import gettext_lazy as _
 
 from rest_framework import viewsets, status, generics, permissions
 from rest_framework.views import APIView
@@ -74,7 +75,7 @@ class UserViewSet(viewsets.ModelViewSet):
         # Обычный пользователь может видеть только себя
         if obj.id != user.id:
             raise ValidationError({
-                'detail': 'У вас нет прав для просмотра этого пользователя'
+                'detail': _('У вас нет прав для просмотра этого пользователя')
             })
         return obj
 
@@ -101,7 +102,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         if not self.request.user.is_superuser:
             raise ValidationError({
-                'detail': 'Только администратор может создавать пользователей'
+                'detail': _('Только администратор может создавать пользователей')
             })
         serializer.save()
 
@@ -111,7 +112,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         if not self.request.user.is_superuser:
             raise ValidationError({
-                'detail': 'Только администратор может изменять пользователей'
+                'detail': _('Только администратор может изменять пользователей')
             })
         serializer.save()
 
@@ -121,7 +122,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         if not self.request.user.is_superuser:
             raise ValidationError({
-                'detail': 'Только администратор может удалять пользователей'
+                'detail': _('Только администратор может удалять пользователей')
             })
         instance.delete()
 
@@ -148,14 +149,14 @@ class UserViewSet(viewsets.ModelViewSet):
 
         user = request.user
         if request.method == 'DELETE':
-            deleted, _ = Upload.objects.filter(user=user).delete()
+            deleted, _unused = Upload.objects.filter(user=user).delete()
             if not deleted:
-                raise ValidationError({'detail': 'Аватар не найден'})
+                raise ValidationError({'detail': _('Аватар не найден')})
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         file = request.FILES.get('file')
         if not file:
-            raise ValidationError({'detail': "Необходимо передать файл в поле 'file'"})
+            raise ValidationError({'detail': _("Необходимо передать файл в поле 'file'")})
 
         # У пользователя может быть только один аватар — старый удаляем
         Upload.objects.filter(user=user).delete()
@@ -175,12 +176,12 @@ class UserViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         if not user.check_password(serializer.validated_data['old_password']):
-            raise ValidationError({"old_password": "Неверный текущий пароль"})
+            raise ValidationError({"old_password": _("Неверный текущий пароль")})
 
         user.set_password(serializer.validated_data['new_password'])
         user.save()
 
-        return Response({"detail": "Пароль успешно изменён"})
+        return Response({"detail": _("Пароль успешно изменён")})
 
 
 class StaffViewSet(viewsets.ModelViewSet):
@@ -210,8 +211,8 @@ class StaffViewSet(viewsets.ModelViewSet):
             manager_count = User.objects.filter(account_owner=owner, role='manager').count()
             if manager_count >= tariff.max_managers:
                 raise ValidationError({
-                    'detail': f'Вы достигли лимита менеджеров по вашему тарифу "{tariff.name}". '
-                              f'Максимум: {tariff.max_managers}.'
+                    'detail': _('Вы достигли лимита менеджеров по вашему тарифу "%(name)s". '
+                                'Максимум: %(max)s.') % {'name': tariff.name, 'max': tariff.max_managers}
                 })
         serializer.save()
 
@@ -226,14 +227,16 @@ class StaffViewSet(viewsets.ModelViewSet):
         manager = self.get_object()
         hotel_ids = request.data.get('hotel_ids', [])
         if not isinstance(hotel_ids, list):
-            raise ValidationError({'detail': 'hotel_ids должен быть списком'})
+            raise ValidationError({'detail': _('hotel_ids должен быть списком')})
 
         owner = request.user
         hotels = Hotel.objects.filter(id__in=hotel_ids, user=owner)
         if len(hotels) != len(set(hotel_ids)):
             found_ids = set(hotels.values_list('id', flat=True))
             missing = [hid for hid in hotel_ids if hid not in found_ids]
-            raise ValidationError({'detail': f'Отели с ID {missing} не найдены или не принадлежат вам'})
+            raise ValidationError({
+                'detail': _('Отели с ID %(missing)s не найдены или не принадлежат вам') % {'missing': missing}
+            })
 
         ManagerHotelAccess.objects.filter(manager=manager).delete()
         ManagerHotelAccess.objects.bulk_create([
@@ -253,14 +256,16 @@ class StaffViewSet(viewsets.ModelViewSet):
         manager = self.get_object()
         unit_ids = request.data.get('unit_ids', [])
         if not isinstance(unit_ids, list):
-            raise ValidationError({'detail': 'unit_ids должен быть списком'})
+            raise ValidationError({'detail': _('unit_ids должен быть списком')})
 
         owner = request.user
         units = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), id__in=unit_ids)
         if len(units) != len(set(unit_ids)):
             found_ids = set(units.values_list('id', flat=True))
             missing = [uid for uid in unit_ids if uid not in found_ids]
-            raise ValidationError({'detail': f'Единицы с ID {missing} не найдены или не принадлежат вам'})
+            raise ValidationError({
+                'detail': _('Единицы с ID %(missing)s не найдены или не принадлежат вам') % {'missing': missing}
+            })
 
         ManagerUnitAccess.objects.filter(manager=manager).delete()
         ManagerUnitAccess.objects.bulk_create([
@@ -291,13 +296,13 @@ class LogoutView(APIView):
     def post(self, request):
         refresh_token = request.data.get('refresh')
         if not refresh_token:
-            raise ValidationError({'detail': 'Необходимо передать refresh token'})
+            raise ValidationError({'detail': _('Необходимо передать refresh token')})
         try:
             token = RefreshToken(refresh_token)
             token.blacklist()
         except TokenError:
-            raise ValidationError({'detail': 'Невалидный или уже отозванный refresh token'})
-        return Response({'detail': 'Вы вышли из системы'}, status=status.HTTP_205_RESET_CONTENT)
+            raise ValidationError({'detail': _('Невалидный или уже отозванный refresh token')})
+        return Response({'detail': _('Вы вышли из системы')}, status=status.HTTP_205_RESET_CONTENT)
 
 
 class TariffViewSet(viewsets.ReadOnlyModelViewSet):
@@ -335,7 +340,7 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
         """
         tariff = self.get_object()
         if tariff.is_trial:
-            raise ValidationError({'detail': 'Пробный тариф назначается автоматически при регистрации'})
+            raise ValidationError({'detail': _('Пробный тариф назначается автоматически при регистрации')})
 
         from payments.models import PaymentProvider
         from payments.serializers import PaymentSerializer
@@ -347,7 +352,7 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
             try:
                 provider = PaymentProvider.objects.get(pk=provider_id, is_active=True)
             except PaymentProvider.DoesNotExist:
-                raise ValidationError({'detail': 'Провайдер не найден или неактивен'})
+                raise ValidationError({'detail': _('Провайдер не найден или неактивен')})
 
         already_pending = get_pending_subscription_payment(request.user)
         payment = create_subscription_payment(request.user, tariff, provider=provider)
@@ -412,7 +417,7 @@ class RegisterView(generics.CreateAPIView):
             'id': user.id,
             'username': user.username,
             'email': user.email,
-            'message': 'Регистрация успешна. На вашу почту отправлена ссылка для подтверждения.'
+            'message': _('Регистрация успешна. На вашу почту отправлена ссылка для подтверждения.')
         }, status=status.HTTP_201_CREATED)
 
 
@@ -424,10 +429,10 @@ class ConfirmEmailView(APIView):
         try:
             confirmation = EmailConfirmation.objects.get(token=token, confirmed=False)
         except EmailConfirmation.DoesNotExist:
-            return Response({'detail': 'Ссылка недействительна или уже использована'}, status=404)
+            return Response({'detail': _('Ссылка недействительна или уже использована')}, status=404)
 
         if confirmation.is_expired():
-            return Response({'detail': 'Срок действия ссылки истёк'}, status=400)
+            return Response({'detail': _('Срок действия ссылки истёк')}, status=400)
 
         # Подтверждаем
         confirmation.confirmed = True
@@ -436,7 +441,7 @@ class ConfirmEmailView(APIView):
         user.is_active = True
         user.save()
 
-        return Response({'detail': 'Email успешно подтверждён'}, status=200)
+        return Response({'detail': _('Email успешно подтверждён')}, status=200)
 
 
 class ResendConfirmationView(APIView):
@@ -459,8 +464,8 @@ class ResendConfirmationView(APIView):
 
     RESEND_COOLDOWN_SECONDS = 60
     GENERIC_RESPONSE = {
-        'detail': 'Если аккаунт с таким email существует и ещё не подтверждён, '
-                  'письмо с ссылкой отправлено повторно.'
+        'detail': _('Если аккаунт с таким email существует и ещё не подтверждён, '
+                    'письмо с ссылкой отправлено повторно.')
     }
 
     @extend_schema(request=ResendConfirmationSerializer, responses={200: OpenApiTypes.OBJECT, 429: OpenApiTypes.OBJECT})
@@ -478,7 +483,9 @@ class ResendConfirmationView(APIView):
             seconds_since = (timezone.now() - confirmation.created_at).total_seconds()
             if seconds_since < self.RESEND_COOLDOWN_SECONDS:
                 wait = int(self.RESEND_COOLDOWN_SECONDS - seconds_since)
-                raise ValidationError({'detail': f'Подождите {wait} сек. перед повторной отправкой ссылки'})
+                raise ValidationError({
+                    'detail': _('Подождите %(wait)s сек. перед повторной отправкой ссылки') % {'wait': wait}
+                })
             confirmation.token = uuid.uuid4()
             confirmation.created_at = timezone.now()
             confirmation.confirmed = False
@@ -536,7 +543,7 @@ class PasswordResetRequestView(APIView):
         print(f"Ссылка для фронта: {reset_url}")
         print(f"Прямая ссылка на API (для разработки): {api_url}")
 
-        return Response({'detail': 'Ссылка для сброса отправлена на email'}, status=status.HTTP_200_OK)
+        return Response({'detail': _('Ссылка для сброса отправлена на email')}, status=status.HTTP_200_OK)
 
 
 class PasswordResetConfirmCheckView(APIView):
@@ -557,18 +564,18 @@ class PasswordResetConfirmCheckView(APIView):
             user = User.objects.get(pk=uid)
         except (TypeError, ValueError, OverflowError, User.DoesNotExist):
             return Response(
-                {'valid': False, 'detail': 'Неверная ссылка сброса'},
+                {'valid': False, 'detail': _('Неверная ссылка сброса')},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         if not default_token_generator.check_token(user, token):
             return Response(
-                {'valid': False, 'detail': 'Ссылка недействительна или истекла'},
+                {'valid': False, 'detail': _('Ссылка недействительна или истекла')},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         return Response(
-            {'valid': True, 'detail': 'Токен действителен. Отправьте POST с новым паролем.'},
+            {'valid': True, 'detail': _('Токен действителен. Отправьте POST с новым паролем.')},
             status=status.HTTP_200_OK
         )
 
@@ -594,13 +601,13 @@ class PasswordResetConfirmView(APIView):
             user = User.objects.get(pk=uid)
         except (TypeError, ValueError, OverflowError, User.DoesNotExist):
             return Response(
-                {'detail': 'Неверная ссылка сброса'},
+                {'detail': _('Неверная ссылка сброса')},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         if not default_token_generator.check_token(user, token):
             return Response(
-                {'detail': 'Ссылка недействительна или истекла'},
+                {'detail': _('Ссылка недействительна или истекла')},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -608,6 +615,6 @@ class PasswordResetConfirmView(APIView):
         user.save()
 
         return Response(
-            {'detail': 'Пароль успешно изменён'},
+            {'detail': _('Пароль успешно изменён')},
             status=status.HTTP_200_OK
         )

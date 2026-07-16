@@ -4,12 +4,15 @@ from django.db import models
 from django.db import transaction as db_transaction
 from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from datetime import timedelta
+from core.constants import CURRENCY_CHOICES, LANGUAGE_CHOICES
+from core.tz import validate_timezone_name
 from core.utils import absolute_media_url
 
 inn_validator = RegexValidator(
     regex=r'^\d{10}(\d{2})?$',
-    message='ИНН должен содержать 10 цифр (юр. лицо) или 12 цифр (ИП)'
+    message=_('ИНН должен содержать 10 цифр (юр. лицо) или 12 цифр (ИП)')
 )
 
 # Категории in-app уведомлений (notifications.Notification.category), которые
@@ -120,6 +123,38 @@ class User(AbstractUser):
     )
     ogrn = models.CharField(max_length=15, blank=True, null=True, verbose_name='ОГРН/ОГРНИП')
     legal_address = models.CharField(max_length=500, blank=True, null=True, verbose_name='Юридический адрес')
+
+    # Локализация/финансы — единая точка правды на весь аккаунт (Hotel/Unit
+    # наследуют, если у них самих не задано явно — см. Hotel.get_effective()/
+    # Unit.get_effective()). Валюта переопределению на отеле/юните не
+    # подлежит вовсе (переехала сюда полностью): один RatePlan может быть
+    # подключён к юнитам разных отелей одного владельца, и цена периода
+    # (RatePlanPeriod.price) должна однозначно пониматься в одной валюте.
+    timezone = models.CharField(
+        max_length=50, default='Europe/Moscow', validators=[validate_timezone_name],
+        verbose_name='Часовой пояс',
+        help_text='Значение по умолчанию для отелей/единиц, у которых часовой пояс не '
+                   'переопределён явно (у объектов в другом регионе можно переопределить).'
+    )
+    currency = models.CharField(
+        max_length=3, choices=CURRENCY_CHOICES, default='RUB', verbose_name='Валюта',
+        help_text='Единая валюта на весь аккаунт — используется во всех тарифах и платежах, '
+                   'переопределение на отеле/юните не предусмотрено.'
+    )
+    language = models.CharField(
+        max_length=10, choices=LANGUAGE_CHOICES, default='ru', verbose_name='Язык',
+        help_text='Значение по умолчанию для отелей/единиц, у которых язык не переопределён явно.'
+    )
+    check_in_time = models.TimeField(
+        default='14:00:00', verbose_name='Время заезда по умолчанию',
+        help_text='Значение по умолчанию для отелей/единиц, у которых время заезда не '
+                   'переопределено явно.'
+    )
+    check_out_time = models.TimeField(
+        default='12:00:00', verbose_name='Время выезда по умолчанию',
+        help_text='Значение по умолчанию для отелей/единиц, у которых время выезда не '
+                   'переопределено явно.'
+    )
 
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата регистрации')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Дата обновления')

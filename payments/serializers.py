@@ -1,6 +1,7 @@
 # payments/serializers.py
 
 from rest_framework import serializers
+from django.utils.translation import gettext_lazy as _
 from core.constants import DEFAULT_CURRENCY, MIN_BALANCE_TOPUP_AMOUNT
 from .models import Payment, PaymentProvider
 from bookings.models import Booking
@@ -79,30 +80,31 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         if payment_type == 'subscription':
             if not tariff:
                 raise serializers.ValidationError(
-                    {"detail": "Для оплаты подписки необходимо указать tariff_id"}
+                    {"detail": _("Для оплаты подписки необходимо указать tariff_id")}
                 )
             if booking:
                 raise serializers.ValidationError(
-                    {"detail": "Нельзя одновременно указывать booking_id и tariff_id"}
+                    {"detail": _("Нельзя одновременно указывать booking_id и tariff_id")}
                 )
             return data
 
         if payment_type == 'balance' and booking:
             raise serializers.ValidationError(
-                {"detail": "При пополнении баланса нельзя указывать бронирование"}
+                {"detail": _("При пополнении баланса нельзя указывать бронирование")}
             )
         if payment_type in ['deposit', 'full'] and not booking:
             raise serializers.ValidationError(
-                {"detail": "Для оплаты бронирования необходимо указать booking_id"}
+                {"detail": _("Для оплаты бронирования необходимо указать booking_id")}
             )
         if payment_type in ['deposit', 'full'] and booking and booking.is_manual:
-            raise serializers.ValidationError(
-                {"detail": "Для ручных броней оплата фиксируется через "
-                            "POST /bookings/{id}/record_manual_payment/, а не через этот эндпоинт — "
-                            "деньги по ручной брони не проходят через сервис/эквайринг"}
-            )
+            raise serializers.ValidationError({
+                "detail": _(
+                    "Для ручных броней оплата фиксируется через POST /bookings/{id}/record_manual_payment/, "
+                    "а не через этот эндпоинт — деньги по ручной брони не проходят через сервис/эквайринг"
+                )
+            })
         if payment_type != 'subscription' and not data.get('amount'):
-            raise serializers.ValidationError({"detail": "Необходимо указать amount"})
+            raise serializers.ValidationError({"detail": _("Необходимо указать amount")})
 
         if payment_type == 'balance':
             # Баланс пока только в валюте платформы (RUB) — currency у
@@ -110,9 +112,11 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
             min_amount = MIN_BALANCE_TOPUP_AMOUNT.get(DEFAULT_CURRENCY)
             amount = data.get('amount')
             if min_amount is not None and amount is not None and amount < min_amount:
-                raise serializers.ValidationError(
-                    {"detail": f"Минимальная сумма пополнения баланса — {min_amount} {DEFAULT_CURRENCY}"}
-                )
+                raise serializers.ValidationError({
+                    "detail": _("Минимальная сумма пополнения баланса — %(min)s %(currency)s") % {
+                        'min': min_amount, 'currency': DEFAULT_CURRENCY,
+                    }
+                })
 
         return data
 
@@ -132,8 +136,15 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         if not validated_data.get('provider'):
             provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
             if not provider:
-                raise serializers.ValidationError({"detail": "Нет активного провайдера по умолчанию"})
+                raise serializers.ValidationError({"detail": _("Нет активного провайдера по умолчанию")})
             validated_data['provider'] = provider
+
+        # Оплата бронирования — в валюте владельца объекта размещения (не
+        # платформы). Пополнение баланса (booking не передан) остаётся в
+        # валюте платформы (дефолт модели, см. Payment.currency.help_text).
+        booking = validated_data.get('booking')
+        if booking:
+            validated_data['currency'] = booking.unit.user.currency
 
         payment = Payment.objects.create(**validated_data, status='created')
         payment.calculate_commission()

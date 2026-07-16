@@ -9,6 +9,7 @@ widget_key конкретного виджета (widget.models.Widget) из URL
 from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
+from django.utils.translation import gettext_lazy as _
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
@@ -97,7 +98,7 @@ def _check_widget_origin(widget, request):
     origin = request.META.get('HTTP_ORIGIN') or request.META.get('HTTP_REFERER', '')
     hostname = urlparse(origin).hostname if origin else None
     if not hostname or not any(_domain_matches(hostname, d) for d in widget.allowed_domains):
-        raise PermissionDenied('Этот виджет не разрешён для использования с этого домена')
+        raise PermissionDenied(_('Этот виджет не разрешён для использования с этого домена'))
 
 
 def _get_widget(widget_key, request):
@@ -200,7 +201,7 @@ class WidgetBookingDetailView(APIView):
         token = request.query_params.get('token')
         booking = _get_widget_booking(widget, pk, token)
         if not booking:
-            raise ValidationError({'detail': 'Бронь не найдена или неверный token'})
+            raise ValidationError({'detail': _('Бронь не найдена или неверный token')})
         return Response(WidgetBookingResultSerializer(booking).data)
 
 
@@ -214,11 +215,11 @@ class WidgetBookingPayView(APIView):
         token = request.query_params.get('token') or request.data.get('token')
         booking = _get_widget_booking(widget, pk, token)
         if not booking:
-            raise ValidationError({'detail': 'Бронь не найдена или неверный token'})
+            raise ValidationError({'detail': _('Бронь не найдена или неверный token')})
 
         payment_type = request.data.get('payment_type', 'full')
         if payment_type not in ['deposit', 'full']:
-            raise ValidationError({'detail': 'payment_type должен быть deposit или full'})
+            raise ValidationError({'detail': _('payment_type должен быть deposit или full')})
 
         from payments.services import create_widget_booking_payment
         payment = create_widget_booking_payment(booking, payment_type=payment_type)

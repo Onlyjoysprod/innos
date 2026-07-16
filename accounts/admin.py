@@ -100,6 +100,11 @@ class CustomUserAdmin(UserAdmin):
             'fields': ('legal_name', 'inn', 'ogrn', 'legal_address'),
             'classes': ('collapse',)
         }),
+        ('Локализация и финансы', {
+            'fields': ('timezone', 'currency', 'language', 'check_in_time', 'check_out_time'),
+            'description': 'Значение по умолчанию для всех отелей/единиц аккаунта — '
+                           'валюта едина на весь аккаунт без переопределения.'
+        }),
         ('Тариф и баланс', {
             'fields': ('tariff', 'subscription_expires_at', 'balance')
         }),

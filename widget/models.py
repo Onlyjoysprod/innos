@@ -4,6 +4,7 @@ import uuid
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils.translation import gettext_lazy as _
 
 from .theme import DEFAULT_WIDGET_THEME, validate_widget_theme
 
@@ -56,7 +57,7 @@ class Widget(models.Model):
             if not isinstance(self.allowed_domains, list) or not all(
                 isinstance(d, str) and d.strip() for d in self.allowed_domains
             ):
-                raise ValidationError({'allowed_domains': 'Ожидается список непустых строк-доменов'})
+                raise ValidationError({'allowed_domains': _('Ожидается список непустых строк-доменов')})
 
     def save(self, *args, **kwargs):
         if not self.widget_key:

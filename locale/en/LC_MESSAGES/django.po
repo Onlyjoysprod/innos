@@ -1,0 +1,778 @@
+# English translations for innos backend.
+# Copyright (C) 2026
+# This file is distributed under the same license as the innos package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: innos\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-07-16 16:37+0300\n"
+"PO-Revision-Date: 2026-07-16 16:37+0300\n"
+"Last-Translator: \n"
+"Language-Team: English\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "ИНН должен содержать 10 цифр (юр. лицо) или 12 цифр (ИП)"
+msgstr "INN must contain 10 digits (legal entity) or 12 digits (sole proprietor)"
+
+#, python-format
+msgid "Недопустимые категории: %(invalid)s. Разрешены только: %(allowed)s"
+msgstr "Invalid categories: %(invalid)s. Only allowed: %(allowed)s"
+
+msgid "Пароли не совпадают"
+msgstr "Passwords do not match"
+
+msgid "Учётная запись заблокирована. Попробуйте позже."
+msgstr "Account is locked. Please try again later."
+
+#, python-format
+msgid "Неверное имя пользователя или пароль. Осталось попыток: %(remaining)s"
+msgstr "Incorrect username or password. Attempts remaining: %(remaining)s"
+
+msgid ""
+"Учётная запись заблокирована после 5 неудачных попыток. Попробуйте позже."
+msgstr "Account locked after 5 failed attempts. Please try again later."
+
+msgid "Пользователь с таким email не найден"
+msgstr "No user found with this email"
+
+msgid "У вас нет прав для просмотра этого пользователя"
+msgstr "You do not have permission to view this user"
+
+msgid "Только администратор может создавать пользователей"
+msgstr "Only an administrator can create users"
+
+msgid "Только администратор может изменять пользователей"
+msgstr "Only an administrator can modify users"
+
+msgid "Только администратор может удалять пользователей"
+msgstr "Only an administrator can delete users"
+
+msgid "Аватар не найден"
+msgstr "Avatar not found"
+
+msgid "Необходимо передать файл в поле 'file'"
+msgstr "A file must be provided in the 'file' field"
+
+msgid "Неверный текущий пароль"
+msgstr "Incorrect current password"
+
+msgid "Пароль успешно изменён"
+msgstr "Password changed successfully"
+
+#, python-format
+msgid ""
+"Вы достигли лимита менеджеров по вашему тарифу \"%(name)s\". Максимум: "
+"%(max)s."
+msgstr ""
+"You have reached the manager limit for your \"%(name)s\" plan. Maximum: "
+"%(max)s."
+
+msgid "hotel_ids должен быть списком"
+msgstr "hotel_ids must be a list"
+
+#, python-format
+msgid "Отели с ID %(missing)s не найдены или не принадлежат вам"
+msgstr "Hotels with ID %(missing)s were not found or do not belong to you"
+
+msgid "unit_ids должен быть списком"
+msgstr "unit_ids must be a list"
+
+#, python-format
+msgid "Единицы с ID %(missing)s не найдены или не принадлежат вам"
+msgstr "Units with ID %(missing)s were not found or do not belong to you"
+
+msgid "Необходимо передать refresh token"
+msgstr "A refresh token must be provided"
+
+msgid "Невалидный или уже отозванный refresh token"
+msgstr "Invalid or already revoked refresh token"
+
+msgid "Вы вышли из системы"
+msgstr "You have been logged out"
+
+msgid "Пробный тариф назначается автоматически при регистрации"
+msgstr "The trial plan is assigned automatically upon registration"
+
+msgid "Провайдер не найден или неактивен"
+msgstr "Provider not found or inactive"
+
+msgid "Регистрация успешна. На вашу почту отправлена ссылка для подтверждения."
+msgstr "Registration successful. A confirmation link has been sent to your email."
+
+msgid "Ссылка недействительна или уже использована"
+msgstr "The link is invalid or has already been used"
+
+msgid "Срок действия ссылки истёк"
+msgstr "The link has expired"
+
+msgid "Email успешно подтверждён"
+msgstr "Email confirmed successfully"
+
+msgid ""
+"Если аккаунт с таким email существует и ещё не подтверждён, письмо с ссылкой "
+"отправлено повторно."
+msgstr ""
+"If an account with this email exists and is not yet confirmed, the "
+"confirmation link has been resent."
+
+#, python-format
+msgid "Подождите %(wait)s сек. перед повторной отправкой ссылки"
+msgstr "Please wait %(wait)s sec. before resending the link"
+
+msgid "Ссылка для сброса отправлена на email"
+msgstr "A password reset link has been sent to your email"
+
+msgid "Неверная ссылка сброса"
+msgstr "Invalid reset link"
+
+msgid "Ссылка недействительна или истекла"
+msgstr "The link is invalid or has expired"
+
+msgid "Токен действителен. Отправьте POST с новым паролем."
+msgstr "Token is valid. Send a POST request with the new password."
+
+msgid "document_type и document_number — оба или ни одного"
+msgstr "document_type and document_number — both or neither"
+
+#, python-format
+msgid "«%(unit)s»: вместимость %(capacity)s, запрошено гостей %(guests)s"
+msgstr "\"%(unit)s\": capacity %(capacity)s, requested guests %(guests)s"
+
+msgid "Для обычной брони нужно выбрать тарифный план"
+msgstr "A rate plan must be selected for a regular booking"
+
+#, python-format
+msgid ""
+"«%(unit)s» не продаётся по тарифу «%(rate_plan)s» на выбранные даты "
+"(недоступны: %(preview)s%(suffix)s)"
+msgstr ""
+"\"%(unit)s\" is not available under the \"%(rate_plan)s\" rate plan for the "
+"selected dates (unavailable: %(preview)s%(suffix)s)"
+
+msgid ""
+"Нужно указать guest (взрослый гость) или child_age (ребёнок без профиля)"
+msgstr ""
+"You must specify guest (adult guest) or child_age (child without a profile)"
+
+msgid "Основной гость брони обязателен и не может быть ребёнком"
+msgstr "The main booking guest is required and cannot be a child"
+
+msgid "Основной гость брони не может быть ребёнком"
+msgstr "The main booking guest cannot be a child"
+
+#, python-format
+msgid "Возраст ребёнка должен быть от 0 до %(max_age)s лет"
+msgstr "Child's age must be between 0 and %(max_age)s years"
+
+msgid "Тариф этой брони не поддерживает детские цены"
+msgstr "This booking's rate plan does not support child pricing"
+
+msgid "Необходимо указать хотя бы одного гостя (guests)"
+msgstr "At least one guest must be specified (guests)"
+
+msgid "Первый гость — основной, для него обязателен guest_id"
+msgstr "The first guest is the main guest — guest_id is required for it"
+
+msgid "Выбранный тариф не поддерживает детские цены"
+msgstr "The selected rate plan does not support child pricing"
+
+#, python-format
+msgid "Возраст ребёнка должен быть от 0 до %(max_age)s лет: %(ages)s"
+msgstr "Child's age must be between 0 and %(max_age)s years: %(ages)s"
+
+msgid "Дата выезда должна быть позже даты заезда"
+msgstr "Check-out date must be later than check-in date"
+
+msgid "Количество гостей должно быть не менее 1"
+msgstr "Number of guests must be at least 1"
+
+msgid "Выбор способа оплаты доступен только для ручных броней"
+msgstr "Payment method selection is only available for manual bookings"
+
+msgid ""
+"У выбранного тарифа не настроена предоплата — доступна только полная оплата"
+msgstr ""
+"The selected rate plan has no deposit configured — only full payment is "
+"available"
+
+msgid "Наценка/скидка доступна только для ручных броней"
+msgstr "Markup/discount is only available for manual bookings"
+
+#, python-format
+msgid "\"%(unit)s\" занята на выбранные даты"
+msgstr "\"%(unit)s\" is booked for the selected dates"
+
+#, python-format
+msgid "Тариф «%(name)s» требует минимум %(min_nights)s ноч(ей)"
+msgstr "The \"%(name)s\" rate plan requires a minimum of %(min_nights)s night(s)"
+
+#, python-format
+msgid "от %(min)s"
+msgstr "from %(min)s"
+
+#, python-format
+msgid " до %(max)s"
+msgstr " to %(max)s"
+
+#, python-format
+msgid "Тариф «%(name)s» применяется только при количестве гостей %(bounds)s"
+msgstr "The \"%(name)s\" rate plan only applies for a guest count %(bounds)s"
+
+#, python-format
+msgid "Заезд %(date)s закрыт для тарифа «%(name)s»"
+msgstr "Check-in on %(date)s is closed for the \"%(name)s\" rate plan"
+
+#, python-format
+msgid "Тариф «%(name)s» сейчас не открыт для продажи на заезд %(date)s"
+msgstr "The \"%(name)s\" rate plan is not currently open for sale for check-in on %(date)s"
+
+#, python-format
+msgid ""
+"\"%(unit)s\" не продаётся по тарифу «%(name)s» на выбранные даты "
+"(недоступны: %(preview)s%(suffix)s)"
+msgstr ""
+"\"%(unit)s\" is not available under the \"%(name)s\" rate plan for the "
+"selected dates (unavailable: %(preview)s%(suffix)s)"
+
+msgid "Для ручной брони без тарифа нужно указать итоговую цену явно"
+msgstr "For a manual booking without a rate plan, the total price must be specified explicitly"
+
+msgid "Ранний заезд/поздний выезд доступны только при выбранном тарифном плане"
+msgstr "Early check-in/late check-out are only available with a selected rate plan"
+
+#, python-format
+msgid "Тариф «%(name)s» требует указать количество часов"
+msgstr "The \"%(name)s\" rate plan requires the number of hours to be specified"
+
+msgid ""
+"Ранний заезд недоступен на эту дату — тариф не разрешает его для этого "
+"периода, либо в этот день выезжает другой гость"
+msgstr ""
+"Early check-in is not available on this date — the rate plan does not "
+"allow it for this period, or another guest is checking out that day"
+
+msgid ""
+"Поздний выезд недоступен на эту дату — тариф не разрешает его для этого "
+"периода, либо в этот день заезжает другой гость"
+msgstr ""
+"Late check-out is not available on this date — the rate plan does not "
+"allow it for this period, or another guest is checking in that day"
+
+#, python-format
+msgid "Услуги %(ids)s не подключены к этой единице"
+msgstr "Services %(ids)s are not attached to this unit"
+
+#, python-format
+msgid "Нельзя подтвердить бронь в статусе «%(status)s»"
+msgstr "Cannot confirm a booking with status \"%(status)s\""
+
+#, python-format
+msgid "Нельзя отменить бронь в статусе «%(status)s»"
+msgstr "Cannot cancel a booking with status \"%(status)s\""
+
+#, python-format
+msgid ""
+"\"%(unit)s\": взрослых мест %(capacity)s, запрошено взрослых гостей "
+"%(adults)s"
+msgstr ""
+"\"%(unit)s\": adult capacity %(capacity)s, requested adult guests "
+"%(adults)s"
+
+#, python-format
+msgid ""
+"\"%(unit)s\": вместимость %(capacity)s (в т.ч. %(child)s детских мест), "
+"запрошено гостей %(guests)s"
+msgstr ""
+"\"%(unit)s\": capacity %(capacity)s (including %(child)s child slots), "
+"requested guests %(guests)s"
+
+msgid "Вы не можете бронировать эту единицу"
+msgstr "You cannot book this unit"
+
+msgid "Необходимо указать guest_id и/или child_age"
+msgstr "guest_id and/or child_age must be specified"
+
+msgid "Гость не найден или не принадлежит вам"
+msgstr "Guest not found or does not belong to you"
+
+msgid "Гость уже добавлен к этому бронированию"
+msgstr "Guest is already added to this booking"
+
+msgid "Необходимо указать guest_id или booking_guest_id"
+msgstr "guest_id or booking_guest_id must be specified"
+
+msgid "Гость не найден в этом бронировании"
+msgstr "Guest not found in this booking"
+
+msgid "Нельзя удалить основного гостя"
+msgstr "Cannot remove the main guest"
+
+msgid "Необходимо указать service_id"
+msgstr "service_id must be specified"
+
+msgid "Услуга не найдена или не принадлежит вам"
+msgstr "Service not found or does not belong to you"
+
+msgid "Услуга уже добавлена к этому бронированию"
+msgstr "Service is already added to this booking"
+
+msgid "Услуга не найдена в этом бронировании"
+msgstr "Service not found in this booking"
+
+msgid "Заселить можно только подтверждённую бронь"
+msgstr "Only a confirmed booking can be checked in"
+
+msgid "Гость уже заселён"
+msgstr "Guest is already checked in"
+
+msgid "Гость ещё не заселён"
+msgstr "Guest is not checked in yet"
+
+msgid "Гость уже выселен"
+msgstr "Guest is already checked out"
+
+msgid "Это действие доступно только владельцу аккаунта."
+msgstr "This action is only available to the account owner."
+
+msgid "Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу."
+msgstr "Your subscription is inactive. Please pay for a plan to continue working."
+
+#, python-format
+msgid "Неизвестный часовой пояс: %(value)s"
+msgstr "Unknown timezone: %(value)s"
+
+msgid "child_price_age_from и child_price_age_to — оба или ни одного"
+msgstr "child_price_age_from and child_price_age_to — both or neither"
+
+msgid "child_price_age_from не может быть больше child_price_age_to"
+msgstr "child_price_age_from cannot be greater than child_price_age_to"
+
+msgid "Необходимо указать start_date и end_date"
+msgstr "start_date and end_date must be specified"
+
+msgid "Неверный формат даты, используйте YYYY-MM-DD"
+msgstr "Invalid date format, use YYYY-MM-DD"
+
+msgid "end_date должен быть >= start_date"
+msgstr "end_date must be >= start_date"
+
+msgid "days должен быть целым числом"
+msgstr "days must be an integer"
+
+msgid "days должен быть положительным числом"
+msgstr "days must be a positive number"
+
+msgid "Доступ можно выдать только пользователю с ролью manager"
+msgstr "Access can only be granted to a user with the manager role"
+
+msgid "Менеджер должен принадлежать тому же владельцу, что и отель"
+msgstr "The manager must belong to the same owner as the hotel"
+
+msgid "У вас нет активного тарифа. Обратитесь к администратору."
+msgstr "You do not have an active plan. Please contact the administrator."
+
+#, python-format
+msgid ""
+"Вы достигли лимита отелей по вашему тарифу \"%(name)s\". Максимум: %(max)s "
+"отелей."
+msgstr ""
+"You have reached the hotel limit for your \"%(name)s\" plan. Maximum: "
+"%(max)s hotels."
+
+msgid "Для оплаты подписки необходимо указать tariff_id"
+msgstr "tariff_id must be specified to pay for a subscription"
+
+msgid "Нельзя одновременно указывать booking_id и tariff_id"
+msgstr "Cannot specify booking_id and tariff_id at the same time"
+
+msgid "При пополнении баланса нельзя указывать бронирование"
+msgstr "Booking cannot be specified when topping up the balance"
+
+msgid "Для оплаты бронирования необходимо указать booking_id"
+msgstr "booking_id must be specified to pay for a booking"
+
+#, python-brace-format
+msgid ""
+"Для ручных броней оплата фиксируется через POST /bookings/{id}/"
+"record_manual_payment/, а не через этот эндпоинт — деньги по ручной брони не "
+"проходят через сервис/эквайринг"
+msgstr ""
+"For manual bookings, payment is recorded via POST /bookings/{id}/"
+"record_manual_payment/, not through this endpoint — money for a manual "
+"booking does not pass through the service/acquiring"
+
+msgid "Необходимо указать amount"
+msgstr "amount must be specified"
+
+#, python-format
+msgid "Минимальная сумма пополнения баланса — %(min)s %(currency)s"
+msgstr "Minimum balance top-up amount is %(min)s %(currency)s"
+
+msgid "Нет активного провайдера по умолчанию"
+msgstr "There is no active default provider"
+
+#, python-format
+msgid ""
+"У вас %(count)s отел(ей), тариф \"%(tariff)s\" поддерживает максимум %(max)s"
+msgstr ""
+"You have %(count)s hotel(s), the \"%(tariff)s\" plan supports a maximum of "
+"%(max)s"
+
+#, python-format
+msgid ""
+"У вас %(count)s бронируемых единиц, тариф \"%(tariff)s\" поддерживает "
+"максимум %(max)s"
+msgstr ""
+"You have %(count)s bookable units, the \"%(tariff)s\" plan supports a "
+"maximum of %(max)s"
+
+#, python-format
+msgid ""
+"У вас %(count)s услуг, тариф \"%(tariff)s\" поддерживает максимум %(max)s"
+msgstr ""
+"You have %(count)s services, the \"%(tariff)s\" plan supports a maximum of "
+"%(max)s"
+
+#, python-format
+msgid ""
+"У вас %(count)s менеджер(ов), тариф \"%(tariff)s\" поддерживает максимум "
+"%(max)s"
+msgstr ""
+"You have %(count)s manager(s), the \"%(tariff)s\" plan supports a maximum "
+"of %(max)s"
+
+#, python-format
+msgid ""
+"У вас уже есть неоплаченный платёж (id=%(id)s) за тариф \"%(tariff)s\". "
+"Отмените его через POST /api/payments/%(id)s/cancel/, чтобы оформить другой "
+"тариф."
+msgstr ""
+"You already have an unpaid payment (id=%(id)s) for the \"%(tariff)s\" plan. "
+"Cancel it via POST /api/payments/%(id)s/cancel/ to subscribe to a different "
+"plan."
+
+#, python-format
+msgid ""
+"Тариф \"%(tariff)s\" не подходит: текущее количество объектов превышает его "
+"лимиты."
+msgstr ""
+"The \"%(tariff)s\" plan does not fit: your current number of objects "
+"exceeds its limits."
+
+msgid "Бронь уже полностью оплачена"
+msgstr "Booking is already fully paid"
+
+msgid "Сумма должна быть положительной"
+msgstr "Amount must be positive"
+
+#, python-format
+msgid "Сумма превышает остаток к оплате (%(amount_due)s)"
+msgstr "Amount exceeds the outstanding balance (%(amount_due)s)"
+
+msgid ""
+"Для этого тарифа предоплата не настроена — доступна только полная оплата"
+msgstr ""
+"This rate plan has no deposit configured — only full payment is available"
+
+msgid "Предоплата уже внесена — доступна доплата остатка (payment_type=full)"
+msgstr "Deposit already paid — only the remaining balance can be paid (payment_type=full)"
+
+msgid "Платёж нельзя повторить в текущем статусе"
+msgstr "Payment cannot be retried in its current status"
+
+msgid "Отменить можно только платёж в статусе created или pending"
+msgstr "Only a payment with status created or pending can be canceled"
+
+msgid "Вернуть можно только оплаченный платёж"
+msgstr "Only a paid payment can be refunded"
+
+msgid "Возврат пока поддерживается только для оплаты бронирования"
+msgstr "Refunds are currently only supported for booking payments"
+
+msgid "Детские цены доступны только при pricing_mode=per_guest"
+msgstr "Child pricing is only available with pricing_mode=per_guest"
+
+msgid "max_guests не может быть меньше min_guests"
+msgstr "max_guests cannot be less than min_guests"
+
+msgid ""
+"Ограничение по количеству гостей доступно только при pricing_mode=per_guest"
+msgstr "Guest count restriction is only available with pricing_mode=per_guest"
+
+msgid "Тариф не может ссылаться сам на себя"
+msgstr "A rate plan cannot reference itself"
+
+msgid "Обнаружен цикл в цепочке тарифов-источников"
+msgstr "A cycle was detected in the source rate plan chain"
+
+msgid "Единица должна принадлежать тому же владельцу, что и тариф"
+msgstr "The unit must belong to the same owner as the rate plan"
+
+msgid "Цена обязательна для тарифа с price_mode=manual"
+msgstr "Price is required for a rate plan with price_mode=manual"
+
+msgid ""
+"Период пересекается с уже существующим для этой единицы — используйте "
+"set_price_period() для редактирования пересекающихся диапазонов"
+msgstr ""
+"This period overlaps with an existing one for this unit — use "
+"set_price_period() to edit overlapping ranges"
+
+msgid "Тариф не поддерживает ранний заезд (early_checkin_enabled=False)"
+msgstr "The rate plan does not support early check-in (early_checkin_enabled=False)"
+
+msgid "Тариф не поддерживает поздний выезд (late_checkout_enabled=False)"
+msgstr "The rate plan does not support late check-out (late_checkout_enabled=False)"
+
+msgid ""
+"Период пересекается с уже существующим для этой единицы — используйте "
+"set_restriction() для редактирования пересекающихся диапазонов"
+msgstr ""
+"This period overlaps with an existing one for this unit — use "
+"set_restriction() to edit overlapping ranges"
+
+msgid "Необходимо указать unit_id"
+msgstr "unit_id must be specified"
+
+msgid "Тариф уже подключён к этой единице"
+msgstr "The rate plan is already attached to this unit"
+
+msgid "Необходимо указать category_id"
+msgstr "category_id must be specified"
+
+msgid "Необходимо указать hotel_id"
+msgstr "hotel_id must be specified"
+
+msgid "Необходимо указать start_date, end_date и price"
+msgstr "start_date, end_date and price must be specified"
+
+msgid "У тарифа нет подключённых единиц"
+msgstr "The rate plan has no attached units"
+
+msgid "У тарифа нет подключённых единиц с указанными unit_ids"
+msgstr "The rate plan has no attached units matching the given unit_ids"
+
+msgid "price/child_price должны быть числом"
+msgstr "price/child_price must be a number"
+
+msgid "Необходимо указать unit_id, start_date и end_date"
+msgstr "unit_id, start_date and end_date must be specified"
+
+msgid "Тариф не подключён к этой единице"
+msgstr "The rate plan is not attached to this unit"
+
+#, python-format
+msgid ""
+"Вы достигли лимита услуг по вашему тарифу \"%(name)s\". Максимум: %(max)s "
+"услуг."
+msgstr ""
+"You have reached the service limit for your \"%(name)s\" plan. Maximum: "
+"%(max)s services."
+
+msgid ""
+"Единица должна быть привязана либо к отелю, либо к владельцу (ровно одно из "
+"двух)"
+msgstr ""
+"The unit must be linked to either a hotel or an owner (exactly one of the "
+"two)"
+
+msgid "Категория доступна только для единиц, привязанных к отелю"
+msgstr "Category is only available for units attached to a hotel"
+
+msgid "Категория должна принадлежать тому же отелю, что и единица"
+msgstr "The category must belong to the same hotel as the unit"
+
+#, python-format
+msgid ""
+"Поля %(fields)s задаются только у самостоятельных единиц (без отеля) — для "
+"единицы отеля значение всегда берётся у отеля"
+msgstr ""
+"Fields %(fields)s can only be set on standalone units (without a hotel) — "
+"for a hotel unit the value is always taken from the hotel"
+
+msgid "Менеджер должен принадлежать тому же владельцу, что и единица"
+msgstr "The manager must belong to the same owner as the unit"
+
+msgid "Обязательно для самостоятельной единицы (без отеля)"
+msgstr "Required for a standalone unit (without a hotel)"
+
+msgid "Этот отель не принадлежит вам"
+msgstr "This hotel does not belong to you"
+
+#, python-format
+msgid ""
+"Вы достигли лимита бронируемых единиц по вашему тарифу \"%(name)s\". "
+"Максимум: %(max)s."
+msgstr ""
+"You have reached the bookable unit limit for your \"%(name)s\" plan. "
+"Maximum: %(max)s."
+
+msgid "service_ids должен быть числом или списком"
+msgstr "service_ids must be a number or a list"
+
+msgid "Необходимо указать service_ids"
+msgstr "service_ids must be specified"
+
+#, python-format
+msgid "Услуги с ID %(missing)s не найдены или не принадлежат вам"
+msgstr "Services with ID %(missing)s were not found or do not belong to you"
+
+#, python-format
+msgid "Услуги с ID %(ids)s уже добавлены к этой единице"
+msgstr "Services with ID %(ids)s are already added to this unit"
+
+#, python-format
+msgid "Услуги с ID %(ids)s не найдены в этой единице"
+msgstr "Services with ID %(ids)s were not found in this unit"
+
+msgid "Необходимо указать is_available"
+msgstr "is_available must be specified"
+
+msgid "Тариф не найден"
+msgstr "Rate plan not found"
+
+msgid "Необходимо указать rate_plan_id, check_in и check_out"
+msgstr "rate_plan_id, check_in and check_out must be specified"
+
+msgid "Доступ запрещён"
+msgstr "Permission denied"
+
+msgid "Не переданы файлы"
+msgstr "No files provided"
+
+msgid "metadata должен быть JSON-массивом"
+msgstr "metadata must be a JSON array"
+
+#, python-format
+msgid ""
+"Количество элементов metadata (%(metadata_count)s) не совпадает с "
+"количеством файлов (%(files_count)s)"
+msgstr ""
+"Number of metadata items (%(metadata_count)s) does not match the number of "
+"files (%(files_count)s)"
+
+msgid "Некорректный JSON в поле metadata"
+msgstr "Invalid JSON in the metadata field"
+
+#, python-format
+msgid ""
+"Нельзя загрузить %(count)s файлов, лимит %(max)s (уже загружено %(current)s)"
+msgstr ""
+"Cannot upload %(count)s files, limit is %(max)s (already uploaded "
+"%(current)s)"
+
+msgid "Часть файлов не прошла валидацию"
+msgstr "Some files failed validation"
+
+msgid "Медиафайл не найден"
+msgstr "Media file not found"
+
+msgid ""
+"Загрузка должна быть привязана к пользователю, отелю, единице или категории"
+msgstr "Upload must be linked to a user, hotel, unit or category"
+
+msgid "Загрузка может быть привязана только к одному объекту"
+msgstr "Upload can only be linked to one object"
+
+#, python-format
+msgid "Недопустимый тип файла для %(media_type)s. Разрешены: %(allowed)s"
+msgstr "Invalid file type for %(media_type)s. Allowed: %(allowed)s"
+
+#, python-format
+msgid "Максимальный размер файла для %(media_type)s — %(max_mb)s МБ"
+msgstr "Maximum file size for %(media_type)s is %(max_mb)s MB"
+
+msgid "Файл повреждён или не является настоящим изображением"
+msgstr "File is corrupted or is not a genuine image"
+
+msgid "У пользователя не может быть больше 1 аватара"
+msgstr "A user cannot have more than 1 avatar"
+
+#, python-format
+msgid "У отеля не может быть больше %(max)s файлов"
+msgstr "A hotel cannot have more than %(max)s files"
+
+#, python-format
+msgid "У единицы не может быть больше %(max)s файлов"
+msgstr "A unit cannot have more than %(max)s files"
+
+#, python-format
+msgid "У категории не может быть больше %(max)s файлов"
+msgstr "A category cannot have more than %(max)s files"
+
+msgid "Логотип нельзя привязать к пользователю — это поле для аватара"
+msgstr "A logo cannot be linked to a user — that field is for the avatar"
+
+msgid "Логотип нельзя привязать к категории"
+msgstr "A logo cannot be linked to a category"
+
+msgid "Логотип нельзя привязать к единице отеля — он задаётся на самом отеле"
+msgstr "A logo cannot be linked to a hotel unit — it is set on the hotel itself"
+
+#, python-format
+msgid "Может быть только %(max)s логотип на объект"
+msgstr "There can be only %(max)s logo per object"
+
+msgid "Для аватара разрешены только изображения"
+msgstr "Only images are allowed for an avatar"
+
+msgid "Для отелей разрешены только изображения"
+msgstr "Only images are allowed for hotels"
+
+msgid "Для бронируемых единиц разрешены изображения, видео и документы"
+msgstr "Images, videos and documents are allowed for bookable units"
+
+msgid "Для категорий разрешены изображения и видео"
+msgstr "Images and videos are allowed for categories"
+
+msgid "Необходимо указать object_type и object_id"
+msgstr "object_type and object_id must be specified"
+
+#, python-format
+msgid ""
+"Недопустимый object_type: %(object_type)s. Доступны: user, hotel, unit, "
+"category"
+msgstr ""
+"Invalid object_type: %(object_type)s. Available: user, hotel, unit, "
+"category"
+
+msgid "Ожидается список непустых строк-доменов"
+msgstr "A list of non-empty domain strings is expected"
+
+#, python-format
+msgid "\"%(unit)s\" не продаётся на выбранные даты"
+msgstr "\"%(unit)s\" is not available for the selected dates"
+
+msgid "Среди guests_count должен остаться хотя бы 1 взрослый (основной гость)"
+msgstr "At least 1 adult (main guest) must remain within guests_count"
+
+msgid "Оформление должно быть объектом (ключ-значение)"
+msgstr "Theme must be an object (key-value)"
+
+#, python-format
+msgid "Неизвестные параметры оформления: %(keys)s"
+msgstr "Unknown theme parameters: %(keys)s"
+
+#, python-format
+msgid "%(key)s: ожидается hex-цвет вида #RRGGBB"
+msgstr "%(key)s: a hex color like #RRGGBB is expected"
+
+msgid "border_radius: целое число от 0 до 100"
+msgstr "border_radius: an integer from 0 to 100"
+
+msgid "font_family: строка"
+msgstr "font_family: a string"
+
+msgid "Этот виджет не разрешён для использования с этого домена"
+msgstr "This widget is not allowed to be used from this domain"
+
+msgid "Бронь не найдена или неверный token"
+msgstr "Booking not found or invalid token"
+
+msgid "payment_type должен быть deposit или full"
+msgstr "payment_type must be deposit or full"

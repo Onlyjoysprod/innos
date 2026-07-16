@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from django.db.models import Q
+from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
@@ -40,14 +41,14 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         tariff = user.tariff
 
         if hotel and hotel.user != user:
-            raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
+            raise ValidationError({'detail': _('Этот отель не принадлежит вам')})
 
         if tariff:
             unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
             if unit_count >= tariff.max_units:
                 raise ValidationError({
-                    'detail': f'Вы достигли лимита бронируемых единиц по вашему тарифу "{tariff.name}". '
-                              f'Максимум: {tariff.max_units}.'
+                    'detail': _('Вы достигли лимита бронируемых единиц по вашему тарифу "%(name)s". '
+                                'Максимум: %(max)s.') % {'name': tariff.name, 'max': tariff.max_units}
                 })
 
         if hotel:
@@ -65,17 +66,17 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         if isinstance(service_ids, int):
             service_ids = [service_ids]
         elif not isinstance(service_ids, list):
-            raise ValidationError({'detail': 'service_ids должен быть числом или списком'})
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
 
         if not service_ids:
-            raise ValidationError({'detail': 'Необходимо указать service_ids'})
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
 
         services = Service.objects.filter(id__in=service_ids, user=request.user.effective_owner)
         if len(services) != len(service_ids):
             found_ids = [s.id for s in services]
             missing = [sid for sid in service_ids if sid not in found_ids]
             raise ValidationError({
-                'detail': f'Услуги с ID {missing} не найдены или не принадлежат вам'
+                'detail': _('Услуги с ID %(missing)s не найдены или не принадлежат вам') % {'missing': missing}
             })
 
         existing_services = []
@@ -89,7 +90,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         if existing_services:
             return Response({
-                'detail': f'Услуги с ID {existing_services} уже добавлены к этой единице',
+                'detail': _('Услуги с ID %(ids)s уже добавлены к этой единице') % {'ids': existing_services},
                 'already_exists': existing_services,
                 'duplicate_ids': existing_services
             }, status=status.HTTP_409_CONFLICT)
@@ -115,10 +116,10 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         if isinstance(service_ids, int):
             service_ids = [service_ids]
         elif not isinstance(service_ids, list):
-            raise ValidationError({'detail': 'service_ids должен быть числом или списком'})
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
 
         if not service_ids:
-            raise ValidationError({'detail': 'Необходимо указать service_ids'})
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
 
         existing = []
         not_found = []
@@ -132,7 +133,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         if not_found:
             return Response({
-                'detail': f'Услуги с ID {not_found} не найдены в этой единице',
+                'detail': _('Услуги с ID %(ids)s не найдены в этой единице') % {'ids': not_found},
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
@@ -153,12 +154,12 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         if isinstance(service_ids, int):
             service_ids = [service_ids]
         elif not isinstance(service_ids, list):
-            raise ValidationError({'detail': 'service_ids должен быть числом или списком'})
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
 
         if not service_ids:
-            raise ValidationError({'detail': 'Необходимо указать service_ids'})
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
         if is_available is None:
-            raise ValidationError({'detail': 'Необходимо указать is_available'})
+            raise ValidationError({'detail': _('Необходимо указать is_available')})
 
         existing = []
         not_found = []
@@ -172,7 +173,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         if not_found:
             return Response({
-                'detail': f'Услуги с ID {not_found} не найдены в этой единице',
+                'detail': _('Услуги с ID %(ids)s не найдены в этой единице') % {'ids': not_found},
                 'not_found': not_found
             }, status=status.HTTP_404_NOT_FOUND)
 
@@ -216,7 +217,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             try:
                 rate_plan = RatePlan.objects.get(id=rate_plan_id)
             except RatePlan.DoesNotExist:
-                raise ValidationError({'detail': 'Тариф не найден'})
+                raise ValidationError({'detail': _('Тариф не найден')})
 
         breakdown = get_unit_services_breakdown(unit, rate_plan)
         return Response({
@@ -237,19 +238,19 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         check_in_str = request.query_params.get('check_in')
         check_out_str = request.query_params.get('check_out')
         if not (rate_plan_id and check_in_str and check_out_str):
-            raise ValidationError({'detail': 'Необходимо указать rate_plan_id, check_in и check_out'})
+            raise ValidationError({'detail': _('Необходимо указать rate_plan_id, check_in и check_out')})
 
         from rateplans.models import RatePlan
         try:
             rate_plan = RatePlan.objects.get(id=rate_plan_id)
         except RatePlan.DoesNotExist:
-            raise ValidationError({'detail': 'Тариф не найден'})
+            raise ValidationError({'detail': _('Тариф не найден')})
 
         try:
             check_in = datetime.strptime(check_in_str, '%Y-%m-%d').date()
             check_out = datetime.strptime(check_out_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
 
         from bookings.utils import get_early_late_checkin_options
         return Response(get_early_late_checkin_options(rate_plan, unit, check_in, check_out))
@@ -269,8 +270,8 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
             if unit_count >= tariff.max_units:
                 raise ValidationError({
-                    'detail': f'Вы достигли лимита бронируемых единиц по вашему тарифу "{tariff.name}". '
-                              f'Максимум: {tariff.max_units}.'
+                    'detail': _('Вы достигли лимита бронируемых единиц по вашему тарифу "%(name)s". '
+                                'Максимум: %(max)s.') % {'name': tariff.name, 'max': tariff.max_units}
                 })
 
         exclude = {'id', 'created_at', 'updated_at'}
@@ -295,16 +296,16 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         end_date_str = request.query_params.get('end_date')
 
         if not start_date_str or not end_date_str:
-            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
 
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
 
         if end_date < start_date:
-            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         bookings = Booking.objects.filter(
             unit=unit,
@@ -348,5 +349,5 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         hotel = serializer.validated_data.get('hotel')
         if hotel.user != self.request.user.effective_owner:
-            raise ValidationError({'detail': 'Этот отель не принадлежит вам'})
+            raise ValidationError({'detail': _('Этот отель не принадлежит вам')})
         serializer.save()

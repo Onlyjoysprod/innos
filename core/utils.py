@@ -2,6 +2,7 @@
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.utils.translation import gettext_lazy as _
 
 
 def absolute_media_url(file_field):
@@ -30,7 +31,7 @@ def validate_child_age_settings(age_from, age_to):
         return
     if (age_from is None) != (age_to is None):
         raise ValidationError(
-            'child_price_age_from и child_price_age_to — оба или ни одного'
+            _('child_price_age_from и child_price_age_to — оба или ни одного')
         )
     if age_from > age_to:
-        raise ValidationError('child_price_age_from не может быть больше child_price_age_to')
+        raise ValidationError(_('child_price_age_from не может быть больше child_price_age_to'))

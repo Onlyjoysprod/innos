@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from django.db.models import Q
+from django.utils.translation import gettext_lazy as _
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, OpenApiParameter
@@ -50,13 +51,13 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan = self.get_object()
         unit_id = request.data.get('unit_id')
         if not unit_id:
-            raise ValidationError({'detail': 'Необходимо указать unit_id'})
+            raise ValidationError({'detail': _('Необходимо указать unit_id')})
 
         owner = request.user.effective_owner
         unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
 
         if RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
-            return Response({'detail': 'Тариф уже подключён к этой единице'}, status=status.HTTP_409_CONFLICT)
+            return Response({'detail': _('Тариф уже подключён к этой единице')}, status=status.HTTP_409_CONFLICT)
 
         rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
         return Response(RatePlanUnitSerializer(rate_plan_unit).data, status=status.HTTP_201_CREATED)
@@ -67,7 +68,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan = self.get_object()
         category_id = request.data.get('category_id')
         if not category_id:
-            raise ValidationError({'detail': 'Необходимо указать category_id'})
+            raise ValidationError({'detail': _('Необходимо указать category_id')})
 
         owner = request.user.effective_owner
         category = get_object_or_404(UnitCategory.objects.filter(hotel__user=owner), id=category_id)
@@ -88,7 +89,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan = self.get_object()
         hotel_id = request.data.get('hotel_id')
         if not hotel_id:
-            raise ValidationError({'detail': 'Необходимо указать hotel_id'})
+            raise ValidationError({'detail': _('Необходимо указать hotel_id')})
 
         owner = request.user.effective_owner
         hotel = get_object_or_404(Hotel.objects.filter(user=owner), id=hotel_id)
@@ -128,22 +129,23 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         child_price = request.data.get('child_price')
         unit_ids = request.data.get('unit_ids')
         if not (start_date_str and end_date_str and price is not None):
-            raise ValidationError({'detail': 'Необходимо указать start_date, end_date и price'})
+            raise ValidationError({'detail': _('Необходимо указать start_date, end_date и price')})
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
         if end_date < start_date:
-            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         rpu_qs = RatePlanUnit.objects.filter(rate_plan=rate_plan)
         if unit_ids:
             rpu_qs = rpu_qs.filter(unit_id__in=unit_ids)
         if not rpu_qs.exists():
-            raise ValidationError({'detail': 'У тарифа нет подключённых единиц' + (
-                ' с указанными unit_ids' if unit_ids else ''
-            )})
+            detail = _('У тарифа нет подключённых единиц')
+            if unit_ids:
+                detail = _('У тарифа нет подключённых единиц с указанными unit_ids')
+            raise ValidationError({'detail': detail})
 
         from decimal import Decimal, InvalidOperation
         from .models import set_price_period
@@ -151,7 +153,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
             price = Decimal(str(price))
             child_price = Decimal(str(child_price)) if child_price is not None else None
         except InvalidOperation:
-            raise ValidationError({'detail': 'price/child_price должны быть числом'})
+            raise ValidationError({'detail': _('price/child_price должны быть числом')})
 
         periods = [
             set_price_period(rpu, start_date, end_date, price=price, child_price=child_price) for rpu in rpu_qs
@@ -172,22 +174,23 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         end_date_str = request.data.get('end_date')
         unit_ids = request.data.get('unit_ids')
         if not (start_date_str and end_date_str):
-            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
         if end_date < start_date:
-            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         rpu_qs = RatePlanUnit.objects.filter(rate_plan=rate_plan)
         if unit_ids:
             rpu_qs = rpu_qs.filter(unit_id__in=unit_ids)
         if not rpu_qs.exists():
-            raise ValidationError({'detail': 'У тарифа нет подключённых единиц' + (
-                ' с указанными unit_ids' if unit_ids else ''
-            )})
+            detail = _('У тарифа нет подключённых единиц')
+            if unit_ids:
+                detail = _('У тарифа нет подключённых единиц с указанными unit_ids')
+            raise ValidationError({'detail': detail})
 
         from .models import set_restriction
         restrictions = [
@@ -237,20 +240,20 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         start_date_str = request.query_params.get('start_date')
         end_date_str = request.query_params.get('end_date')
         if not (unit_id and start_date_str and end_date_str):
-            raise ValidationError({'detail': 'Необходимо указать unit_id, start_date и end_date'})
+            raise ValidationError({'detail': _('Необходимо указать unit_id, start_date и end_date')})
 
         owner = request.user.effective_owner
         unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
         if not RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
-            raise ValidationError({'detail': 'Тариф не подключён к этой единице'})
+            raise ValidationError({'detail': _('Тариф не подключён к этой единице')})
 
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
         if end_date < start_date:
-            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         return Response(rate_plan.get_calendar(unit, start_date, end_date))
 

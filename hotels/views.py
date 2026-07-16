@@ -1,5 +1,6 @@
 # hotels/views.py
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
@@ -34,13 +35,15 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
 
         if not tariff:
             raise ValidationError({
-                'detail': 'У вас нет активного тарифа. Обратитесь к администратору.'
+                'detail': _('У вас нет активного тарифа. Обратитесь к администратору.')
             })
 
         hotel_count = Hotel.objects.filter(user=user).count()
         if hotel_count >= tariff.max_hotels:
             raise ValidationError({
-                'detail': f'Вы достигли лимита отелей по вашему тарифу "{tariff.name}". Максимум: {tariff.max_hotels} отелей.'
+                'detail': _('Вы достигли лимита отелей по вашему тарифу "%(name)s". Максимум: %(max)s отелей.') % {
+                    'name': tariff.name, 'max': tariff.max_hotels,
+                }
             })
 
         serializer.save(user=user)

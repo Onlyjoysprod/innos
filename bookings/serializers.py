@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from rest_framework import serializers
+from django.utils.translation import gettext_lazy as _
 from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from .models import Guest, Booking, BookingGuest, BookingService
 from services.models import Service
@@ -28,7 +29,7 @@ class GuestSerializer(serializers.ModelSerializer):
         document_type = data.get('document_type', getattr(self.instance, 'document_type', None))
         document_number = data.get('document_number', getattr(self.instance, 'document_number', None))
         if bool(document_type) != bool(document_number):
-            raise serializers.ValidationError('document_type и document_number — оба или ни одного')
+            raise serializers.ValidationError(_('document_type и document_number — оба или ни одного'))
         return data
 
 
@@ -220,27 +221,29 @@ class BookingSerializer(serializers.ModelSerializer):
         # не трогать состав гостей вовсе, например PATCH одного comment)
         if self.instance is None and not guests:
             raise serializers.ValidationError(
-                'Необходимо указать хотя бы одного гостя (guests)'
+                _('Необходимо указать хотя бы одного гостя (guests)')
             )
         if guests:
             if not guests[0].get('guest_id'):
                 raise serializers.ValidationError(
-                    {'guests': 'Первый гость — основной, для него обязателен guest_id'}
+                    {'guests': _('Первый гость — основной, для него обязателен guest_id')}
                 )
             children = [g['child_age'] for g in guests if g.get('child_age') is not None]
             if children:
                 if not (rate_plan and rate_plan.use_child_pricing):
                     raise serializers.ValidationError(
-                        {'guests': 'Выбранный тариф не поддерживает детские цены'}
+                        {'guests': _('Выбранный тариф не поддерживает детские цены')}
                     )
                 if unit:
                     from .utils import get_max_child_age
                     max_age = get_max_child_age(unit)
                     invalid_ages = [age for age in children if not (0 <= age <= max_age)]
                     if invalid_ages:
-                        raise serializers.ValidationError(
-                            {'guests': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
-                        )
+                        raise serializers.ValidationError({
+                            'guests': _('Возраст ребёнка должен быть от 0 до %(max_age)s лет: %(ages)s') % {
+                                'max_age': max_age, 'ages': invalid_ages,
+                            }
+                        })
             if unit and self.instance is None:
                 from .utils import validate_occupancy
                 validate_occupancy(unit, adults_count=len(guests) - len(children), children_count=len(children))
@@ -248,13 +251,13 @@ class BookingSerializer(serializers.ModelSerializer):
         # Проверка: дата выезда позже даты заезда
         if check_in and check_out and check_in >= check_out:
             raise serializers.ValidationError(
-                'Дата выезда должна быть позже даты заезда'
+                _('Дата выезда должна быть позже даты заезда')
             )
 
         # Проверка: количество гостей
         if data.get('guests_count', 1) < 1:
             raise serializers.ValidationError(
-                'Количество гостей должно быть не менее 1'
+                _('Количество гостей должно быть не менее 1')
             )
 
         is_manual = data.get('is_manual', getattr(self.instance, 'is_manual', False))
@@ -266,21 +269,21 @@ class BookingSerializer(serializers.ModelSerializer):
         if payment_type == 'deposit':
             if not is_manual:
                 raise serializers.ValidationError(
-                    {'payment_type': 'Выбор способа оплаты доступен только для ручных броней'}
+                    {'payment_type': _('Выбор способа оплаты доступен только для ручных броней')}
                 )
             if not (rate_plan and rate_plan.guarantee_type == 'prepayment'):
-                raise serializers.ValidationError(
-                    {'payment_type': 'У выбранного тарифа не настроена предоплата — доступна только полная оплата'}
-                )
+                raise serializers.ValidationError({
+                    'payment_type': _('У выбранного тарифа не настроена предоплата — доступна только полная оплата')
+                })
 
         if not is_manual:
             if self.instance is None and not rate_plan:
                 raise serializers.ValidationError(
-                    {'rate_plan': 'Для обычной брони нужно выбрать тарифный план'}
+                    {'rate_plan': _('Для обычной брони нужно выбрать тарифный план')}
                 )
             if data.get('price_adjustment_value'):
                 raise serializers.ValidationError(
-                    {'price_adjustment_value': 'Наценка/скидка доступна только для ручных броней'}
+                    {'price_adjustment_value': _('Наценка/скидка доступна только для ручных броней')}
                 )
 
         # Проверка: доступность единицы (актуально всегда, в т.ч. для ручных
@@ -290,7 +293,7 @@ class BookingSerializer(serializers.ModelSerializer):
 
             if not is_available_for_dates(unit, check_in, check_out, self.instance):
                 raise serializers.ValidationError(
-                    f'"{unit.name}" занята на выбранные даты'
+                    _('"%(unit)s" занята на выбранные даты') % {'unit': unit.name}
                 )
 
             # Бронь без цены (или явно закрытая через RatePlanRestriction.
@@ -301,35 +304,46 @@ class BookingSerializer(serializers.ModelSerializer):
                 min_nights = rate_plan.get_effective_min_nights()
                 if nights < min_nights:
                     raise serializers.ValidationError(
-                        f'Тариф «{rate_plan.name}» требует минимум {min_nights} ноч(ей)'
+                        _('Тариф «%(name)s» требует минимум %(min_nights)s ноч(ей)') % {
+                            'name': rate_plan.name, 'min_nights': min_nights,
+                        }
                     )
                 if guests and not rate_plan.accepts_guests_count(len(guests)):
-                    bounds = f'от {rate_plan.min_guests}'
+                    bounds = _('от %(min)s') % {'min': rate_plan.min_guests}
                     if rate_plan.max_guests:
-                        bounds += f' до {rate_plan.max_guests}'
+                        bounds += _(' до %(max)s') % {'max': rate_plan.max_guests}
                     raise serializers.ValidationError(
-                        f'Тариф «{rate_plan.name}» применяется только при количестве гостей {bounds}'
+                        _('Тариф «%(name)s» применяется только при количестве гостей %(bounds)s') % {
+                            'name': rate_plan.name, 'bounds': bounds,
+                        }
                     )
                 if not is_checkin_allowed(rate_plan, unit, check_in):
                     raise serializers.ValidationError(
-                        f'Заезд {check_in.isoformat()} закрыт для тарифа «{rate_plan.name}»'
+                        _('Заезд %(date)s закрыт для тарифа «%(name)s»') % {
+                            'date': check_in.isoformat(), 'name': rate_plan.name,
+                        }
                     )
                 if not rate_plan.is_within_release_window(check_in):
                     raise serializers.ValidationError(
-                        f'Тариф «{rate_plan.name}» сейчас не открыт для продажи на заезд {check_in.isoformat()}'
+                        _('Тариф «%(name)s» сейчас не открыт для продажи на заезд %(date)s') % {
+                            'name': rate_plan.name, 'date': check_in.isoformat(),
+                        }
                     )
                 unavailable = find_unavailable_dates(rate_plan, unit, check_in, check_out)
                 if unavailable:
                     preview = ', '.join(d.isoformat() for d in unavailable[:5])
                     suffix = '...' if len(unavailable) > 5 else ''
                     raise serializers.ValidationError(
-                        f'"{unit.name}" не продаётся по тарифу «{rate_plan.name}» на выбранные '
-                        f'даты (недоступны: {preview}{suffix})'
+                        _('"%(unit)s" не продаётся по тарифу «%(name)s» на выбранные даты '
+                          '(недоступны: %(preview)s%(suffix)s)') % {
+                            'unit': unit.name, 'name': rate_plan.name,
+                            'preview': preview, 'suffix': suffix,
+                        }
                     )
 
         if is_manual and self.instance is None and not rate_plan and not data.get('total_price'):
             raise serializers.ValidationError(
-                {'total_price': 'Для ручной брони без тарифа нужно указать итоговую цену явно'}
+                {'total_price': _('Для ручной брони без тарифа нужно указать итоговую цену явно')}
             )
 
         # Ранний заезд/поздний выезд — доплата считается по правилам
@@ -341,35 +355,41 @@ class BookingSerializer(serializers.ModelSerializer):
             'requested_late_checkout', getattr(self.instance, 'requested_late_checkout', False)
         )
         if (requested_early_checkin or requested_late_checkout) and not rate_plan:
-            raise serializers.ValidationError(
-                {'rate_plan': 'Ранний заезд/поздний выезд доступны только при выбранном тарифном плане'}
-            )
+            raise serializers.ValidationError({
+                'rate_plan': _('Ранний заезд/поздний выезд доступны только при выбранном тарифном плане')
+            })
         if requested_early_checkin and rate_plan:
             if rate_plan.early_checkin_mode == 'hourly' and not data.get('early_checkin_hours'):
-                raise serializers.ValidationError(
-                    {'early_checkin_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
-                )
+                raise serializers.ValidationError({
+                    'early_checkin_hours': _('Тариф «%(name)s» требует указать количество часов') % {
+                        'name': rate_plan.name,
+                    }
+                })
             if check_in and unit:
                 from .utils import is_early_checkin_allowed
                 if not is_early_checkin_allowed(rate_plan, unit, check_in, exclude_booking=self.instance):
-                    raise serializers.ValidationError(
-                        {'requested_early_checkin': 'Ранний заезд недоступен на эту дату — тариф не '
-                                                     'разрешает его для этого периода, либо в этот день '
-                                                     'выезжает другой гость'}
-                    )
+                    raise serializers.ValidationError({
+                        'requested_early_checkin': _(
+                            'Ранний заезд недоступен на эту дату — тариф не разрешает его для этого '
+                            'периода, либо в этот день выезжает другой гость'
+                        )
+                    })
         if requested_late_checkout and rate_plan:
             if rate_plan.late_checkout_mode == 'hourly' and not data.get('late_checkout_hours'):
-                raise serializers.ValidationError(
-                    {'late_checkout_hours': f'Тариф «{rate_plan.name}» требует указать количество часов'}
-                )
+                raise serializers.ValidationError({
+                    'late_checkout_hours': _('Тариф «%(name)s» требует указать количество часов') % {
+                        'name': rate_plan.name,
+                    }
+                })
             if check_out and unit:
                 from .utils import is_late_checkout_allowed
                 if not is_late_checkout_allowed(rate_plan, unit, check_out, exclude_booking=self.instance):
-                    raise serializers.ValidationError(
-                        {'requested_late_checkout': 'Поздний выезд недоступен на эту дату — тариф не '
-                                                     'разрешает его для этого периода, либо в этот день '
-                                                     'заезжает другой гость'}
-                    )
+                    raise serializers.ValidationError({
+                        'requested_late_checkout': _(
+                            'Поздний выезд недоступен на эту дату — тариф не разрешает его для этого '
+                            'периода, либо в этот день заезжает другой гость'
+                        )
+                    })
 
         # Доп. услуги — должны быть подключены к юниту (иначе физически
         # недоступны для этой единицы, независимо от тарифа).
@@ -381,9 +401,9 @@ class BookingSerializer(serializers.ModelSerializer):
             )
             invalid = [s.id for s in additional_services if s.id not in connected_ids]
             if invalid:
-                raise serializers.ValidationError(
-                    {'additional_service_ids': f'Услуги {invalid} не подключены к этой единице'}
-                )
+                raise serializers.ValidationError({
+                    'additional_service_ids': _('Услуги %(ids)s не подключены к этой единице') % {'ids': invalid}
+                })
 
         return data
 

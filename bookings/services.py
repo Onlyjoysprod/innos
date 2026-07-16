@@ -5,6 +5,7 @@
 """
 from decimal import Decimal
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 
@@ -75,7 +76,11 @@ def get_cancellation_preview(booking) -> dict:
 def confirm_booking(booking):
     """Переход pending → confirmed. Из любого другого статуса — ошибка."""
     if booking.status != 'pending':
-        raise ValidationError({'detail': f'Нельзя подтвердить бронь в статусе «{booking.get_status_display()}»'})
+        raise ValidationError({
+            'detail': _('Нельзя подтвердить бронь в статусе «%(status)s»') % {
+                'status': booking.get_status_display(),
+            }
+        })
     booking.status = 'confirmed'
     booking.save()
     return booking
@@ -95,7 +100,11 @@ def cancel_booking(booking):
     Возвращает (booking, preview, refunded_payments).
     """
     if booking.status not in ('pending', 'confirmed'):
-        raise ValidationError({'detail': f'Нельзя отменить бронь в статусе «{booking.get_status_display()}»'})
+        raise ValidationError({
+            'detail': _('Нельзя отменить бронь в статусе «%(status)s»') % {
+                'status': booking.get_status_display(),
+            }
+        })
 
     preview = get_cancellation_preview(booking)
 

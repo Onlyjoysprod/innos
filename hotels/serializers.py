@@ -10,12 +10,17 @@ class HotelSerializer(serializers.ModelSerializer):
     media_count = serializers.SerializerMethodField()
     media_url = serializers.SerializerMethodField()
     logo_url = serializers.ReadOnlyField()
+    effective = serializers.SerializerMethodField(
+        help_text='Значения timezone/language/check_in_time/check_out_time с учётом '
+                   'наследования от владельца (см. Hotel.get_effective()) — валюта берётся '
+                   'из профиля владельца целиком (User.currency), переопределения на отеле нет.'
+    )
 
     class Meta:
         model = Hotel
         fields = [
             'id', 'user', 'name', 'description', 'property_type', 'star_rating', 'website',
-            'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
+            'timezone', 'language', 'check_in_time', 'check_out_time', 'effective',
             'phone', 'email', 'country', 'postal_code', 'city', 'address',
             'city_latin', 'address_latin', 'latitude', 'longitude',
             'child_price_age_from', 'child_price_age_to',
@@ -26,11 +31,6 @@ class HotelSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'phone': {'required': True, 'allow_blank': False, 'allow_null': False},
             'email': {'required': True, 'allow_blank': False, 'allow_null': False},
-            # У модели есть default (14:00/12:00) — без этого DRF считал бы
-            # поля необязательными и тихо подставлял дефолт вместо того,
-            # чтобы явно спросить время заезда/выезда при создании отеля.
-            'check_in_time': {'required': True},
-            'check_out_time': {'required': True},
         }
 
     def validate(self, data):
@@ -39,6 +39,10 @@ class HotelSerializer(serializers.ModelSerializer):
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
         validate_child_age_settings(age_from, age_to)
         return data
+
+    def get_effective(self, obj) -> dict:
+        from core.constants import INHERIT_FROM_OWNER_FIELDS
+        return {field: obj.get_effective(field) for field in sorted(INHERIT_FROM_OWNER_FIELDS)}
 
     def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()

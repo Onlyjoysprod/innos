@@ -69,22 +69,6 @@ class UnitSerializer(serializers.ModelSerializer):
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
         validate_child_age_settings(age_from, age_to)
-
-        # Время заезда/выезда критично для расчётов (ранний заезд/поздний
-        # выезд и т.д.) и не может остаться незаполненным. Для единицы отеля
-        # оно всегда берётся у отеля (см. Unit.clean() — там же наоборот,
-        # заполнять эти поля запрещено); обязательны они только для
-        # самостоятельной единицы (без отеля), где взять их больше неоткуда.
-        hotel = data.get('hotel', getattr(self.instance, 'hotel', None))
-        if not hotel:
-            missing = [
-                field for field in ('check_in_time', 'check_out_time')
-                if data.get(field, getattr(self.instance, field, None)) is None
-            ]
-            if missing:
-                raise serializers.ValidationError({
-                    field: 'Обязательно для самостоятельной единицы (без отеля)' for field in missing
-                })
         return data
 
     def get_effective(self, obj) -> dict:

@@ -489,11 +489,9 @@ class Command(BaseCommand):
             city=city,
             country='Россия',
             adult_capacity=adult_capacity,
-            timezone='Europe/Moscow',
-            currency='RUB',
-            language='ru',
-            check_in_time='14:00:00',
-            check_out_time='12:00:00',
+            # timezone/language/check_in_time/check_out_time не заданы —
+            # наследуются от владельца (accounts.User, дефолты как раз
+            # Europe/Moscow/ru/14:00/12:00); currency теперь только на User.
             is_active=True
         )
         self.stdout.write(self.style.SUCCESS(f'  Standalone unit created: {unit.name}'))

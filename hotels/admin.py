@@ -24,8 +24,9 @@ class HotelAdmin(admin.ModelAdmin):
         ('Основная информация', {
             'fields': ('user', 'name', 'description', 'property_type', 'star_rating', 'website')
         }),
-        ('Локализация и финансы', {
-            'fields': ('timezone', 'currency', 'language')
+        ('Локализация', {
+            'fields': ('timezone', 'language'),
+            'description': 'Пусто — наследуется от владельца. Валюта задаётся на профиле владельца целиком.'
         }),
         ('Заезд/выезд', {
             'fields': ('check_in_time', 'check_out_time')

@@ -1,6 +1,7 @@
 # uploads/views.py
 
 from django.db import models
+from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
@@ -65,7 +66,7 @@ class UploadViewSet(viewsets.ModelViewSet):
         object_id = request.query_params.get('object_id')
 
         if not object_type or not object_id:
-            raise ValidationError({'detail': 'Необходимо указать object_type и object_id'})
+            raise ValidationError({'detail': _('Необходимо указать object_type и object_id')})
 
         # Строим фильтр
         filter_map = {
@@ -76,8 +77,11 @@ class UploadViewSet(viewsets.ModelViewSet):
         }
 
         if object_type not in filter_map:
-            raise ValidationError(
-                {'detail': f'Недопустимый object_type: {object_type}. Доступны: user, hotel, unit, category'})
+            raise ValidationError({
+                'detail': _('Недопустимый object_type: %(object_type)s. Доступны: user, hotel, unit, category') % {
+                    'object_type': object_type,
+                }
+            })
 
         queryset = self.get_queryset().filter(**filter_map[object_type])
         page = self.paginate_queryset(queryset)

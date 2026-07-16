@@ -1,5 +1,6 @@
 # dashboard/views.py
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
@@ -37,16 +38,16 @@ class DashboardViewSet(viewsets.GenericViewSet):
         obj_type = request.query_params.get('type')  # 'hotel' или 'standalone'
 
         if not start_date_str or not end_date_str:
-            raise ValidationError({'detail': 'Необходимо указать start_date и end_date'})
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
 
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
         except ValueError:
-            raise ValidationError({'detail': 'Неверный формат даты, используйте YYYY-MM-DD'})
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
 
         if end_date < start_date:
-            raise ValidationError({'detail': 'end_date должен быть >= start_date'})
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         # get_accessible_units() уже учитывает ограниченный доступ менеджера
         # (см. accounts.models.User.get_accessible_units) — группируем по
@@ -139,9 +140,9 @@ class DashboardViewSet(viewsets.GenericViewSet):
         try:
             horizon_days = int(request.query_params.get('days', 30))
         except ValueError:
-            raise ValidationError({'detail': 'days должен быть целым числом'})
+            raise ValidationError({'detail': _('days должен быть целым числом')})
         if horizon_days <= 0:
-            raise ValidationError({'detail': 'days должен быть положительным числом'})
+            raise ValidationError({'detail': _('days должен быть положительным числом')})
 
         user = request.user.effective_owner
         accessible_units = request.user.get_accessible_units()
@@ -269,9 +270,9 @@ class DashboardViewSet(viewsets.GenericViewSet):
         try:
             days = int(request.query_params.get('days', 7))
         except ValueError:
-            raise ValidationError({'detail': 'days должен быть целым числом'})
+            raise ValidationError({'detail': _('days должен быть целым числом')})
         if days <= 0:
-            raise ValidationError({'detail': 'days должен быть положительным числом'})
+            raise ValidationError({'detail': _('days должен быть положительным числом')})
 
         today = timezone.now().date()
         horizon = today + timedelta(days=days)

@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from .models import Booking
 
 CHANNEL_FIELDS = {
@@ -109,14 +110,19 @@ def validate_occupancy(unit, adults_count, children_count):
     """
     if adults_count > unit.adult_capacity:
         raise ValidationError(
-            f'"{unit.name}": взрослых мест {unit.adult_capacity}, запрошено взрослых гостей {adults_count}'
+            _('"%(unit)s": взрослых мест %(capacity)s, запрошено взрослых гостей %(adults)s') % {
+                'unit': unit.name, 'capacity': unit.adult_capacity, 'adults': adults_count,
+            }
         )
     total_capacity = unit.total_capacity
     total_guests = adults_count + children_count
     if total_guests > total_capacity:
         raise ValidationError(
-            f'"{unit.name}": вместимость {total_capacity} '
-            f'(в т.ч. {unit.child_capacity} детских мест), запрошено гостей {total_guests}'
+            _('"%(unit)s": вместимость %(capacity)s (в т.ч. %(child)s детских мест), '
+              'запрошено гостей %(guests)s') % {
+                'unit': unit.name, 'capacity': total_capacity,
+                'child': unit.child_capacity, 'guests': total_guests,
+            }
         )
 
 

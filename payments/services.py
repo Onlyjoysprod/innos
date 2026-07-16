@@ -7,6 +7,7 @@
 - в публичном виджете бронирования (widget/views.py) — гость оплачивает
   бронь без авторизации, но плательщик в Payment всё равно владелец
 """
+from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 
@@ -39,31 +40,27 @@ def get_tariff_limit_violations(user, tariff):
 
     hotel_count = Hotel.objects.filter(user=user).count()
     if hotel_count > tariff.max_hotels:
-        violations['hotels'] = (
-            f'У вас {hotel_count} отел(ей), тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_hotels}'
-        )
+        violations['hotels'] = _('У вас %(count)s отел(ей), тариф "%(tariff)s" поддерживает максимум %(max)s') % {
+            'count': hotel_count, 'tariff': tariff.name, 'max': tariff.max_hotels,
+        }
 
     unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
     if unit_count > tariff.max_units:
-        violations['units'] = (
-            f'У вас {unit_count} бронируемых единиц, тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_units}'
-        )
+        violations['units'] = _(
+            'У вас %(count)s бронируемых единиц, тариф "%(tariff)s" поддерживает максимум %(max)s'
+        ) % {'count': unit_count, 'tariff': tariff.name, 'max': tariff.max_units}
 
     service_count = Service.objects.filter(user=user).count()
     if service_count > tariff.max_services:
-        violations['services'] = (
-            f'У вас {service_count} услуг, тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_services}'
-        )
+        violations['services'] = _('У вас %(count)s услуг, тариф "%(tariff)s" поддерживает максимум %(max)s') % {
+            'count': service_count, 'tariff': tariff.name, 'max': tariff.max_services,
+        }
 
     manager_count = user.staff_members.filter(role='manager').count()
     if manager_count > tariff.max_managers:
-        violations['managers'] = (
-            f'У вас {manager_count} менеджер(ов), тариф "{tariff.name}" '
-            f'поддерживает максимум {tariff.max_managers}'
-        )
+        violations['managers'] = _(
+            'У вас %(count)s менеджер(ов), тариф "%(tariff)s" поддерживает максимум %(max)s'
+        ) % {'count': manager_count, 'tariff': tariff.name, 'max': tariff.max_managers}
 
     return violations
 
@@ -93,16 +90,19 @@ def create_subscription_payment(user, tariff, provider=None):
         if existing.tariff_id == tariff.id:
             return existing
         raise ValidationError({
-            'detail': f'У вас уже есть неоплаченный платёж (id={existing.id}) за тариф '
-                      f'"{existing.tariff.name if existing.tariff else "—"}". Отмените его через '
-                      f'POST /api/payments/{existing.id}/cancel/, чтобы оформить другой тариф.',
+            'detail': _(
+                'У вас уже есть неоплаченный платёж (id=%(id)s) за тариф "%(tariff)s". '
+                'Отмените его через POST /api/payments/%(id)s/cancel/, чтобы оформить другой тариф.'
+            ) % {'id': existing.id, 'tariff': existing.tariff.name if existing.tariff else "—"},
             'existing_payment_id': existing.id,
         })
 
     violations = get_tariff_limit_violations(user, tariff)
     if violations:
         raise ValidationError({
-            'detail': f'Тариф "{tariff.name}" не подходит: текущее количество объектов превышает его лимиты.',
+            'detail': _(
+                'Тариф "%(tariff)s" не подходит: текущее количество объектов превышает его лимиты.'
+            ) % {'tariff': tariff.name},
             'limits_exceeded': violations,
         })
 
@@ -112,7 +112,7 @@ def create_subscription_payment(user, tariff, provider=None):
     if not provider:
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
         if not provider:
-            raise ValidationError({'detail': 'Нет активного провайдера по умолчанию'})
+            raise ValidationError({'detail': _('Нет активного провайдера по умолчанию')})
 
     payment = Payment.objects.create(
         user=user,
@@ -171,7 +171,7 @@ def record_manual_booking_payment(booking, payment_type='full'):
     if payment_type == 'deposit':
         if not (booking.rate_plan_id and booking.rate_plan.guarantee_type == 'prepayment'):
             raise ValidationError({
-                'detail': 'У выбранного тарифа не настроена предоплата — доступна только полная оплата'
+                'detail': _('У выбранного тарифа не настроена предоплата — доступна только полная оплата')
             })
         amount = booking.rate_plan.calculate_guarantee_amount(
             booking.unit, booking.check_in, booking.total_price
@@ -194,13 +194,15 @@ def record_additional_manual_payment(booking, amount=None):
     """
     amount_due = booking.get_amount_due()
     if amount_due <= 0:
-        raise ValidationError({'detail': 'Бронь уже полностью оплачена'})
+        raise ValidationError({'detail': _('Бронь уже полностью оплачена')})
     if amount is None:
         amount = amount_due
     elif amount <= 0:
-        raise ValidationError({'detail': 'Сумма должна быть положительной'})
+        raise ValidationError({'detail': _('Сумма должна быть положительной')})
     elif amount > amount_due:
-        raise ValidationError({'detail': f'Сумма превышает остаток к оплате ({amount_due})'})
+        raise ValidationError({
+            'detail': _('Сумма превышает остаток к оплате (%(amount_due)s)') % {'amount_due': amount_due}
+        })
 
     return _create_manual_payment(booking, amount)
 
@@ -228,6 +230,7 @@ def _create_manual_payment(booking, amount):
         user=owner,
         booking=booking,
         amount=amount,
+        currency=owner.currency,
         price_adjustment_type=booking.price_adjustment_type,
         price_adjustment_value=booking.price_adjustment_value,
         base_amount=base_amount,
@@ -278,14 +281,14 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
 
     amount_due = booking.get_amount_due()
     if amount_due <= 0:
-        raise ValidationError({'detail': 'Бронь уже полностью оплачена'})
+        raise ValidationError({'detail': _('Бронь уже полностью оплачена')})
 
     if payment_type == 'full':
         amount = amount_due
     else:
         if not (booking.rate_plan_id and booking.rate_plan.guarantee_type == 'prepayment'):
             raise ValidationError({
-                'detail': 'Для этого тарифа предоплата не настроена — доступна только полная оплата'
+                'detail': _('Для этого тарифа предоплата не настроена — доступна только полная оплата')
             })
         guarantee_amount = booking.rate_plan.calculate_guarantee_amount(
             booking.unit, booking.check_in, booking.total_price
@@ -293,14 +296,14 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
         already_paid = booking.get_paid_amount()
         if already_paid >= guarantee_amount:
             raise ValidationError({
-                'detail': 'Предоплата уже внесена — доступна доплата остатка (payment_type=full)'
+                'detail': _('Предоплата уже внесена — доступна доплата остатка (payment_type=full)')
             })
         amount = min(guarantee_amount - already_paid, amount_due)
 
     if not provider:
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
         if not provider:
-            raise ValidationError({'detail': 'Нет активного провайдера по умолчанию'})
+            raise ValidationError({'detail': _('Нет активного провайдера по умолчанию')})
 
     booking_guest = booking.booking_guests.filter(is_main=True).select_related('guest').first() or \
         booking.booking_guests.select_related('guest').first()
@@ -311,6 +314,7 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
         booking=booking,
         provider=provider,
         amount=amount,
+        currency=booking.unit.user.currency,
         payment_type=payment_type,
         customer_email=guest.email if guest else '',
         customer_name=guest.get_full_name() if guest else '',

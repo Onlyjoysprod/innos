@@ -6,6 +6,7 @@
 
 from datetime import datetime
 
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
@@ -58,23 +59,34 @@ class WidgetSerializer(serializers.ModelSerializer):
 
     def validate_allowed_domains(self, value):
         if value and (not isinstance(value, list) or not all(isinstance(d, str) and d.strip() for d in value)):
-            raise serializers.ValidationError('Ожидается список непустых строк-доменов')
+            raise serializers.ValidationError(_('Ожидается список непустых строк-доменов'))
         return value
 
 
 class WidgetHotelSerializer(serializers.ModelSerializer):
     logo_url = serializers.ReadOnlyField()
     main_image = serializers.SerializerMethodField()
+    currency = serializers.SerializerMethodField(help_text='Валюта владельца — единая на весь аккаунт')
+    effective = serializers.SerializerMethodField(
+        help_text='timezone/language/check_in_time/check_out_time с учётом наследования от владельца'
+    )
 
     class Meta:
         model = Hotel
         fields = [
             'id', 'name', 'description', 'property_type', 'star_rating', 'website',
-            'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
+            'currency', 'effective',
             'phone', 'email', 'country', 'postal_code', 'city', 'address',
             'city_latin', 'address_latin', 'latitude', 'longitude',
             'logo_url', 'main_image',
         ]
+
+    def get_currency(self, obj) -> str:
+        return obj.user.currency
+
+    def get_effective(self, obj) -> dict:
+        from core.constants import INHERIT_FROM_OWNER_FIELDS
+        return {field: obj.get_effective(field) for field in sorted(INHERIT_FROM_OWNER_FIELDS)}
 
     def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()
@@ -94,6 +106,7 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     main_image = serializers.SerializerMethodField()
     media_count = serializers.SerializerMethodField()
     effective = serializers.SerializerMethodField()
+    currency = serializers.SerializerMethodField(help_text='Валюта владельца — единая на весь аккаунт')
     price_for_period = serializers.SerializerMethodField(
         help_text='Сумма за период — только если в запросе переданы start_date и end_date'
     )
@@ -122,12 +135,15 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         model = Unit
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'adult_capacity', 'child_capacity', 'area', 'floor',
-            'effective', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
+            'effective', 'currency', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
             'guarantee', 'child_pricing',
         ]
 
     def get_effective(self, obj) -> dict:
         return {field: obj.get_effective(field) for field in Unit.OVERRIDE_FIELDS}
+
+    def get_currency(self, obj) -> str:
+        return obj.user.currency
 
     def get_main_image(self, obj) -> str | None:
         uploads = obj.get_effective_uploads()
@@ -264,11 +280,11 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         check_out = data['check_out']
 
         if check_in >= check_out:
-            raise serializers.ValidationError('Дата выезда должна быть позже даты заезда')
+            raise serializers.ValidationError(_('Дата выезда должна быть позже даты заезда'))
 
         from bookings.utils import is_available_for_dates, get_cheapest_eligible_rate_plan
         if not is_available_for_dates(unit, check_in, check_out):
-            raise serializers.ValidationError(f'"{unit.name}" занята на выбранные даты')
+            raise serializers.ValidationError(_('"%(unit)s" занята на выбранные даты') % {'unit': unit.name})
 
         children = data.get('children') or []
         adults_count = data['guests_count'] - len(children)
@@ -283,27 +299,31 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             adults_count=adults_count if adults_count > 0 else 1, child_ages=children,
         )
         if not rate_plan:
-            raise serializers.ValidationError(f'"{unit.name}" не продаётся на выбранные даты')
+            raise serializers.ValidationError(
+                _('"%(unit)s" не продаётся на выбранные даты') % {'unit': unit.name}
+            )
         self._resolved_rate_plan = rate_plan
 
         if children:
             if not rate_plan.use_child_pricing:
                 raise serializers.ValidationError(
-                    {'children': 'Выбранный тариф не поддерживает детские цены'}
+                    {'children': _('Выбранный тариф не поддерживает детские цены')}
                 )
             from bookings.utils import get_max_child_age
             max_age = get_max_child_age(unit)
             invalid_ages = [age for age in children if not (0 <= age <= max_age)]
             if invalid_ages:
-                raise serializers.ValidationError(
-                    {'children': f'Возраст ребёнка должен быть от 0 до {max_age} лет: {invalid_ages}'}
-                )
+                raise serializers.ValidationError({
+                    'children': _('Возраст ребёнка должен быть от 0 до %(max_age)s лет: %(ages)s') % {
+                        'max_age': max_age, 'ages': invalid_ages,
+                    }
+                })
             if len(children) >= data['guests_count']:
                 # Основной гость (контактное лицо) всегда взрослый — на него
                 # должно остаться хотя бы одно место в guests_count.
-                raise serializers.ValidationError(
-                    {'children': 'Среди guests_count должен остаться хотя бы 1 взрослый (основной гость)'}
-                )
+                raise serializers.ValidationError({
+                    'children': _('Среди guests_count должен остаться хотя бы 1 взрослый (основной гость)')
+                })
 
         from bookings.utils import validate_occupancy
         validate_occupancy(unit, adults_count=data['guests_count'] - len(children), children_count=len(children))
@@ -316,9 +336,9 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             )
             invalid = [s.id for s in additional_services if s.id not in connected_ids]
             if invalid:
-                raise serializers.ValidationError(
-                    {'additional_service_ids': f'Услуги {invalid} не подключены к этой единице'}
-                )
+                raise serializers.ValidationError({
+                    'additional_service_ids': _('Услуги %(ids)s не подключены к этой единице') % {'ids': invalid}
+                })
 
         return data
 

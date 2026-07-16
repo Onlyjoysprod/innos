@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.contrib.auth import get_user_model
+from django.utils.translation import gettext_lazy as _
 from core.constants import DOCUMENT_TYPE_CHOICES
 
 User = get_user_model()
@@ -46,7 +47,7 @@ class Guest(models.Model):
 
     def clean(self):
         if bool(self.document_type) != bool(self.document_number):
-            raise ValidationError('document_type и document_number — оба или ни одного')
+            raise ValidationError(_('document_type и document_number — оба или ни одного'))
 
 
 class Booking(models.Model):
@@ -191,13 +192,14 @@ class Booking(models.Model):
         """
         if self.unit_id and self.guests_count is not None and self.guests_count > self.unit.total_capacity:
             raise ValidationError({
-                'guests_count': f'«{self.unit.name}»: вместимость {self.unit.total_capacity}, '
-                                f'запрошено гостей {self.guests_count}'
+                'guests_count': _('«%(unit)s»: вместимость %(capacity)s, запрошено гостей %(guests)s') % {
+                    'unit': self.unit.name, 'capacity': self.unit.total_capacity, 'guests': self.guests_count,
+                }
             })
         if self.is_manual:
             return
         if not self.rate_plan_id:
-            raise ValidationError({'rate_plan': 'Для обычной брони нужно выбрать тарифный план'})
+            raise ValidationError({'rate_plan': _('Для обычной брони нужно выбрать тарифный план')})
         if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
             from .utils import find_unavailable_dates
             unavailable = find_unavailable_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
@@ -205,8 +207,11 @@ class Booking(models.Model):
                 preview = ', '.join(d.isoformat() for d in unavailable[:5])
                 suffix = '...' if len(unavailable) > 5 else ''
                 raise ValidationError(
-                    f'«{self.unit.name}» не продаётся по тарифу «{self.rate_plan.name}» на выбранные '
-                    f'даты (недоступны: {preview}{suffix})'
+                    _('«%(unit)s» не продаётся по тарифу «%(rate_plan)s» на выбранные даты '
+                      '(недоступны: %(preview)s%(suffix)s)') % {
+                        'unit': self.unit.name, 'rate_plan': self.rate_plan.name,
+                        'preview': preview, 'suffix': suffix,
+                    }
                 )
 
     def save(self, *args, **kwargs):
@@ -278,19 +283,21 @@ class BookingGuest(models.Model):
 
     def clean(self):
         if self.guest_id is None and self.child_age is None:
-            raise ValidationError('Нужно указать guest (взрослый гость) или child_age (ребёнок без профиля)')
+            raise ValidationError(_('Нужно указать guest (взрослый гость) или child_age (ребёнок без профиля)'))
         if self.is_main:
             if self.guest_id is None:
-                raise ValidationError({'guest': 'Основной гость брони обязателен и не может быть ребёнком'})
+                raise ValidationError({'guest': _('Основной гость брони обязателен и не может быть ребёнком')})
             if self.child_age is not None:
-                raise ValidationError({'child_age': 'Основной гость брони не может быть ребёнком'})
+                raise ValidationError({'child_age': _('Основной гость брони не может быть ребёнком')})
         if self.child_age is not None and self.booking_id:
             from .utils import get_max_child_age
             max_age = get_max_child_age(self.booking.unit)
             if not (0 <= self.child_age <= max_age):
-                raise ValidationError({'child_age': f'Возраст ребёнка должен быть от 0 до {max_age} лет'})
+                raise ValidationError({
+                    'child_age': _('Возраст ребёнка должен быть от 0 до %(max_age)s лет') % {'max_age': max_age}
+                })
             if not (self.booking.rate_plan_id and self.booking.rate_plan.use_child_pricing):
-                raise ValidationError({'child_age': 'Тариф этой брони не поддерживает детские цены'})
+                raise ValidationError({'child_age': _('Тариф этой брони не поддерживает детские цены')})
 
     def save(self, *args, **kwargs):
         self.full_clean()

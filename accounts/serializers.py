@@ -1,4 +1,5 @@
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from datetime import timedelta
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -20,6 +21,8 @@ class UserSerializer(serializers.ModelSerializer):
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
             'avatar_url', 'balance', 'public_key', 'created_at',
             'child_price_age_from', 'child_price_age_to',
+            'legal_name', 'inn', 'ogrn', 'legal_address',
+            'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
         ]
         read_only_fields = ['id', 'role', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
 
@@ -37,6 +40,8 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         fields = [
             'first_name', 'last_name', 'email', 'phone', 'company_name', 'auto_renew',
             'child_price_age_from', 'child_price_age_to',
+            'legal_name', 'inn', 'ogrn', 'legal_address',
+            'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
         ]
         extra_kwargs = {
             'email': {'required': False},
@@ -100,7 +105,9 @@ class StaffSerializer(UserSerializer):
         invalid = set(value) - allowed
         if invalid:
             raise ValidationError(
-                f'Недопустимые категории: {sorted(invalid)}. Разрешены только: {sorted(allowed)}'
+                _('Недопустимые категории: %(invalid)s. Разрешены только: %(allowed)s') % {
+                    'invalid': sorted(invalid), 'allowed': sorted(allowed),
+                }
             )
         return value
 
@@ -112,7 +119,7 @@ class ChangePasswordSerializer(serializers.Serializer):
 
     def validate(self, data):
         if data['new_password'] != data['new_password_confirm']:
-            raise serializers.ValidationError({"new_password_confirm": "Пароли не совпадают"})
+            raise serializers.ValidationError({"new_password_confirm": _("Пароли не совпадают")})
         return data
 
 
@@ -157,7 +164,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         attempts = get_user_attempts(request, username)
         if attempts >= 5:
             raise ValidationError({
-                'detail': 'Учётная запись заблокирована. Попробуйте позже.'
+                'detail': _('Учётная запись заблокирована. Попробуйте позже.')
             })
 
         # 2. Пытаемся аутентифицировать (axes сам логирует неудачные попытки)
@@ -175,11 +182,13 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
             if remaining > 0:
                 raise ValidationError({
-                    'detail': f'Неверное имя пользователя или пароль. Осталось попыток: {remaining}'
+                    'detail': _('Неверное имя пользователя или пароль. Осталось попыток: %(remaining)s') % {
+                        'remaining': remaining,
+                    }
                 })
             else:
                 raise ValidationError({
-                    'detail': 'Учётная запись заблокирована после 5 неудачных попыток. Попробуйте позже.'
+                    'detail': _('Учётная запись заблокирована после 5 неудачных попыток. Попробуйте позже.')
                 })
 
         # 4. Успешный вход — сбрасываем счётчик
@@ -228,7 +237,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         if data['password'] != data['password_confirm']:
-            raise serializers.ValidationError({"password_confirm": "Пароли не совпадают"})
+            raise serializers.ValidationError({"password_confirm": _("Пароли не совпадают")})
         return data
 
     def create(self, validated_data):
@@ -261,7 +270,7 @@ class PasswordResetRequestSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         if not User.objects.filter(email=value).exists():
-            raise serializers.ValidationError("Пользователь с таким email не найден")
+            raise serializers.ValidationError(_("Пользователь с таким email не найден"))
         return value
 
 
@@ -281,5 +290,5 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
 
     def validate(self, data):
         if data['new_password'] != data['new_password_confirm']:
-            raise serializers.ValidationError({"new_password_confirm": "Пароли не совпадают"})
+            raise serializers.ValidationError({"new_password_confirm": _("Пароли не совпадают")})
         return data
