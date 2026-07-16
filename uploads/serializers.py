@@ -78,3 +78,34 @@ class UploadSerializer(serializers.ModelSerializer):
         elif obj.category:
             return obj.category.id
         return None
+
+
+class MediaUploadRequestSerializer(serializers.Serializer):
+    """
+    Только для документации схемы (OpenAPI) — реальный парсинг в
+    UploadMixin.media() идёт напрямую через request.FILES/request.data,
+    этот сериализатор нигде не валидирует запрос по-настоящему.
+    """
+    file = serializers.ListField(
+        child=serializers.FileField(),
+        help_text='Один или несколько файлов — повторить поле "file" для каждого (multipart/form-data)',
+    )
+    metadata = serializers.CharField(
+        required=False, default='[]',
+        help_text='JSON-массив объектов метаданных, по одному на файл, в том же порядке: '
+                   '[{"media_type"?, "alt_text"?, "order"?, "is_main"?, "is_logo"?}, ...]',
+    )
+
+
+class UploadLimitsSerializer(serializers.Serializer):
+    """Только для документации схемы — см. UploadViewSet.limits."""
+    allowed_extensions = serializers.DictField(
+        child=serializers.ListField(child=serializers.CharField()),
+        help_text='Разрешённые расширения файлов по media_type',
+    )
+    max_file_size_mb = serializers.DictField(
+        child=serializers.IntegerField(), help_text='Максимальный размер файла (МБ) по media_type',
+    )
+    max_uploads_per_object = serializers.IntegerField()
+    max_avatar_per_user = serializers.IntegerField()
+    max_logo_per_object = serializers.IntegerField()

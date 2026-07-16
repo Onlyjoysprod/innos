@@ -1,6 +1,7 @@
 # uploads/views.py
 
 from django.db import models
+from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
@@ -9,7 +10,7 @@ from rest_framework.exceptions import ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
 from core.permissions import HasActiveSubscription
 from .models import Upload
-from .serializers import UploadSerializer
+from .serializers import UploadSerializer, UploadLimitsSerializer
 
 
 class UploadViewSet(viewsets.ModelViewSet):
@@ -35,6 +36,7 @@ class UploadViewSet(viewsets.ModelViewSet):
             models.Q(category__hotel__user=owner)
         ).distinct()
 
+    @extend_schema(responses=UploadLimitsSerializer)
     @action(detail=False, methods=['get'])
     def limits(self, request):
         """
@@ -52,6 +54,7 @@ class UploadViewSet(viewsets.ModelViewSet):
             'max_logo_per_object': Upload.MAX_LOGO_PER_OBJECT,
         })
 
+    @extend_schema(responses=UploadSerializer(many=True))
     @action(detail=False, methods=['get'])
     def by_object(self, request):
         """

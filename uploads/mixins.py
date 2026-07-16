@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
-from .serializers import UploadSerializer
+from .serializers import UploadSerializer, MediaUploadRequestSerializer
 from .models import Upload
 import os
 import json
@@ -15,6 +15,21 @@ class UploadMixin:
     Миксин для добавления эндпоинтов управления медиа к ViewSet'ам объектов.
     """
     upload_relation_field = None  # должен быть переопределён в классе
+
+    @property
+    def pagination_class(self):
+        """
+        media() всегда возвращает простой список (Response(serializer.data)
+        без paginate_queryset()), а не пагинированную страницу — в отличие
+        от обычного list(). drf-spectacular берёт этот атрибут по
+        self.view.pagination_class, не различая action, и без этого
+        переопределения оборачивал бы схему ответа в Paginated<X>List, что
+        не соответствует реальному ответу (self.action здесь надёжен: тот
+        же атрибут, по которому сам drf-spectacular отличает action='list').
+        """
+        if getattr(self, 'action', None) == 'media':
+            return None
+        return super().pagination_class
 
     def _get_media_type(self, filename):
         ext = os.path.splitext(filename)[1].lower()
@@ -35,6 +50,8 @@ class UploadMixin:
             return obj.hotel.user == owner
         return False
 
+    @extend_schema(methods=['GET'], responses=UploadSerializer(many=True))
+    @extend_schema(methods=['POST'], request=MediaUploadRequestSerializer, responses={201: UploadSerializer(many=True)})
     @action(detail=True, methods=['get', 'post'], url_path='media')
     def media(self, request, pk=None):
         obj = self.get_object()
@@ -99,6 +116,7 @@ class UploadMixin:
                 'alt_text': meta.get('alt_text', ''),
                 'order': meta.get('order', 0),
                 'is_main': meta.get('is_main', False),
+                'is_logo': meta.get('is_logo', False),
             }
             if self.upload_relation_field:
                 data[self.upload_relation_field] = obj.id
@@ -126,6 +144,8 @@ class UploadMixin:
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @extend_schema(parameters=[OpenApiParameter('media_id', OpenApiTypes.INT, OpenApiParameter.PATH)])
+    @extend_schema(methods=['PATCH'], request=UploadSerializer, responses=UploadSerializer)
+    @extend_schema(methods=['DELETE'], responses=None)
     @action(detail=True, methods=['delete', 'patch'], url_path='media/(?P<media_id>[^/.]+)')
     def media_item(self, request, pk=None, media_id=None):
         obj = self.get_object()
