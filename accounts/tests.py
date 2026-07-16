@@ -18,6 +18,7 @@ def auth_header(user):
 
 class RegistrationFlowTests(APITestCase):
     def setUp(self):
+        cache.clear()  # см. widget/tests.py — сброс общего LocMemCache-счётчика throttle на /api/v1/register/
         self.trial = make_trial_tariff()
         self.paid = make_tariff('__test_paid__', duration_days=30, price=499)
 
@@ -57,6 +58,56 @@ class RegistrationFlowTests(APITestCase):
         import uuid
         resp = self.client.get(f'/api/v1/confirm-email/{uuid.uuid4()}/')
         self.assertEqual(resp.status_code, 404)
+
+    def test_register_rejects_duplicate_email(self):
+        self.client.post('/api/v1/register/', data={
+            'username': 'first_user', 'email': 'shared@test.local',
+            'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+        }, format='json')
+        resp = self.client.post('/api/v1/register/', data={
+            'username': 'second_user', 'email': 'shared@test.local',
+            'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', resp.data)
+
+
+class LoginByUsernameOrEmailTests(APITestCase):
+    """CustomTokenObtainPairSerializer — вход по username ИЛИ по email (резолвится в username)."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('login_flex_owner', tariff=self.trial, email='flex@test.local')
+
+    def test_login_by_username_still_works(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'login_flex_owner', 'password': 'TestPass123!',
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_login_by_email_works(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'flex@test.local', 'password': 'TestPass123!',
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_login_by_email_is_case_insensitive(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'FLEX@test.local', 'password': 'TestPass123!',
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_login_by_unknown_email_fails_gracefully(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'nobody@test.local', 'password': 'TestPass123!',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_login_by_wrong_password_via_email_fails(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'flex@test.local', 'password': 'WrongPass!',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
 
 
 class ResendConfirmationTests(APITestCase):
@@ -402,6 +453,29 @@ class ManagerRoleTests(APITestCase):
             'username': 'login_manager', 'password': 'TestPass123!'
         }, format='json')
         self.assertEqual(token_resp.status_code, 200, token_resp.data)
+
+    def test_new_manager_can_login_by_email(self):
+        self._as_owner()
+        create_resp = self.client.post('/api/v1/staff/', data={
+            'username': 'email_login_manager', 'email': 'elm@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(create_resp.status_code, 201, create_resp.data)
+
+        token_resp = self.client.post('/api/v1/token/', data={
+            'username': 'elm@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(token_resp.status_code, 200, token_resp.data)
+
+    def test_cannot_create_manager_with_duplicate_email(self):
+        self._as_owner()
+        self.client.post('/api/v1/staff/', data={
+            'username': 'dup_manager_1', 'email': 'dup@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        resp = self.client.post('/api/v1/staff/', data={
+            'username': 'dup_manager_2', 'email': 'dup@test.local', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('email', resp.data)
 
 
 class StaffManagerLimitTests(APITestCase):

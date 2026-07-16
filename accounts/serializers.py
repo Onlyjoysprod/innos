@@ -134,6 +134,20 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         password = attrs.get('password')
         request = self.context.get('request')
 
+        # Логин принимает username ИЛИ email — резолвим email в username ДО
+        # проверки блокировки/аутентификации, чтобы django-axes считал
+        # неудачные попытки по одному и тому же идентификатору независимо от
+        # того, что именно ввёл пользователь (иначе один аккаунт можно было
+        # бы брутфорсить, чередуя username и email — у каждого будет свой
+        # независимый счётчик попыток).
+        if username and '@' in username:
+            resolved_username = User.objects.filter(email__iexact=username).values_list(
+                'username', flat=True
+            ).first()
+            if resolved_username:
+                username = resolved_username
+                attrs['username'] = username
+
         # 1. Проверяем, не заблокирован ли пользователь
         attempts = get_user_attempts(request, username)
         if attempts >= 5:

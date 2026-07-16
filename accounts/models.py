@@ -77,6 +77,12 @@ class User(AbstractUser):
 
     NOTIFICATION_CATEGORIES = MANAGER_NOTIFICATION_CATEGORIES
 
+    # Переопределяем email из AbstractUser (там blank=True, не unique) —
+    # обязателен и уникален для всех пользователей (владельцев и менеджеров),
+    # чтобы можно было логиниться по email наравне с username
+    # (CustomTokenObtainPairSerializer резолвит email -> username).
+    email = models.EmailField(unique=True, verbose_name='Email')
+
     phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
 
