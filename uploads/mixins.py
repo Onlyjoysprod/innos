@@ -51,7 +51,11 @@ class UploadMixin:
         return False
 
     @extend_schema(methods=['GET'], responses=UploadSerializer(many=True))
-    @extend_schema(methods=['POST'], request=MediaUploadRequestSerializer, responses={201: UploadSerializer(many=True)})
+    @extend_schema(
+        methods=['POST'],
+        request={'multipart/form-data': MediaUploadRequestSerializer},
+        responses={201: UploadSerializer(many=True)},
+    )
     @action(detail=True, methods=['get', 'post'], url_path='media')
     def media(self, request, pk=None):
         obj = self.get_object()
