@@ -57,6 +57,13 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         age_from = data.get('child_price_age_from', getattr(self.instance, 'child_price_age_from', None))
         age_to = data.get('child_price_age_to', getattr(self.instance, 'child_price_age_to', None))
         validate_child_age_settings(age_from, age_to)
+
+        auto_renew = data.get('auto_renew', getattr(self.instance, 'auto_renew', False))
+        tariff = getattr(self.instance, 'tariff', None)
+        if auto_renew and tariff and tariff.is_trial:
+            raise ValidationError({
+                'auto_renew': _('Автопродление недоступно для пробного тарифа')
+            })
         return data
 
 

@@ -1,11 +1,13 @@
 # uploads/models.py
 
 import os
+from io import BytesIO
+from django.core.files.base import ContentFile
 from django.db import models, transaction
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 from django.db.models import Q
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from .utils import get_upload_path
 
 
@@ -113,6 +115,11 @@ class Upload(models.Model):
     MAX_AVATAR_PER_USER = 1
     MAX_LOGO_PER_OBJECT = 1
 
+    # Пережатие изображений при загрузке — не хранить "как есть" то, что
+    # прислали из телефона/камеры (может быть 10+ МБ на файл).
+    MAX_IMAGE_DIMENSION = 2000
+    IMAGE_WEBP_QUALITY = 82
+
     class Meta:
         db_table = 'uploads'
         verbose_name = 'Загрузка'
@@ -196,6 +203,49 @@ class Upload(models.Model):
             raise ValidationError({'file': _('Файл повреждён или не является настоящим изображением')})
         finally:
             self.file.seek(0)
+
+    def _optimize_image(self):
+        """
+        Перекодирует загруженное изображение в WebP и уменьшает его, если
+        сторона больше MAX_IMAGE_DIMENSION — вызывается уже после успешной
+        валидации (self.file гарантированно настоящее изображение).
+        Анимированные GIF/WebP не трогаем — однокадровая конвертация
+        сломала бы анимацию, а полноценный многокадровый пересчёт сложнее,
+        чем оправдано для фото отелей/юнитов.
+        """
+        if self.media_type != 'image':
+            return
+
+        # _committed=True значит файл уже сохранён в сторадж и в этом save()
+        # заново не передавался (например, PATCH одного alt_text/order) —
+        # не перекодируем повторно уже пережатый файл, иначе каждое такое
+        # сохранение понемногу теряло бы качество (повторное сжатие WebP).
+        if getattr(self.file, '_committed', True):
+            return
+
+        self.file.seek(0)
+        image = Image.open(self.file)
+        if getattr(image, 'is_animated', False):
+            self.file.seek(0)
+            return
+
+        # EXIF-ориентация (фото с телефona часто хранят поворот только в
+        # метаданных) — применяем перед пересохранением, иначе после
+        # конвертации в WebP ориентация потеряется и фото ляжет "на бок".
+        image = ImageOps.exif_transpose(image)
+
+        if image.mode not in ('RGB', 'RGBA'):
+            image = image.convert('RGBA' if 'A' in image.getbands() else 'RGB')
+
+        if image.width > self.MAX_IMAGE_DIMENSION or image.height > self.MAX_IMAGE_DIMENSION:
+            image.thumbnail((self.MAX_IMAGE_DIMENSION, self.MAX_IMAGE_DIMENSION), Image.LANCZOS)
+
+        buffer = BytesIO()
+        image.save(buffer, format='WEBP', quality=self.IMAGE_WEBP_QUALITY)
+        buffer.seek(0)
+
+        new_name = f'{os.path.splitext(os.path.basename(self.file.name))[0]}.webp'
+        self.file = ContentFile(buffer.read(), name=new_name)
 
     def _validate_upload_count(self):
         if self.user_id:
@@ -286,6 +336,7 @@ class Upload(models.Model):
                 type(parent).objects.select_for_update().get(pk=parent.pk)
 
             self.full_clean()
+            self._optimize_image()
 
             # Если это основное изображение, сбрасываем is_main у других
             if self.is_main and self.media_type == 'image':

@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from bookings.models import Booking
-from core.permissions import HasActiveSubscription
+from core.permissions import HasActiveSubscription, resolve_owner_for_write
 from services.models import Service
 from uploads.mixins import UploadMixin
 from .filters_api import UnitFilter
@@ -36,7 +36,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         return user.get_accessible_units()
 
     def perform_create(self, serializer):
-        user = self.request.user.effective_owner
+        user = resolve_owner_for_write(self.request)
         hotel = serializer.validated_data.get('hotel')
         tariff = user.tariff
 
@@ -348,6 +348,6 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         hotel = serializer.validated_data.get('hotel')
-        if hotel.user != self.request.user.effective_owner:
+        if hotel.user != resolve_owner_for_write(self.request):
             raise ValidationError({'detail': _('Этот отель не принадлежит вам')})
         serializer.save()

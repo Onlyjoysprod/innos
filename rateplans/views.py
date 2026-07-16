@@ -13,7 +13,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from core.permissions import HasActiveSubscription, IsAccountOwner
+from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory
 from .models import RatePlan, RatePlanUnit, RatePlanPeriod, RatePlanRestriction, RatePlanCancellationPeriod
@@ -43,7 +43,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         return RatePlan.objects.filter(owner=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user.effective_owner)
+        serializer.save(owner=resolve_owner_for_write(self.request))
 
     @action(detail=True, methods=['post'])
     def attach_unit(self, request, pk=None):

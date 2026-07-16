@@ -18,7 +18,7 @@ from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
 )
-from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
+from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write
 from services.models import Service
 
 
@@ -40,7 +40,7 @@ class GuestViewSet(viewsets.ModelViewSet):
         return Guest.objects.filter(created_by=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user.effective_owner)
+        serializer.save(created_by=resolve_owner_for_write(self.request))
 
 
 class BookingViewSet(viewsets.ModelViewSet):
@@ -62,7 +62,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         unit = serializer.validated_data.get('unit')
         user = self.request.user
 
-        if unit and unit not in user.get_accessible_units():
+        if unit and not user.is_superuser and unit not in user.get_accessible_units():
             raise ValidationError({
                 'detail': _('Вы не можете бронировать эту единицу')
             })

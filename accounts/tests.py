@@ -314,8 +314,36 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
         self.superuser.subscription_expires_at = None
         self.superuser.save()
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
-        resp = self.client.post('/api/v1/services/', data={'name': 'S', 'price': '1.00'}, format='json')
+        # Суперпользователь обязан явно указать owner_id — иначе perform_create
+        # не может понять, от чьего имени создаётся объект (см. resolve_owner_for_write).
+        resp = self.client.post('/api/v1/services/', data={
+            'name': 'S', 'price': '1.00', 'owner_id': self.superuser.id,
+        }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_superuser_without_owner_id_gets_clear_error(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.post('/api/v1/services/', data={'name': 'S', 'price': '1.00'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('owner_id', str(resp.data))
+
+    def test_superuser_with_owner_id_creates_for_that_owner_not_self(self):
+        """
+        Раньше perform_create привязывал бы объект к effective_owner
+        суперпользователя (т.е. к нему самому) — теперь суперпользователь
+        обязан явно указать owner_id, и объект должен принадлежать именно
+        этому владельцу, а не суперпользователю.
+        """
+        from hotels.models import Hotel
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.post('/api/v1/hotels/', data={
+            'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C',
+            'phone': '+1', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
+            'owner_id': self.active_user.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        hotel = Hotel.objects.get(pk=resp.data['id'])
+        self.assertEqual(hotel.user_id, self.active_user.id)
 
 
 class AvatarTests(APITestCase):
@@ -641,3 +669,32 @@ class ManagerLocationAccessTests(APITestCase):
         self.assertEqual(resp.status_code, 200, resp.data)
         self.manager.refresh_from_db()
         self.assertTrue(self.manager.restrict_to_assigned_locations)
+
+
+class AutoRenewTrialRestrictionTests(APITestCase):
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.paid = make_tariff('__test_auto_renew_paid__', duration_days=30, price=499)
+        self.trial_user = create_active_user('autorenew_trial', tariff=self.trial)
+        self.paid_user = create_active_user('autorenew_paid', tariff=self.paid)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.trial_user))
+
+    def test_cannot_enable_auto_renew_on_trial_tariff(self):
+        resp = self.client.patch('/api/v1/users/me/update/', data={'auto_renew': True}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('auto_renew', resp.data)
+        self.trial_user.refresh_from_db()
+        self.assertFalse(self.trial_user.auto_renew)
+
+    def test_can_enable_auto_renew_on_paid_tariff(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.paid_user))
+        resp = self.client.patch('/api/v1/users/me/update/', data={'auto_renew': True}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.paid_user.refresh_from_db()
+        self.assertTrue(self.paid_user.auto_renew)
+
+    def test_model_clean_rejects_auto_renew_on_trial(self):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        self.trial_user.auto_renew = True
+        with self.assertRaises(DjangoValidationError):
+            self.trial_user.full_clean()

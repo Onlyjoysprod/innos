@@ -9,7 +9,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from .models import Hotel
 from .serializers import HotelSerializer
 from .filters_api import HotelFilter
-from core.permissions import HasActiveSubscription, IsAccountOwner
+from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owner_for_write
 from uploads.mixins import UploadMixin
 
 
@@ -30,7 +30,7 @@ class HotelViewSet(UploadMixin, viewsets.ModelViewSet):
         return self.request.user.get_accessible_hotels()
 
     def perform_create(self, serializer):
-        user = self.request.user.effective_owner
+        user = resolve_owner_for_write(self.request)
         tariff = user.tariff
 
         if not tariff:

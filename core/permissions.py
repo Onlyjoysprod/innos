@@ -1,4 +1,6 @@
+from django.shortcuts import get_object_or_404
 from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 
 
@@ -58,6 +60,35 @@ class IsAccountOwner(permissions.BasePermission):
             return True
         user = request.user
         return bool(user and user.is_authenticated and (user.is_superuser or user.role == 'owner'))
+
+
+def resolve_owner_for_write(request):
+    """
+    Определяет владельца, от имени которого создаётся/привязывается объект
+    в perform_create вьюсетов (Hotel, Unit, RatePlan, Widget, Service и т.д.).
+
+    Обычный пользователь (владелец или менеджер) — всегда его effective_owner,
+    как и раньше. У суперпользователя нет своего тарифа/отелей/валюты — если
+    бы он создавал объекты "от себя" (его собственный effective_owner — он
+    сам), объект привязался бы к пустому служебному аккаунту, и все данные,
+    которые тянутся от владельца (валюта, часовой пояс, лимиты тарифа),
+    резолвились бы неверно либо создание тут же падало бы с "нет активного
+    тарифа". Поэтому суперпользователь обязан явно передать owner_id
+    (query-параметр или поле тела запроса) — id владельца, от имени
+    которого выполняется действие.
+    """
+    user = request.user
+    if not user.is_superuser:
+        return user.effective_owner
+
+    owner_id = request.query_params.get('owner_id') or request.data.get('owner_id')
+    if not owner_id:
+        raise ValidationError({
+            'detail': _('Суперпользователь должен явно указать owner_id владельца, '
+                        'от имени которого выполняется действие')
+        })
+    from accounts.models import User
+    return get_object_or_404(User.objects.filter(account_owner__isnull=True), pk=owner_id)
 
 
 class HasActiveSubscription(permissions.BasePermission):

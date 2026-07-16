@@ -56,7 +56,7 @@ class Command(BaseCommand):
                 f'Ваша подписка истекает {user.subscription_expires_at:%d.%m.%Y}.',
             )
 
-            if user.auto_renew and user.tariff_id:
+            if user.auto_renew and user.tariff_id and not user.tariff.is_trial:
                 from payments.services import create_subscription_payment
                 try:
                     create_subscription_payment(user, user.tariff)

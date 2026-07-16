@@ -1,4 +1,5 @@
 import uuid
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.db import transaction as db_transaction
@@ -232,6 +233,11 @@ class User(AbstractUser):
     def clean(self):
         from core.utils import validate_child_age_settings
         validate_child_age_settings(self.child_price_age_from, self.child_price_age_to)
+
+        if self.auto_renew and self.tariff_id and self.tariff.is_trial:
+            raise ValidationError({
+                'auto_renew': _('Автопродление недоступно для пробного тарифа')
+            })
 
     def has_active_subscription(self):
         return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())

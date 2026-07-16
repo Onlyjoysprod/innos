@@ -2,7 +2,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
-from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription
+from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write
 from .models import Service
 from .serializers import ServiceSerializer
 from accounts.models import Tariff
@@ -19,7 +19,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
         return Service.objects.filter(user=self.request.user.effective_owner)
 
     def perform_create(self, serializer):
-        user = self.request.user.effective_owner
+        user = resolve_owner_for_write(self.request)
         tariff = user.tariff
 
         if not tariff:

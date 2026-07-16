@@ -4,6 +4,7 @@ import tempfile
 
 from django.core.files.base import File
 from django.test import override_settings
+from PIL import Image
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -261,3 +262,56 @@ class UploadLimitsEndpointTests(UploadsTestCase):
         self.assertEqual(resp.data['max_uploads_per_object'], Upload.MAX_UPLOADS_PER_OBJECT)
         self.assertEqual(resp.data['max_avatar_per_user'], Upload.MAX_AVATAR_PER_USER)
         self.assertEqual(resp.data['max_logo_per_object'], Upload.MAX_LOGO_PER_OBJECT)
+
+
+class ImageOptimizationTests(UploadsTestCase):
+    def test_uploaded_image_converted_to_webp(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image('photo.png'), 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        upload = Upload.objects.get(pk=resp.data['id'])
+        self.assertTrue(upload.file.name.endswith('.webp'), upload.file.name)
+        upload.file.seek(0)
+        self.assertEqual(Image.open(upload.file).format, 'WEBP')
+
+    def test_large_image_is_resized_down(self):
+        big = make_test_image('big.jpg', fmt='JPEG', size=(3000, 1500))
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': big, 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        upload = Upload.objects.get(pk=resp.data['id'])
+        upload.file.seek(0)
+        image = Image.open(upload.file)
+        self.assertLessEqual(max(image.size), Upload.MAX_IMAGE_DIMENSION)
+        # Пропорции сохранены (3000x1500 = 2:1)
+        self.assertAlmostEqual(image.size[0] / image.size[1], 2.0, places=2)
+
+    def test_animated_gif_kept_as_is(self):
+        frame1 = Image.new('RGB', (4, 4), color=(255, 0, 0))
+        frame2 = Image.new('RGB', (4, 4), color=(0, 255, 0))
+        buf = io.BytesIO()
+        frame1.save(buf, format='GIF', save_all=True, append_images=[frame2])
+        buf.seek(0)
+        buf.name = 'anim.gif'
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': buf, 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        upload = Upload.objects.get(pk=resp.data['id'])
+        self.assertTrue(upload.file.name.endswith('.gif'), upload.file.name)
+
+    def test_metadata_only_patch_does_not_reencode_file(self):
+        resp = self.client.post('/api/v1/uploads/', data={
+            'file': self._image('photo.png'), 'media_type': 'image', 'hotel': self.hotel.id,
+        }, format='multipart')
+        upload = Upload.objects.get(pk=resp.data['id'])
+        original_name = upload.file.name
+
+        patch_resp = self.client.patch(
+            f'/api/v1/uploads/{upload.id}/', data={'alt_text': 'new alt'}, format='json'
+        )
+        self.assertEqual(patch_resp.status_code, 200, patch_resp.data)
+        upload.refresh_from_db()
+        self.assertEqual(upload.file.name, original_name)
