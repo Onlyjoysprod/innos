@@ -26,6 +26,7 @@ class RegistrationFlowTests(APITestCase):
         resp = self.client.post('/api/v1/register/', data={
             'username': 'newbie', 'email': 'newbie@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+1', 'company_name': 'Newbie Co',
         }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
 
@@ -45,6 +46,7 @@ class RegistrationFlowTests(APITestCase):
         resp = self.client.post('/api/v1/register/', data={
             'username': 'wannabepro', 'email': 'wannabepro@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+1', 'company_name': 'Wannabepro Co',
             'tariff_id': self.paid.id,
         }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
@@ -63,10 +65,12 @@ class RegistrationFlowTests(APITestCase):
         self.client.post('/api/v1/register/', data={
             'username': 'first_user', 'email': 'shared@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+1', 'company_name': 'First Co',
         }, format='json')
         resp = self.client.post('/api/v1/register/', data={
             'username': 'second_user', 'email': 'shared@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+2', 'company_name': 'Second Co',
         }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('email', resp.data)
@@ -292,7 +296,10 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
 
     def test_active_user_can_write(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.active_user))
-        resp = self.client.post('/api/v1/hotels/', data={'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C'}, format='json')
+        resp = self.client.post('/api/v1/hotels/', data={
+            'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C',
+            'phone': '+1', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
+        }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
 
     def test_frozen_user_can_read_but_not_write(self):

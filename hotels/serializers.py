@@ -23,6 +23,15 @@ class HotelSerializer(serializers.ModelSerializer):
             'logo_url', 'main_image', 'media_count', 'media_url'
         ]
         read_only_fields = ['user', 'created_at', 'updated_at']
+        extra_kwargs = {
+            'phone': {'required': True, 'allow_blank': False, 'allow_null': False},
+            'email': {'required': True, 'allow_blank': False, 'allow_null': False},
+            # У модели есть default (14:00/12:00) — без этого DRF считал бы
+            # поля необязательными и тихо подставлял дефолт вместо того,
+            # чтобы явно спросить время заезда/выезда при создании отеля.
+            'check_in_time': {'required': True},
+            'check_out_time': {'required': True},
+        }
 
     def validate(self, data):
         from core.utils import validate_child_age_settings

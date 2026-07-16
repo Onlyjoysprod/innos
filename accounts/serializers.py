@@ -40,6 +40,11 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         ]
         extra_kwargs = {
             'email': {'required': False},
+            # partial=True (см. UserViewSet.update_profile) — required=True не
+            # заставляет прислать поле в каждом PATCH, но не даёт его обнулить,
+            # если оно передано явно.
+            'phone': {'required': True, 'allow_blank': False, 'allow_null': False},
+            'company_name': {'required': True, 'allow_blank': False, 'allow_null': False},
         }
 
     def validate(self, data):
@@ -217,6 +222,8 @@ class RegisterSerializer(serializers.ModelSerializer):
             'email': {'required': True},
             'first_name': {'required': False, 'allow_blank': True},
             'last_name': {'required': False, 'allow_blank': True},
+            'phone': {'required': True, 'allow_blank': False, 'allow_null': False},
+            'company_name': {'required': True, 'allow_blank': False, 'allow_null': False},
         }
 
     def validate(self, data):

@@ -126,6 +126,7 @@ class TariffUnitLimitTests(APITestCase):
 
         r2 = self.client.post('/api/v1/units/', data={
             'name': 'Standalone', 'adult_capacity': 2, 'city': 'C', 'address': 'A', 'country': 'C',
+            'check_in_time': '14:00', 'check_out_time': '12:00',
         }, format='json')
         self.assertEqual(r2.status_code, 201, r2.data)
 
