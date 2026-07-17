@@ -273,6 +273,11 @@ CORS_ALLOWED_ORIGINS = [
 # стороннем сайте отеля, для встраивания на которых он и создан.
 CORS_URLS_REGEX = r'^/api/(?!widget/).*'
 
+# Дефолтный список corsheaders не знает про X-Act-As-User — без явного
+# перечисления браузер режет запрос с этим заголовком ещё на preflight.
+from corsheaders.defaults import default_headers
+CORS_ALLOW_HEADERS = list(default_headers) + ['x-act-as-user']
+
 # HTTPS/безопасность — на dev всегда False/0 (сайт по http), на проде за
 # реальным https включить через .env. SECURE_SSL_REDIRECT редиректит
 # http→https; включать только когда https уже реально работает (иначе
