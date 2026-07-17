@@ -345,6 +345,56 @@ class ManualBookingTests(APITestCase):
         self.assertEqual(payment.commission, 0)
 
 
+class BookingResizePartialUpdateTests(APITestCase):
+    """
+    PATCH /bookings/{id}/ с {check_in, check_out} без переотправки rate_plan
+    (resize брони в "шахматке") должен по-прежнему валидировать тарифные
+    ограничения (мин. срок, покрытие ценой) — не только пересечение с
+    другими бронями, которое не зависит от тарифа.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('resize_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        self.rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-31', 1000, min_nights=3,
+        )
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'resize@test.local', 'phone': '+1'
+        }, format='json')
+        booking_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id,
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-08-10', 'check_out': '2026-08-13', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
+        self.booking_id = booking_resp.data['id']
+
+    def test_resize_below_min_nights_without_rate_plan_in_payload_is_rejected(self):
+        """До фикса rate_plan резолвился в None на partial update — min_nights молча не проверялся."""
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'check_in': '2026-08-10', 'check_out': '2026-08-11',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_resize_within_min_nights_without_rate_plan_in_payload_succeeds(self):
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'check_in': '2026-08-15', 'check_out': '2026-08-18',
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['check_in'], '2026-08-15')
+
+    def test_resize_outside_price_coverage_without_rate_plan_in_payload_is_rejected(self):
+        """Даты вне периода цены тарифа — тоже должно молча не пропускаться при partial update."""
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'check_in': '2026-09-05', 'check_out': '2026-09-08',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+
 class EarlyLateCheckinBookingApiTests(APITestCase):
     """Доплата за ранний заезд/поздний выезд при создании обычной брони через API."""
 

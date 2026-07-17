@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
-from rest_framework import viewsets, status
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse, inline_serializer
+from rest_framework import viewsets, status, serializers
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -88,6 +88,14 @@ class BookingViewSet(viewsets.ModelViewSet):
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)
 
+    @extend_schema(
+        request=inline_serializer('BookingAddGuestRequest', {
+            'guest_id': serializers.IntegerField(required=False, allow_null=True),
+            'child_age': serializers.IntegerField(required=False, allow_null=True),
+            'is_main': serializers.BooleanField(required=False, default=False),
+        }),
+        responses={201: BookingGuestSerializer},
+    )
     @action(detail=True, methods=['post'])
     def add_guest(self, request, pk=None):
         """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
@@ -139,6 +147,13 @@ class BookingViewSet(viewsets.ModelViewSet):
         serializer = BookingGuestSerializer(booking_guest)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=inline_serializer('BookingRemoveGuestRequest', {
+            'guest_id': serializers.IntegerField(required=False, allow_null=True),
+            'booking_guest_id': serializers.IntegerField(required=False, allow_null=True),
+        }),
+        responses={204: None},
+    )
     @action(detail=True, methods=['post'])
     def remove_guest(self, request, pk=None):
         """
@@ -175,6 +190,13 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking_guest.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @extend_schema(
+        request=inline_serializer('BookingAddServiceRequest', {
+            'service_id': serializers.IntegerField(),
+            'quantity': serializers.IntegerField(required=False, default=1),
+        }),
+        responses={201: BookingServiceSerializer},
+    )
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):
         """Добавить услугу к бронированию"""
@@ -212,6 +234,10 @@ class BookingViewSet(viewsets.ModelViewSet):
         serializer = BookingServiceSerializer(booking_service)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=inline_serializer('BookingRemoveServiceRequest', {'service_id': serializers.IntegerField()}),
+        responses={204: None},
+    )
     @action(detail=True, methods=['post'])
     def remove_service(self, request, pk=None):
         """Удалить услугу из бронирования"""
@@ -247,6 +273,20 @@ class BookingViewSet(viewsets.ModelViewSet):
         notify_owner_booking_confirmed(booking)
         return Response({'status': 'confirmed'})
 
+    @extend_schema(
+        request=None,
+        responses={200: inline_serializer('BookingCancelResponse', {
+            'status': serializers.CharField(),
+            'total_paid': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'platform_paid': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'manual_paid': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'penalty_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'acquiring_fee_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'refund_via_platform': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'owner_settlement_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'refunded_payment_ids': serializers.ListField(child=serializers.IntegerField()),
+        })},
+    )
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
         """

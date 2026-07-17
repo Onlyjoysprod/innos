@@ -212,8 +212,18 @@ class BookingSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         """Проверка перед созданием/обновлением бронирования"""
-        unit = data.get('unit')
-        rate_plan = data.get('rate_plan')
+        # При partial update (например resize брони через PATCH только
+        # {check_in, check_out}, без unit/rate_plan) DRF не кладёт
+        # непереданные поля в data вовсе — .get('unit')/.get('rate_plan')
+        # молча дают None, и весь блок проверок ниже (пересечение с другими
+        # бронями, мин. срок, покрытие ценой, is_checkin_allowed, окно
+        # продаж), завязанный на unit/rate_plan, тихо пропускался бы, как
+        # будто у брони вообще нет ни единицы, ни тарифа. Явный null в
+        # payload по-прежнему уважается — fallback срабатывает только когда
+        # ключ отсутствует вовсе (unit не бывает null, но для единообразия
+        # с rate_plan используется тот же .get(key, fallback) паттерн).
+        unit = data.get('unit', getattr(self.instance, 'unit', None))
+        rate_plan = data.get('rate_plan', getattr(self.instance, 'rate_plan', None))
         guests = data.get('guests', [])
         check_in = data.get('check_in')
         check_out = data.get('check_out')
