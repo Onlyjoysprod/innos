@@ -26,7 +26,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = Unit.objects.none()
     serializer_class = UnitSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
-    pagination_class = ConfigurablePageSizePagination
+    list_pagination_class = ConfigurablePageSizePagination
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = UnitFilter
     ordering_fields = ['name', 'adult_capacity', 'child_capacity', 'created_at']
@@ -341,7 +341,7 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = UnitCategory.objects.none()
     serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
-    pagination_class = ConfigurablePageSizePagination
+    list_pagination_class = ConfigurablePageSizePagination
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['hotel', 'is_active']
     ordering_fields = ['name', 'created_at']

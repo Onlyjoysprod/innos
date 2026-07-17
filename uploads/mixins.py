@@ -17,6 +17,13 @@ class UploadMixin:
     """
     upload_relation_field = None  # должен быть переопределён в классе
 
+    # ViewSet'ы, которым нужен свой pagination_class для обычного list() (например
+    # ConfigurablePageSizePagination с ?page_size=), должны переопределять ИМЕННО
+    # это поле, а не pagination_class напрямую — plain-атрибут pagination_class на
+    # самом ViewSet'е (первом в MRO) заслонил бы property ниже и сломал бы схему
+    # media() (см. history: так уже случалось с UnitViewSet/UnitCategoryViewSet).
+    list_pagination_class = None
+
     @property
     def pagination_class(self):
         """
@@ -30,6 +37,8 @@ class UploadMixin:
         """
         if getattr(self, 'action', None) == 'media':
             return None
+        if self.list_pagination_class is not None:
+            return self.list_pagination_class
         return super().pagination_class
 
     def _get_media_type(self, filename):
