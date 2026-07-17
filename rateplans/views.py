@@ -6,8 +6,8 @@ from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema, OpenApiParameter
-from rest_framework import viewsets, status
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse, inline_serializer
+from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
@@ -46,6 +46,10 @@ class RatePlanViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(owner=resolve_owner_for_write(self.request))
 
+    @extend_schema(
+        request=inline_serializer('RatePlanAttachUnitRequest', {'unit_id': serializers.IntegerField()}),
+        responses={201: RatePlanUnitSerializer, 409: OpenApiResponse(description='Тариф уже подключён к этой единице')},
+    )
     @action(detail=True, methods=['post'])
     def attach_unit(self, request, pk=None):
         """Подключить тариф к единице (unit_id в теле запроса)."""
@@ -63,7 +67,11 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
         return Response(RatePlanUnitSerializer(rate_plan_unit).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['post'])
+    @extend_schema(
+        request=inline_serializer('RatePlanAttachCategoryRequest', {'category_id': serializers.IntegerField()}),
+        responses={201: RatePlanUnitSerializer(many=True)},
+    )
+    @action(detail=True, methods=['post'], pagination_class=None)
     def attach_category(self, request, pk=None):
         """Подключить тариф ко всем единицам категории (category_id в теле запроса)."""
         rate_plan = self.get_object()
@@ -84,7 +92,11 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         ]
         return Response(RatePlanUnitSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['post'])
+    @extend_schema(
+        request=inline_serializer('RatePlanAttachHotelRequest', {'hotel_id': serializers.IntegerField()}),
+        responses={201: RatePlanUnitSerializer(many=True)},
+    )
+    @action(detail=True, methods=['post'], pagination_class=None)
     def attach_hotel(self, request, pk=None):
         """Подключить тариф ко всем единицам отеля (hotel_id в теле запроса)."""
         rate_plan = self.get_object()
@@ -105,7 +117,11 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         ]
         return Response(RatePlanUnitSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
 
-    @extend_schema(parameters=[OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.PATH)])
+    @extend_schema(
+        parameters=[OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.PATH)],
+        request=None,
+        responses={204: None},
+    )
     @action(detail=True, methods=['delete'], url_path='detach_unit/(?P<unit_id>[^/.]+)')
     def detach_unit(self, request, pk=None, unit_id=None):
         """Отключить тариф от единицы."""
@@ -114,7 +130,17 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         rate_plan_unit.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=True, methods=['post'])
+    @extend_schema(
+        request=inline_serializer('RatePlanSetPricesRequest', {
+            'start_date': serializers.DateField(),
+            'end_date': serializers.DateField(),
+            'price': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'child_price': serializers.DecimalField(max_digits=10, decimal_places=2, required=False),
+            'unit_ids': serializers.ListField(child=serializers.IntegerField(), required=False),
+        }),
+        responses={201: RatePlanPeriodSerializer(many=True)},
+    )
+    @action(detail=True, methods=['post'], pagination_class=None)
     def set_prices(self, request, pk=None):
         """
         Массово задать цену на период сразу для всех (или выбранных) единиц
@@ -161,7 +187,19 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         ]
         return Response(RatePlanPeriodSerializer(periods, many=True).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['post'])
+    @extend_schema(
+        request=inline_serializer('RatePlanSetRestrictionsRequest', {
+            'start_date': serializers.DateField(),
+            'end_date': serializers.DateField(),
+            'sales_closed': serializers.BooleanField(required=False, default=False),
+            'checkin_closed': serializers.BooleanField(required=False, default=False),
+            'early_checkin_allowed': serializers.BooleanField(required=False, default=False),
+            'late_checkout_allowed': serializers.BooleanField(required=False, default=False),
+            'unit_ids': serializers.ListField(child=serializers.IntegerField(), required=False),
+        }),
+        responses={201: RatePlanRestrictionSerializer(many=True)},
+    )
+    @action(detail=True, methods=['post'], pagination_class=None)
     def set_restrictions(self, request, pk=None):
         """
         Массово задать флаги ограничений на период сразу для всех (или
@@ -206,6 +244,10 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         ]
         return Response(RatePlanRestrictionSerializer(restrictions, many=True).data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=inline_serializer('RatePlanDuplicateRequest', {'name': serializers.CharField(required=False)}),
+        responses={201: RatePlanSerializer},
+    )
     @action(detail=True, methods=['post'])
     def duplicate(self, request, pk=None):
         """
@@ -228,6 +270,31 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         new_plan.allowed_managers.set(rate_plan.allowed_managers.all())
         return Response(RatePlanSerializer(new_plan).data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('start_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+        ],
+        request=None,
+        responses={200: OpenApiResponse(
+            description='Словарь по датам (YYYY-MM-DD) за диапазон [start_date, end_date]',
+            response={
+                'type': 'object',
+                'additionalProperties': {
+                    'type': 'object',
+                    'properties': {
+                        'price': {'type': 'number', 'nullable': True},
+                        'sales_closed': {'type': 'boolean'},
+                        'checkin_closed': {'type': 'boolean'},
+                        'early_checkin_allowed': {'type': 'boolean'},
+                        'late_checkout_allowed': {'type': 'boolean'},
+                        'occupied': {'type': 'boolean'},
+                    },
+                },
+            },
+        )},
+    )
     @action(detail=True, methods=['get'])
     def calendar(self, request, pk=None):
         """
