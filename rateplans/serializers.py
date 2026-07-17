@@ -66,7 +66,7 @@ class RatePlanSerializer(serializers.ModelSerializer):
             account_owner=owner, role='manager'
         )
 
-    def get_unit_ids(self, obj) -> list:
+    def get_unit_ids(self, obj) -> list[int]:
         return list(obj.rate_plan_units.values_list('unit_id', flat=True))
 
 

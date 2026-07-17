@@ -7,11 +7,16 @@ from rateplans.models import RatePlanPeriod
 from bookings.models import Booking
 
 
+class NumberInFilter(filters.BaseInFilter, filters.NumberFilter):
+    pass
+
+
 class UnitFilter(filters.FilterSet):
     """Фильтр для бронируемых единиц (API)"""
     hotel_id = filters.NumberFilter(field_name='hotel__id')
     owner_id = filters.NumberFilter(method='filter_owner', label='Владелец')
     category_id = filters.NumberFilter(field_name='category__id')
+    id__in = NumberInFilter(field_name='id', lookup_expr='in', label='Список ID через запятую')
     capacity = filters.NumberFilter(
         method='filter_capacity', label='Вместимость (взрослые + дети)',
         help_text='Общая вместимость (adult_capacity + child_capacity) не меньше указанной'
@@ -27,7 +32,7 @@ class UnitFilter(filters.FilterSet):
 
     class Meta:
         model = Unit
-        fields = ['hotel_id', 'owner_id', 'category_id', 'min_price', 'max_price', 'capacity', 'is_active']
+        fields = ['hotel_id', 'owner_id', 'category_id', 'id__in', 'min_price', 'max_price', 'capacity', 'is_active']
 
     def filter_capacity(self, queryset, name, value):
         return queryset.annotate(
