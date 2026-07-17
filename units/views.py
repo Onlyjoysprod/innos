@@ -12,6 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from bookings.models import Booking
+from core.pagination import ConfigurablePageSizePagination
 from core.permissions import HasActiveSubscription, resolve_owner_for_write, get_effective_owner
 from services.models import Service
 from uploads.mixins import UploadMixin
@@ -25,6 +26,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = Unit.objects.none()
     serializer_class = UnitSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
+    pagination_class = ConfigurablePageSizePagination
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_class = UnitFilter
     ordering_fields = ['name', 'adult_capacity', 'child_capacity', 'created_at']
@@ -339,6 +341,7 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     queryset = UnitCategory.objects.none()
     serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
+    pagination_class = ConfigurablePageSizePagination
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['hotel', 'is_active']
     ordering_fields = ['name', 'created_at']

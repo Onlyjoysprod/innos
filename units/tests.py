@@ -301,3 +301,38 @@ class UnitDuplicateTests(APITestCase):
         self.user.save()
         resp = self.client.post(f'/api/v1/units/{self.unit.id}/duplicate/')
         self.assertEqual(resp.status_code, 400)
+
+
+class UnitPageSizeQueryParamTests(APITestCase):
+    """?page_size= на /units/ и /unit-categories/ — обойти дефолтный PAGE_SIZE=20 одним запросом."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('page_size_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        for i in range(25):
+            Unit.objects.create(hotel=self.hotel, name=f'R{i}', adult_capacity=2)
+        for i in range(25):
+            UnitCategory.objects.create(hotel=self.hotel, name=f'Cat{i}')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_default_page_size_is_20(self):
+        resp = self.client.get('/api/v1/units/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['count'], 25)
+        self.assertEqual(len(resp.data['results']), 20)
+
+    def test_page_size_query_param_returns_full_list(self):
+        resp = self.client.get('/api/v1/units/?page_size=100')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 25)
+
+    def test_page_size_capped_at_max(self):
+        resp = self.client.get('/api/v1/units/?page_size=1000')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 25)  # max_page_size=200, но всего 25 юнитов
+
+    def test_unit_categories_also_support_page_size(self):
+        resp = self.client.get('/api/v1/unit-categories/?page_size=100')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data['results']), 25)

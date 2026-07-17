@@ -933,3 +933,66 @@ class GuestSearchAndOrderingTests(APITestCase):
         self.assertEqual(resp.status_code, 200)
         prices = [float(b['total_price']) for b in resp.data['results']]
         self.assertEqual(prices, [1000.0, 5000.0])
+
+
+class BookingOccupancyApiTests(APITestCase):
+    """GET /api/v1/bookings/occupancy/ — занятость по дням по всем юнитам владельца, без цен/тарифа."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('occupancy_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit1 = Unit.objects.create(hotel=self.hotel, name='R1', adult_capacity=2)
+        self.unit2 = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_requires_date_range(self):
+        resp = self.client.get('/api/v1/bookings/occupancy/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_returns_dense_grid_with_booking_details(self):
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='Пётр', last_name='Петров',
+            email='petrov@test.local', phone='+79990005566',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed', guest=guest,
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        unit1_days = resp.data[self.unit1.id]
+        # каждый день диапазона присутствует в ответе (плотная сетка), даже если свободен
+        self.assertEqual(set(unit1_days.keys()), {
+            '2026-08-01', '2026-08-02', '2026-08-03', '2026-08-04', '2026-08-05',
+        })
+        self.assertIsNone(unit1_days['2026-08-01'])
+        occupied = unit1_days['2026-08-02']
+        self.assertEqual(occupied['booking_id'], booking.id)
+        self.assertEqual(occupied['guest_name'], guest.get_full_name())
+        self.assertEqual(occupied['status'], 'confirmed')
+        self.assertIsNotNone(unit1_days['2026-08-03'])
+        self.assertIsNone(unit1_days['2026-08-04'])  # check_out — уже свободно
+
+        # второй юнит без броней — тоже в ответе, весь диапазон свободен
+        unit2_days = resp.data[self.unit2.id]
+        self.assertTrue(all(v is None for v in unit2_days.values()))
+
+    def test_unit_ids_narrows_scope(self):
+        resp = self.client.get(
+            f'/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-02&unit_ids={self.unit1.id}'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIn(self.unit1.id, resp.data)
+        self.assertNotIn(self.unit2.id, resp.data)
+
+    def test_manager_only_sees_owner_units_not_other_owners(self):
+        other_owner = create_active_user('other_occupancy_owner', tariff=self.trial)
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_unit = Unit.objects.create(hotel=other_hotel, name='OR', adult_capacity=2)
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-02')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertNotIn(other_unit.id, resp.data)

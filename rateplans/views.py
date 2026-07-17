@@ -272,48 +272,78 @@ class RatePlanViewSet(viewsets.ModelViewSet):
 
     @extend_schema(
         parameters=[
-            OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter(
+                'unit_ids', OpenApiTypes.STR, OpenApiParameter.QUERY, required=True,
+                description='Список ID юнитов через запятую, например ?unit_ids=1,2,3',
+            ),
             OpenApiParameter('start_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
             OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
         ],
         request=None,
         responses={200: OpenApiResponse(
-            description='Словарь по датам (YYYY-MM-DD) за диапазон [start_date, end_date]',
+            description='{unit_id: {"YYYY-MM-DD": день}} за диапазон [start_date, end_date]. '
+                         'Юниты, не подключённые к тарифу, тоже присутствуют в ответе '
+                         '(price=null, ограничения по умолчанию, occupied=null).',
             response={
                 'type': 'object',
                 'additionalProperties': {
                     'type': 'object',
-                    'properties': {
-                        'price': {'type': 'number', 'nullable': True},
-                        'sales_closed': {'type': 'boolean'},
-                        'checkin_closed': {'type': 'boolean'},
-                        'early_checkin_allowed': {'type': 'boolean'},
-                        'late_checkout_allowed': {'type': 'boolean'},
-                        'occupied': {'type': 'boolean'},
+                    'additionalProperties': {
+                        'type': 'object',
+                        'properties': {
+                            'price': {'type': 'number', 'nullable': True},
+                            'period_id': {'type': 'integer', 'nullable': True},
+                            'sales_closed': {'type': 'boolean'},
+                            'checkin_closed': {'type': 'boolean'},
+                            'early_checkin_allowed': {'type': 'boolean'},
+                            'late_checkout_allowed': {'type': 'boolean'},
+                            'restriction_id': {'type': 'integer', 'nullable': True},
+                            'occupied': {
+                                'type': 'object', 'nullable': True,
+                                'properties': {
+                                    'booking_id': {'type': 'integer'},
+                                    'guest_name': {'type': 'string', 'nullable': True},
+                                    'check_in': {'type': 'string', 'format': 'date'},
+                                    'check_out': {'type': 'string', 'format': 'date'},
+                                    'status': {'type': 'string'},
+                                },
+                            },
+                        },
                     },
                 },
             },
         )},
     )
-    @action(detail=True, methods=['get'])
+    @action(detail=True, methods=['get'], pagination_class=None)
     def calendar(self, request, pk=None):
         """
-        Календарь тарифа для единицы: цена + флаги ограничений + занятость
-        по дням за диапазон дат — чтобы фронт не собирал это вручную из 3
-        отдельных списков. Параметры (обязательны): unit_id, start_date,
-        end_date (YYYY-MM-DD).
+        Календарь тарифа сразу для нескольких единиц: цена + флаги
+        ограничений + занятость по дням за диапазон дат ("шахматка") — чтобы
+        фронт не собирал это вручную из отдельных списков и не дёргал
+        эндпоинт по одному разу на юнит. Параметры (обязательны): unit_ids
+        (через запятую), start_date, end_date (YYYY-MM-DD). Юниты, не
+        подключённые к тарифу, не отбрасываются — отдаются с price=null.
         """
         rate_plan = self.get_object()
-        unit_id = request.query_params.get('unit_id')
+        unit_ids_str = request.query_params.get('unit_ids')
         start_date_str = request.query_params.get('start_date')
         end_date_str = request.query_params.get('end_date')
-        if not (unit_id and start_date_str and end_date_str):
-            raise ValidationError({'detail': _('Необходимо указать unit_id, start_date и end_date')})
+        if not (unit_ids_str and start_date_str and end_date_str):
+            raise ValidationError({'detail': _('Необходимо указать unit_ids, start_date и end_date')})
+
+        try:
+            unit_ids = [int(v) for v in unit_ids_str.split(',') if v.strip()]
+        except ValueError:
+            raise ValidationError({'detail': _('unit_ids должен быть списком целых чисел через запятую')})
+        if not unit_ids:
+            raise ValidationError({'detail': _('unit_ids не может быть пустым')})
 
         owner = resolve_owner_for_write(request)
-        unit = get_object_or_404(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner)), id=unit_id)
-        if not RatePlanUnit.objects.filter(rate_plan=rate_plan, unit=unit).exists():
-            raise ValidationError({'detail': _('Тариф не подключён к этой единице')})
+        units = list(Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), id__in=unit_ids))
+        found_ids = {u.id for u in units}
+        missing_ids = [uid for uid in unit_ids if uid not in found_ids]
+        if missing_ids:
+            raise ValidationError({'detail': _('Юниты не найдены: %(ids)s') % {'ids': missing_ids}})
 
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
@@ -323,7 +353,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         if end_date < start_date:
             raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
-        return Response(rate_plan.get_calendar(unit, start_date, end_date))
+        return Response(rate_plan.get_calendar_bulk(units, start_date, end_date))
 
 
 class RatePlanPeriodViewSet(viewsets.ModelViewSet):

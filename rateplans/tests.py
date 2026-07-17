@@ -631,7 +631,7 @@ class RatePlanRestrictionSplittingTests(APITestCase):
 
 
 class RatePlanCalendarApiTests(APITestCase):
-    """GET /rate-plans/{id}/calendar/ — цена + ограничения + занятость одним ответом."""
+    """GET /rate-plans/{id}/calendar/ — цена + ограничения + занятость сразу по нескольким юнитам."""
 
     def setUp(self):
         self.trial = make_trial_tariff()
@@ -646,37 +646,77 @@ class RatePlanCalendarApiTests(APITestCase):
         resp = self.client.get(f'/api/v1/rate-plans/{self.plan.id}/calendar/')
         self.assertEqual(resp.status_code, 400)
 
-    def test_rejects_unconnected_unit(self):
+    def test_unconnected_unit_returns_null_price_not_error(self):
+        """Юнит не привязан к тарифу — теперь не 400, а price=null/occupied=null в ответе."""
         other_unit = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
         resp = self.client.get(
             f'/api/v1/rate-plans/{self.plan.id}/calendar/'
-            f'?unit_id={other_unit.id}&start_date=2026-09-01&end_date=2026-09-05'
+            f'?unit_ids={other_unit.id}&start_date=2026-09-01&end_date=2026-09-05'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        day = resp.data[other_unit.id]['2026-09-01']
+        self.assertIsNone(day['price'])
+        self.assertIsNone(day['period_id'])
+        self.assertIsNone(day['restriction_id'])
+        self.assertIsNone(day['occupied'])
+        self.assertFalse(day['sales_closed'])
+
+    def test_unknown_unit_id_is_rejected(self):
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{self.plan.id}/calendar/'
+            f'?unit_ids=999999&start_date=2026-09-01&end_date=2026-09-05'
         )
         self.assertEqual(resp.status_code, 400)
 
     def test_returns_price_restrictions_and_occupancy_per_day(self):
-        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
-        set_restriction(self.rpu, date(2026, 9, 5), date(2026, 9, 5), sales_closed=True)
-        from bookings.models import Booking
-        Booking.objects.create(
-            unit=self.unit, rate_plan=self.plan, check_in=date(2026, 9, 3), check_out=date(2026, 9, 4),
-            guests_count=1,
+        period = set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        restriction = set_restriction(self.rpu, date(2026, 9, 5), date(2026, 9, 5), sales_closed=True)
+        from bookings.models import Booking, BookingGuest
+        from bookings.models import Guest
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='Иван', last_name='Иванов', email='i@example.com', phone='+70000000000'
         )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.plan, check_in=date(2026, 9, 3), check_out=date(2026, 9, 4),
+            guests_count=1, guest=guest,
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 
         resp = self.client.get(
             f'/api/v1/rate-plans/{self.plan.id}/calendar/'
-            f'?unit_id={self.unit.id}&start_date=2026-09-01&end_date=2026-09-06'
+            f'?unit_ids={self.unit.id}&start_date=2026-09-01&end_date=2026-09-06'
         )
         self.assertEqual(resp.status_code, 200, resp.data)
-        day1 = resp.data['2026-09-01']
+        unit_calendar = resp.data[self.unit.id]
+        day1 = unit_calendar['2026-09-01']
         self.assertEqual(float(day1['price']), 1000.0)
+        self.assertEqual(day1['period_id'], period.id)
         self.assertFalse(day1['sales_closed'])
         self.assertTrue(day1['early_checkin_allowed'])
-        self.assertFalse(day1['occupied'])
+        self.assertIsNone(day1['occupied'])
 
-        self.assertTrue(resp.data['2026-09-03']['occupied'])
-        self.assertFalse(resp.data['2026-09-04']['occupied'])
-        self.assertTrue(resp.data['2026-09-05']['sales_closed'])
+        occupied_day = unit_calendar['2026-09-03']['occupied']
+        self.assertIsNotNone(occupied_day)
+        self.assertEqual(occupied_day['booking_id'], booking.id)
+        self.assertEqual(occupied_day['guest_name'], guest.get_full_name())
+        self.assertEqual(occupied_day['status'], 'pending')
+        self.assertIsNone(unit_calendar['2026-09-04']['occupied'])
+        self.assertTrue(unit_calendar['2026-09-05']['sales_closed'])
+        self.assertEqual(unit_calendar['2026-09-05']['restriction_id'], restriction.id)
+
+    def test_multiple_units_in_one_request(self):
+        unit2 = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
+        RatePlanUnit.objects.create(rate_plan=self.plan, unit=unit2)
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 2), price=1000)
+        set_price_period(RatePlanUnit.objects.get(rate_plan=self.plan, unit=unit2), date(2026, 9, 1), date(2026, 9, 2), price=2000)
+
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{self.plan.id}/calendar/'
+            f'?unit_ids={self.unit.id},{unit2.id}&start_date=2026-09-01&end_date=2026-09-01'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data[self.unit.id]['2026-09-01']['price']), 1000.0)
+        self.assertEqual(float(resp.data[unit2.id]['2026-09-01']['price']), 2000.0)
 
     def test_derived_plan_price_computed_via_source(self):
         set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
@@ -688,10 +728,33 @@ class RatePlanCalendarApiTests(APITestCase):
 
         resp = self.client.get(
             f'/api/v1/rate-plans/{derived.id}/calendar/'
-            f'?unit_id={self.unit.id}&start_date=2026-09-01&end_date=2026-09-02'
+            f'?unit_ids={self.unit.id}&start_date=2026-09-01&end_date=2026-09-02'
         )
         self.assertEqual(resp.status_code, 200, resp.data)
-        self.assertEqual(float(resp.data['2026-09-01']['price']), 900.0)
+        day = resp.data[self.unit.id]['2026-09-01']
+        self.assertEqual(float(day['price']), 900.0)
+        # derived-тариф не имеет собственного RatePlanPeriod — period_id не отдаётся
+        self.assertIsNone(day['period_id'])
+
+    def test_derived_chain_of_two_applies_both_adjustments(self):
+        """self -> mid (derived, -10%) -> base (manual, 1000): self должен получить 1000*0.9*0.9=810."""
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 2), price=1000)
+        mid = RatePlan.objects.create(
+            owner=self.owner, name='Mid', price_mode='derived',
+            derived_from=self.plan, price_adjustment_percent=10,
+        )
+        leaf = RatePlan.objects.create(
+            owner=self.owner, name='Leaf', price_mode='derived',
+            derived_from=mid, price_adjustment_percent=10,
+        )
+        RatePlanUnit.objects.create(rate_plan=leaf, unit=self.unit)
+
+        resp = self.client.get(
+            f'/api/v1/rate-plans/{leaf.id}/calendar/'
+            f'?unit_ids={self.unit.id}&start_date=2026-09-01&end_date=2026-09-01'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data[self.unit.id]['2026-09-01']['price']), 810.0)
 
 
 class ManagerScopedRatePlanTests(APITestCase):

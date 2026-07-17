@@ -377,59 +377,125 @@ class RatePlan(models.Model):
         ).first()
         return period.price if period else None
 
-    def get_calendar(self, unit, start_date, end_date):
+    def _resolve_price_source_chain(self):
         """
-        Календарь тарифа для единицы за диапазон [start_date, end_date]
-        (обе даты включительно): цена, флаги ограничений (RatePlanRestriction)
-        и занятость (Booking) на каждый день — одним запросом на каждую из
-        involved таблиц, а не по одному запросу на день (в отличие от
-        bookings.utils.find_unavailable_dates, который для длинного диапазона
-        дал бы N+1).
+        Цепочка [self, ..., терминальный тариф] по derived_from — цена
+        фактически всегда берётся из RatePlanPeriod терминального звена (то,
+        у которого price_mode != 'derived' либо derived_from не задан), а
+        каждое промежуточное звено (включая self) применяет свою процентную
+        корректировку (price_adjustment_percent/price_rounding) поверх —
+        см. get_price_for_unit_date(). Цикл невозможен (проверяется в
+        clean()/_check_no_cycle), seen — подстраховка на случай гонки данных.
         """
-        from bookings.models import Booking
+        chain = [self]
+        seen = {self.id}
+        node = self
+        while node.price_mode == 'derived' and node.derived_from_id and node.derived_from_id not in seen:
+            node = node.derived_from
+            seen.add(node.id)
+            chain.append(node)
+        return chain
 
-        periods = list(RatePlanPeriod.objects.filter(
-            rate_plan_unit__rate_plan=self, rate_plan_unit__unit=unit,
-            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
-        )) if self.price_mode == 'manual' else []
+    def get_calendar_bulk(self, units, start_date, end_date):
+        """
+        Календарь тарифа сразу для НЕСКОЛЬКИХ единиц за диапазон
+        [start_date, end_date] (обе даты включительно) — как раньше
+        get_calendar(unit, ...), но батчит все запросы (RatePlanPeriod,
+        RatePlanRestriction, Booking — через bookings.utils.get_occupancy_by_unit)
+        по unit_id__in один раз на весь вызов, а не по одному запросу на
+        юнит. Для derived-тарифов периоды терминального тарифа-источника
+        цепочки тоже предзагружаются одним батч-запросом (а не рекурсивным
+        SQL-запросом на каждый день на каждый юнит, как было раньше).
 
-        restrictions = list(RatePlanRestriction.objects.filter(
-            rate_plan_unit__rate_plan=self, rate_plan_unit__unit=unit,
-            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
-        ))
+        Юниты, не подключённые к тарифу (нет RatePlanUnit) — тоже попадают в
+        ответ: price=None, ограничения по умолчанию, occupied=None (бронь
+        для юнита вне тарифа не считаем — это не про сам тариф).
 
-        bookings = Booking.objects.filter(
-            unit=unit, status__in=['pending', 'confirmed', 'completed'],
-            check_in__lte=end_date, check_out__gt=start_date,
+        Возвращает {unit_id: {date_iso: {...}}}, где день:
+        {price, period_id, sales_closed, checkin_closed, early_checkin_allowed,
+        late_checkout_allowed, restriction_id, occupied}.
+        period_id — id RatePlanPeriod, только для тарифов с price_mode='manual'
+        (у derived нет своего периода — цена не редактируется на этом тарифе
+        напрямую). occupied — None либо {booking_id, guest_name, check_in,
+        check_out, status}.
+        """
+        from bookings.utils import get_occupancy_by_unit
+
+        units = list(units)
+        unit_ids = [u.id for u in units]
+
+        attached_unit_ids = set(
+            RatePlanUnit.objects.filter(rate_plan=self, unit_id__in=unit_ids).values_list('unit_id', flat=True)
         )
-        occupied_dates = set()
-        for booking in bookings:
-            day = booking.check_in
-            while day < booking.check_out:
-                if start_date <= day <= end_date:
-                    occupied_dates.add(day)
-                day += timedelta(days=1)
 
-        result = {}
+        chain = self._resolve_price_source_chain()
+        terminal = chain[-1]
+        adjustment_chain = list(reversed(chain[:-1]))  # от терминального к self, для применения % по цепочке
+
+        periods_by_unit = {}
+        for period in RatePlanPeriod.objects.filter(
+            rate_plan_unit__rate_plan=terminal, rate_plan_unit__unit_id__in=attached_unit_ids,
+            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
+        ).select_related('rate_plan_unit'):
+            periods_by_unit.setdefault(period.rate_plan_unit.unit_id, []).append(period)
+
+        restrictions_by_unit = {}
+        for restriction in RatePlanRestriction.objects.filter(
+            rate_plan_unit__rate_plan=self, rate_plan_unit__unit_id__in=attached_unit_ids,
+            start_date__lte=end_date, end_date__gte=start_date, is_active=True,
+        ).select_related('rate_plan_unit'):
+            restrictions_by_unit.setdefault(restriction.rate_plan_unit.unit_id, []).append(restriction)
+
+        occupancy_by_unit = get_occupancy_by_unit(attached_unit_ids, start_date, end_date)
+
+        all_dates = []
         current = start_date
         while current <= end_date:
-            if self.price_mode == 'manual':
-                price_row = next((p for p in periods if p.start_date <= current <= p.end_date), None)
-                price = price_row.price if price_row else None
-            else:
-                # derived-тариф не имеет собственных RatePlanPeriod — цена
-                # считается рекурсивно через derived_from на каждый день.
-                price = self.get_price_for_unit_date(unit, current)
-            restriction_row = next((r for r in restrictions if r.start_date <= current <= r.end_date), None)
-            result[current.isoformat()] = {
-                'price': price,
-                'sales_closed': restriction_row.sales_closed if restriction_row else False,
-                'checkin_closed': restriction_row.checkin_closed if restriction_row else False,
-                'early_checkin_allowed': restriction_row.early_checkin_allowed if restriction_row else False,
-                'late_checkout_allowed': restriction_row.late_checkout_allowed if restriction_row else False,
-                'occupied': current in occupied_dates,
-            }
+            all_dates.append(current)
             current += timedelta(days=1)
+
+        empty_day = {
+            'price': None, 'period_id': None,
+            'sales_closed': False, 'checkin_closed': False,
+            'early_checkin_allowed': False, 'late_checkout_allowed': False,
+            'restriction_id': None, 'occupied': None,
+        }
+
+        result = {}
+        for unit in units:
+            unit_result = {}
+            if unit.id not in attached_unit_ids:
+                for day in all_dates:
+                    unit_result[day.isoformat()] = dict(empty_day)
+                result[unit.id] = unit_result
+                continue
+
+            unit_periods = periods_by_unit.get(unit.id, [])
+            unit_restrictions = restrictions_by_unit.get(unit.id, [])
+            unit_occupancy = occupancy_by_unit.get(unit.id, {})
+
+            for day in all_dates:
+                period_row = next((p for p in unit_periods if p.start_date <= day <= p.end_date), None)
+                price = period_row.price if period_row else None
+                for adj_node in adjustment_chain:
+                    if price is None:
+                        break
+                    price = round_price(price * (1 - adj_node.price_adjustment_percent / 100), adj_node.price_rounding)
+                period_id = period_row.id if (period_row and self.price_mode == 'manual') else None
+
+                restriction_row = next((r for r in unit_restrictions if r.start_date <= day <= r.end_date), None)
+                date_iso = day.isoformat()
+                unit_result[date_iso] = {
+                    'price': price,
+                    'period_id': period_id,
+                    'sales_closed': restriction_row.sales_closed if restriction_row else False,
+                    'checkin_closed': restriction_row.checkin_closed if restriction_row else False,
+                    'early_checkin_allowed': restriction_row.early_checkin_allowed if restriction_row else False,
+                    'late_checkout_allowed': restriction_row.late_checkout_allowed if restriction_row else False,
+                    'restriction_id': restriction_row.id if restriction_row else None,
+                    'occupied': unit_occupancy.get(date_iso),
+                }
+            result[unit.id] = unit_result
         return result
 
     def calculate_early_checkin_fee(self, unit, check_in, hours=None):

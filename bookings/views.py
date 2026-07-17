@@ -1,6 +1,10 @@
 # bookings/views.py
 
+from datetime import datetime, timedelta
+
 from django.utils.translation import gettext_lazy as _
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
 from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -324,6 +328,84 @@ class BookingViewSet(viewsets.ModelViewSet):
                 booking.created_at,
             ])
         return response
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('start_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter(
+                'unit_ids', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                description='Ограничить набор юнитов (через запятую). По умолчанию — все юниты владельца.',
+            ),
+        ],
+        responses={200: OpenApiResponse(
+            description='{unit_id: {"YYYY-MM-DD": occupied_or_null}} по всем (или выбранным) юнитам '
+                         'владельца за диапазон [start_date, end_date] — без цен/ограничений тарифа, '
+                         'для дашборда/"шахматки" вне контекста конкретного тарифа.',
+            response={
+                'type': 'object',
+                'additionalProperties': {
+                    'type': 'object',
+                    'additionalProperties': {
+                        'type': 'object', 'nullable': True,
+                        'properties': {
+                            'booking_id': {'type': 'integer'},
+                            'guest_name': {'type': 'string', 'nullable': True},
+                            'check_in': {'type': 'string', 'format': 'date'},
+                            'check_out': {'type': 'string', 'format': 'date'},
+                            'status': {'type': 'string'},
+                        },
+                    },
+                },
+            },
+        )},
+    )
+    @action(detail=False, methods=['get'], pagination_class=None)
+    def occupancy(self, request):
+        """
+        Занятость по дням сразу по всем (или выбранным) юнитам владельца —
+        без цен/ограничений конкретного тарифа (в отличие от
+        RatePlanViewSet.calendar, которая всегда привязана к одному тарифу).
+        Параметры: start_date, end_date (обязательны, YYYY-MM-DD), unit_ids
+        (опционально, через запятую — иначе все юниты, доступные пользователю).
+        """
+        start_date_str = request.query_params.get('start_date')
+        end_date_str = request.query_params.get('end_date')
+        if not (start_date_str and end_date_str):
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
+        if end_date < start_date:
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
+
+        units = get_effective_units_queryset(request)
+        unit_ids_str = request.query_params.get('unit_ids')
+        if unit_ids_str:
+            try:
+                requested_ids = [int(v) for v in unit_ids_str.split(',') if v.strip()]
+            except ValueError:
+                raise ValidationError({'detail': _('unit_ids должен быть списком целых чисел через запятую')})
+            units = units.filter(id__in=requested_ids)
+
+        unit_ids = list(units.values_list('id', flat=True))
+
+        from .utils import get_occupancy_by_unit
+        occupancy_by_unit = get_occupancy_by_unit(unit_ids, start_date, end_date)
+
+        all_dates = []
+        current = start_date
+        while current <= end_date:
+            all_dates.append(current.isoformat())
+            current += timedelta(days=1)
+
+        result = {}
+        for unit_id in unit_ids:
+            unit_occupancy = occupancy_by_unit.get(unit_id, {})
+            result[unit_id] = {date_iso: unit_occupancy.get(date_iso) for date_iso in all_dates}
+        return Response(result)
 
     @action(detail=True, methods=['post'])
     def record_manual_payment(self, request, pk=None):

@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from .models import Booking
+from .models import Booking, BookingGuest
 
 CHANNEL_FIELDS = {
     'front_desk': 'available_front_desk',
@@ -489,3 +489,51 @@ def get_units_without_full_price_coverage(units, start_date, end_date):
 
     uncovered_ids = [uid for uid in unit_ids if uid not in covered_unit_ids]
     return units.filter(id__in=uncovered_ids)
+
+
+def get_occupancy_by_unit(unit_ids, start_date, end_date):
+    """
+    Занятость по дням сразу для набора юнитов за диапазон [start_date, end_date]
+    (обе даты включительно) — один запрос на брони + один на основных
+    гостей вместо запроса на каждый юнит/день по отдельности. Используется и
+    в "шахматке" (RatePlan.get_calendar_bulk), и в /api/v1/bookings/occupancy/.
+
+    Возвращает {unit_id: {date_iso: booking_info}} — только даты, где юнит
+    занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
+    {"booking_id", "guest_name", "check_in", "check_out", "status"}.
+    guest_name берётся так же, как BookingSerializer.get_main_guest()
+    (основной гость через booking_guests.filter(is_main=True)), но одним
+    batch-запросом на все брони диапазона сразу.
+    """
+    unit_ids = list(unit_ids)
+    if not unit_ids:
+        return {}
+
+    bookings = list(Booking.objects.filter(
+        unit_id__in=unit_ids, status__in=['pending', 'confirmed', 'completed'],
+        check_in__lte=end_date, check_out__gt=start_date,
+    ))
+    if not bookings:
+        return {}
+
+    guest_name_by_booking = {}
+    for bg in BookingGuest.objects.filter(
+        booking_id__in=[b.id for b in bookings], is_main=True
+    ).select_related('guest'):
+        guest_name_by_booking[bg.booking_id] = bg.guest.get_full_name() if bg.guest_id else None
+
+    result = {}
+    for booking in bookings:
+        info = {
+            'booking_id': booking.id,
+            'guest_name': guest_name_by_booking.get(booking.id),
+            'check_in': booking.check_in.isoformat(),
+            'check_out': booking.check_out.isoformat(),
+            'status': booking.status,
+        }
+        current = max(booking.check_in, start_date)
+        last_day = min(booking.check_out - timedelta(days=1), end_date)
+        while current <= last_day:
+            result.setdefault(booking.unit_id, {})[current.isoformat()] = info
+            current += timedelta(days=1)
+    return result
