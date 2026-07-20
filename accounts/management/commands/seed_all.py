@@ -334,6 +334,53 @@ class Command(BaseCommand):
         ))
         return standard_plan, discount_plan
 
+    def create_child_pricing_test_rate_plan(self, user, hotel):
+        """
+        Отдельный тестовый тариф с обычными И детскими ценами (use_child_pricing=True) —
+        не смешивается со стандартными create_user_rate_plans(). Диапазоны на
+        август-сентябрь 2026 с недельными "дырками" без цены в каждом месяце —
+        специально для проверки на фронте отображения/редактирования
+        child_price в шахматке (RatePlan.get_calendar_bulk).
+        """
+        if user.child_price_age_from is None:
+            user.child_price_age_from = 3
+            user.child_price_age_to = 12
+            user.save(update_fields=['child_price_age_from', 'child_price_age_to'])
+
+        unit = hotel.units.first()
+        if not unit:
+            return
+
+        rate_plan = RatePlan.objects.create(
+            owner=user, name='Тестовый (детские цены)',
+            price_mode='manual', pricing_mode='per_guest', use_child_pricing=True,
+            available_front_desk=True, available_booking_engine=True,
+        )
+        rate_plan_unit = RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
+
+        # Пропущены 8-14 августа и 15-21 сентября — недельные "дырки" без
+        # цены (в каждом месяце по одной), остальное покрыто ценой.
+        priced_ranges = [
+            (date(2026, 8, 1), date(2026, 8, 7)),
+            (date(2026, 8, 15), date(2026, 8, 21)),
+            (date(2026, 8, 22), date(2026, 8, 28)),
+            (date(2026, 8, 29), date(2026, 8, 31)),
+            (date(2026, 9, 1), date(2026, 9, 7)),
+            (date(2026, 9, 8), date(2026, 9, 14)),
+            (date(2026, 9, 22), date(2026, 9, 28)),
+            (date(2026, 9, 29), date(2026, 9, 30)),
+        ]
+        for start, end in priced_ranges:
+            RatePlanPeriod.objects.create(
+                rate_plan_unit=rate_plan_unit, start_date=start, end_date=end,
+                price=1000, child_price=400, is_active=True,
+            )
+
+        self.stdout.write(self.style.SUCCESS(
+            f'  RatePlan created for {user.username}: {rate_plan.name} on {unit.name} '
+            f'(недельные дырки без цены в августе и сентябре)'
+        ))
+
     def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data,
                            standard_plan, discount_plan):
         """
@@ -752,7 +799,7 @@ class Command(BaseCommand):
                         'last_name': 'Смирнов',
                         'email': 'alexey@example.com',
                         'phone': '+7 999 111-22-33',
-                        'document_type': 'passport', 'document_number': '1234 567890',
+                        'document_type': 'passport_rf', 'document_number': '1234 567890',
                         'comment': 'VIP-клиент'
                     },
                     {
@@ -760,7 +807,7 @@ class Command(BaseCommand):
                         'last_name': 'Смирнова',
                         'email': 'elena@example.com',
                         'phone': '+7 999 111-44-55',
-                        'document_type': 'passport', 'document_number': '1234 567891',
+                        'document_type': 'passport_rf', 'document_number': '1234 567891',
                     },
                 ],
                 'booking_data': {
@@ -773,7 +820,8 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
+            hotel = self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
+            self.create_child_pricing_test_rate_plan(user, hotel)
 
             # Создаём апартаменты
             standalone_unit_data = {
@@ -804,7 +852,7 @@ class Command(BaseCommand):
                         'last_name': 'Иванов',
                         'email': 'sergey@example.com',
                         'phone': '+7 999 222-33-44',
-                        'document_type': 'passport', 'document_number': '4321 567890',
+                        'document_type': 'passport_rf', 'document_number': '4321 567890',
                         'comment': 'Постоянный клиент'
                     },
                     {
@@ -812,7 +860,7 @@ class Command(BaseCommand):
                         'last_name': 'Иванова',
                         'email': 'olga@example.com',
                         'phone': '+7 999 222-55-66',
-                        'document_type': 'passport', 'document_number': '4321 567891',
+                        'document_type': 'passport_rf', 'document_number': '4321 567891',
                     },
                 ],
                 'booking_data': {
@@ -914,7 +962,7 @@ class Command(BaseCommand):
                         'last_name': 'Козлов',
                         'email': 'mikhail@example.com',
                         'phone': '+7 999 222-33-44',
-                        'document_type': 'passport', 'document_number': '5678 901234',
+                        'document_type': 'passport_rf', 'document_number': '5678 901234',
                         'comment': 'Постоянный клиент'
                     },
                     {
@@ -922,14 +970,14 @@ class Command(BaseCommand):
                         'last_name': 'Козлова',
                         'email': 'anna@example.com',
                         'phone': '+7 999 222-55-66',
-                        'document_type': 'passport', 'document_number': '5678 901235',
+                        'document_type': 'passport_rf', 'document_number': '5678 901235',
                     },
                     {
                         'first_name': 'Дмитрий',
                         'last_name': 'Козлов',
                         'email': 'dmitry@example.com',
                         'phone': '+7 999 222-77-88',
-                        'document_type': 'passport', 'document_number': '5678 901236',
+                        'document_type': 'passport_rf', 'document_number': '5678 901236',
                     },
                 ],
                 'booking_data': {
@@ -942,7 +990,8 @@ class Command(BaseCommand):
                 }
             }
 
-            self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
+            hotel = self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
+            self.create_child_pricing_test_rate_plan(user, hotel)
 
             # Создаём апартаменты
             standalone_unit_data = {
@@ -973,7 +1022,7 @@ class Command(BaseCommand):
                         'last_name': 'Морозов',
                         'email': 'igor@example.com',
                         'phone': '+7 999 333-44-55',
-                        'document_type': 'passport', 'document_number': '8765 432109',
+                        'document_type': 'passport_rf', 'document_number': '8765 432109',
                         'comment': 'Предпочитает апартаменты'
                     },
                 ],

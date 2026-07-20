@@ -118,7 +118,7 @@ class BookingIntegrationTests(APITestCase):
 
     def test_booking_create_confirm_cancel_notify_owner(self):
         guest = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='ab@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='ab@test.local', phone='+79990000000'
         )
         booking = Booking.objects.create(
             unit=self.unit, rate_plan=self.rate_plan, check_in=self.check_in, check_out=self.check_out,

@@ -29,7 +29,7 @@ class DashboardStatsTests(APITestCase):
         hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
         rate_plan = make_rate_plan_with_price(self.user, unit, '2026-09-01', '2026-09-05', 1000)
-        guest = Guest.objects.create(created_by=self.user, first_name='A', last_name='B', email='ab@test.local', phone='+1')
+        guest = Guest.objects.create(created_by=self.user, first_name='A', last_name='B', email='ab@test.local', phone='+79990000000')
         booking = Booking.objects.create(
             unit=unit, rate_plan=rate_plan, check_in='2026-09-01', check_out='2026-09-05', guests_count=1
         )
@@ -63,7 +63,7 @@ class DashboardStatsTests(APITestCase):
         hotel = Hotel.objects.create(user=self.user, name='H3', address='A', city='C', country='C')
         unit = Unit.objects.create(hotel=hotel, name='R3', adult_capacity=2)
         guest = Guest.objects.create(
-            created_by=self.user, first_name='A', last_name='B', email='rev@test.local', phone='+1'
+            created_by=self.user, first_name='A', last_name='B', email='rev@test.local', phone='+79990000000'
         )
         manual_booking = Booking.objects.create(
             unit=unit, check_in='2026-09-01', check_out='2026-09-03', guests_count=1,

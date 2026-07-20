@@ -198,7 +198,7 @@ class BookingGuestChildValidationTests(APITestCase):
         self.check_in = date.today() + timedelta(days=10)
         self.check_out = self.check_in + timedelta(days=2)
         self.guest = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
 
     def _make_booking(self, use_child_pricing):
@@ -274,7 +274,7 @@ class BookingChildPricingIntegrationTests(APITestCase):
 
     def test_owner_creates_booking_with_child_guest(self):
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/bookings/', data={
@@ -292,7 +292,7 @@ class BookingChildPricingIntegrationTests(APITestCase):
         self.rate_plan.use_child_pricing = False
         self.rate_plan.save()
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/bookings/', data={
@@ -338,7 +338,7 @@ class BookingChildPricingIntegrationTests(APITestCase):
 
     def test_add_guest_child_increases_total_price(self):
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         create_resp = self.client.post('/api/v1/bookings/', data={
@@ -358,7 +358,7 @@ class BookingChildPricingIntegrationTests(APITestCase):
 
     def test_remove_guest_child_decreases_total_price(self):
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         create_resp = self.client.post('/api/v1/bookings/', data={
@@ -421,7 +421,7 @@ class PricingModeCalculationTests(APITestCase):
         )
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         create_resp = self.client.post('/api/v1/bookings/', data={
@@ -455,7 +455,7 @@ class PricingModeCalculationTests(APITestCase):
         )
         add_rate_plan_period(rate_plan, self.unit, self.check_in, self.check_out, price=1000)
         adult = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000'
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         create_resp = self.client.post('/api/v1/bookings/', data={
@@ -500,7 +500,7 @@ class RatePlanGuestsCountRestrictionTests(APITestCase):
     def _adult_guest(self, suffix):
         return Guest.objects.create(
             created_by=self.owner, first_name='A', last_name=f'B{suffix}',
-            email=f'a{suffix}@test.local', phone='+1',
+            email=f'a{suffix}@test.local', phone='+79990000000',
         )
 
     def test_owner_booking_rejected_when_too_few_guests(self):
@@ -559,7 +559,7 @@ class GuestDocumentFieldsTests(APITestCase):
     def test_guest_serializer_accepts_document_fields(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+1',
+            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+79990000000',
             'document_type': 'birth_certificate', 'document_number': '123456',
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
@@ -570,14 +570,14 @@ class GuestDocumentFieldsTests(APITestCase):
     def test_document_type_and_number_both_required_together(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+1',
+            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+79990000000',
             'document_type': 'passport',
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
     def test_guest_model_clean_rejects_mismatched_document_fields(self):
         guest = Guest(
-            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1',
+            created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000',
             document_number='123456',
         )
         with self.assertRaises(DjangoValidationError):

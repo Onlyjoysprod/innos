@@ -290,11 +290,16 @@ class BookingViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
         """
-        Отменить бронирование (только из pending/confirmed). Для не ручных
-        броней сразу запускает автоматический возврат через эквайринг на
-        сумму preview['refund_via_platform'] — см. bookings.services.cancel_booking.
+        Отменить бронирование (только из pending/confirmed — awaiting_payment
+        вручную отменить нельзя, см. ниже). Для не ручных броней сразу
+        запускает автоматический возврат через эквайринг на сумму
+        preview['refund_via_platform'] — см. bookings.services.cancel_booking.
         """
         booking = self.get_object()
+        if booking.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — отменить вручную нельзя')
+            })
         from .services import cancel_booking
         booking, preview, refunded_payments = cancel_booking(booking, reason='owner')
         notify_guest_booking_canceled(booking)
@@ -350,7 +355,9 @@ class BookingViewSet(viewsets.ModelViewSet):
         import csv
         from django.http import HttpResponse
 
-        queryset = self.filter_queryset(self.get_queryset()).select_related('unit', 'unit__hotel', 'guest')
+        queryset = self.filter_queryset(self.get_queryset()).select_related('unit', 'unit__hotel').prefetch_related(
+            'booking_guests__guest'
+        )
         response = HttpResponse(content_type='text/csv')
         response['Content-Disposition'] = 'attachment; filename="bookings.csv"'
         response.write('﻿')
@@ -360,13 +367,68 @@ class BookingViewSet(viewsets.ModelViewSet):
             'Сумма', 'Оплачено', 'Остаток', 'Создано',
         ])
         for booking in queryset:
+            # Booking.guest — старое прямое FK-поле, давно не заполняется ни
+            # виджетом, ни owner-созданием брони (реальная связь — через
+            # booking_guests с is_main=True), поэтому здесь не используется.
+            main_guest = next(
+                (bg.guest for bg in booking.booking_guests.all() if bg.is_main and bg.guest_id), None
+            )
             writer.writerow([
                 booking.id, booking.unit.name,
-                booking.guest.get_full_name() if booking.guest else '',
+                main_guest.get_full_name() if main_guest else '',
                 booking.check_in, booking.check_out, booking.get_status_display(),
                 booking.total_price, booking.get_paid_amount(), booking.get_amount_due(),
                 booking.created_at,
             ])
+        return response
+
+    @action(detail=False, methods=['get'], url_path='guests_export')
+    def guests_export(self, request):
+        """
+        CSV-выгрузка по ГОСТЯМ (не по броням) с документами — для передачи
+        данных о заезде в МВД. Одна строка на BookingGuest, с теми же
+        фильтрами/правами, что и у списка броней (?start_date=, ?status= и
+        т.п. через тот же filterset). Гость-ребёнок без своего профиля
+        (guest=None, только child_age) — строка есть (возраст виден), но
+        без ФИО/документа: у него физически нет Guest, откуда их взять.
+
+        Формат и набор полей ориентировочные (ФИО, дата рождения, пол,
+        гражданство, тип/номер/дата выдачи документа, адрес пребывания —
+        отель/юнит, даты заезда-выезда) — под конкретный канал подачи
+        (Госуслуги API / региональная форма) состав может отличаться,
+        сверьте перед реальной подачей.
+        """
+        import csv
+        from django.http import HttpResponse
+
+        queryset = self.filter_queryset(self.get_queryset()).select_related(
+            'unit', 'unit__hotel'
+        ).prefetch_related('booking_guests__guest')
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = 'attachment; filename="guests.csv"'
+        response.write('﻿')
+        writer = csv.writer(response)
+        writer.writerow([
+            'Номер брони', 'Отель', 'Юнит', 'Заезд', 'Выезд',
+            'Фамилия', 'Имя', 'Отчество', 'Основной гость', 'Возраст ребёнка',
+            'Дата рождения', 'Пол', 'Гражданство',
+            'Тип документа', 'Номер документа', 'Дата выдачи документа',
+        ])
+        for booking in queryset:
+            for bg in booking.booking_guests.all():
+                guest = bg.guest
+                writer.writerow([
+                    booking.booking_number,
+                    booking.unit.hotel.name if booking.unit.hotel_id else '', booking.unit.name,
+                    booking.check_in, booking.check_out,
+                    guest.last_name if guest else '', guest.first_name if guest else '',
+                    (guest.middle_name or '') if guest else '',
+                    'да' if bg.is_main else 'нет', bg.child_age if bg.child_age is not None else '',
+                    guest.date_of_birth if guest else '', guest.get_gender_display() if guest and guest.gender else '',
+                    guest.citizenship if guest else '',
+                    guest.get_document_type_display() if guest and guest.document_type else '',
+                    guest.document_number if guest else '', guest.document_issue_date if guest else '',
+                ])
         return response
 
     @extend_schema(

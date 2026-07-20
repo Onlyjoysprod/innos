@@ -3,6 +3,7 @@
 from rest_framework import serializers
 from django.utils.translation import gettext_lazy as _
 from core.constants import DEFAULT_CURRENCY, MIN_BALANCE_TOPUP_AMOUNT
+from core.validators import validate_phone
 from .models import Payment, PaymentProvider
 from bookings.models import Booking
 from accounts.models import Tariff
@@ -62,7 +63,9 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
     payment_type = serializers.ChoiceField(choices=Payment.PAYMENT_TYPES, required=True)
     customer_email = serializers.EmailField(required=True)
     customer_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
-    customer_phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    customer_phone = serializers.CharField(
+        max_length=20, required=False, allow_blank=True, validators=[validate_phone]
+    )
     metadata = serializers.JSONField(required=False, default=dict)
 
     class Meta:

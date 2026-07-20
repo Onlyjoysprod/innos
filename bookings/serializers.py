@@ -17,8 +17,9 @@ class GuestSerializer(serializers.ModelSerializer):
     class Meta:
         model = Guest
         fields = [
-            'id', 'first_name', 'last_name', 'full_name',
-            'email', 'phone', 'document_type', 'document_number', 'comment',
+            'id', 'first_name', 'last_name', 'middle_name', 'full_name',
+            'email', 'phone', 'date_of_birth', 'gender', 'citizenship',
+            'document_type', 'document_number', 'document_issue_date', 'comment',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -27,10 +28,22 @@ class GuestSerializer(serializers.ModelSerializer):
         return obj.get_full_name()
 
     def validate(self, data):
+        import datetime
+
         document_type = data.get('document_type', getattr(self.instance, 'document_type', None))
         document_number = data.get('document_number', getattr(self.instance, 'document_number', None))
         if bool(document_type) != bool(document_number):
             raise serializers.ValidationError(_('document_type и document_number — оба или ни одного'))
+
+        today = datetime.date.today()
+        date_of_birth = data.get('date_of_birth', getattr(self.instance, 'date_of_birth', None))
+        if date_of_birth and date_of_birth > today:
+            raise serializers.ValidationError({'date_of_birth': _('Дата рождения не может быть в будущем')})
+        document_issue_date = data.get('document_issue_date', getattr(self.instance, 'document_issue_date', None))
+        if document_issue_date and document_issue_date > today:
+            raise serializers.ValidationError(
+                {'document_issue_date': _('Дата выдачи документа не может быть в будущем')}
+            )
         return data
 
 
@@ -85,7 +98,13 @@ class BookingServiceSerializer(serializers.ModelSerializer):
 
 class BookingSerializer(serializers.ModelSerializer):
     """Сериализатор для бронирования"""
-    guest_data = GuestSerializer(source='guest', read_only=True)
+    # SerializerMethodField, а не GuestSerializer(source='guest') — Booking.guest
+    # это старое прямое FK-поле на брони, которое ни виджет, ни owner-создание
+    # брони давно не заполняют (реальная связь — через booking_guests с
+    # is_main=True). source='guest' раньше всегда отдавал null. guest_data
+    # оставлен как отдельное поле (не убран) на случай, если фронт уже на него
+    # смотрит — но теперь отдаёт тот же результат, что и main_guest.
+    guest_data = serializers.SerializerMethodField()
 
     guests = BookingGuestInputSerializer(
         many=True, write_only=True, required=True,
@@ -115,6 +134,11 @@ class BookingSerializer(serializers.ModelSerializer):
 
     # 👇 Добавляем поле для основного гостя (для чтения)
     main_guest = serializers.SerializerMethodField()
+    guest_registration_status = serializers.SerializerMethodField(
+        help_text='Полнота состава гостей брони (для регистрации/уведомления МВД) — сколько гостей '
+                   'ожидается по guests_count, сколько заведено фактически (booking_guests) и у скольки '
+                   'из заведённых именных гостей не хватает данных документа.'
+    )
 
     class Meta:
         model = Booking
@@ -129,12 +153,12 @@ class BookingSerializer(serializers.ModelSerializer):
             'actual_check_in_at', 'actual_check_out_at',
             'paid_amount', 'amount_due', 'widget',
             'booking_guests', 'booking_services',
-            'main_guest', 'guest_data',
+            'main_guest', 'guest_data', 'guest_registration_status',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'booking_number', 'cancellation_reason', 'main_guest', 'guest_data', 'widget',
-            'created_at', 'updated_at'
+            'id', 'booking_number', 'cancellation_reason', 'main_guest', 'guest_data',
+            'guest_registration_status', 'widget', 'created_at', 'updated_at'
         ]
         extra_kwargs = {
             # total_price обычно считается автоматически по выбранному
@@ -192,6 +216,46 @@ class BookingSerializer(serializers.ModelSerializer):
         if main:
             return GuestSerializer(main.guest).data
         return None
+
+    @extend_schema_field(GuestSerializer(allow_null=True))
+    def get_guest_data(self, obj):
+        return self.get_main_guest(obj)
+
+    @extend_schema_field({
+        'type': 'object',
+        'properties': {
+            'expected_guests': {'type': 'integer'},
+            'registered_guests': {'type': 'integer'},
+            'missing_guests': {'type': 'integer'},
+            'guests_without_documents': {'type': 'integer'},
+            'ready_for_registration': {'type': 'boolean'},
+        },
+    })
+    def get_guest_registration_status(self, obj):
+        """
+        Не блокирует ни одно действие (check_in/confirm/cancel) — только
+        информирует. missing_guests>0 — не хватает мест (booking_guests
+        меньше guests_count); guests_without_documents — среди уже заведённых
+        ИМЕННЫХ гостей (guest_id задан) сколько без document_type/
+        document_number. Гость-ребёнок без профиля (guest=None, только
+        child_age) документов не имеет по конструкции и в этот счётчик не
+        попадает — у него просто нет Guest, чтобы документ туда положить.
+        """
+        booking_guests = list(obj.booking_guests.all())
+        registered = len(booking_guests)
+        expected = obj.guests_count
+        named_guests = [bg.guest for bg in booking_guests if bg.guest_id]
+        guests_without_documents = sum(
+            1 for guest in named_guests if not (guest.document_type and guest.document_number)
+        )
+        missing_guests = max(expected - registered, 0)
+        return {
+            'expected_guests': expected,
+            'registered_guests': registered,
+            'missing_guests': missing_guests,
+            'guests_without_documents': guests_without_documents,
+            'ready_for_registration': missing_guests == 0 and guests_without_documents == 0,
+        }
 
     def get_paid_amount(self, obj) -> str:
         return str(obj.get_paid_amount())
@@ -466,13 +530,19 @@ class BookingSerializer(serializers.ModelSerializer):
         price_adjustment_type = validated_data.get('price_adjustment_type') or 'percent'
         price_adjustment_value = validated_data.get('price_adjustment_value') or 0
 
-        # Обычная (не ручная) бронь всегда гейтится оплатой через сервис —
-        # изначальный статус "ожидает оплату", а не "ожидает подтверждения
-        # владельцем" (ручные брони, где деньги уже получены мимо сервиса,
-        # оставляют дефолтный status='pending' модели). Явно переданный
-        # status в payload (например суперпользователь/сид-скрипт) не трогаем.
+        # Обычная (не ручная) бронь гейтится оплатой через сервис ТОЛЬКО если
+        # у тарифа обязательна предоплата (guarantee_type=prepayment) —
+        # тогда стартуем в "ожидает оплату" (владелец не может её ни
+        # подтвердить, ни отменить вручную, пока не придёт ответ от
+        # провайдера/не истечёт таймаут — см. bookings.services). Если у
+        # тарифа guarantee_type=none, деньги через сервис не обязательны —
+        # такая бронь по сути не отличается от ручной, стартует как
+        # "ожидает подтверждения" (дефолтный status='pending' модели).
+        # Явно переданный status в payload (например суперпользователь/
+        # сид-скрипт) не трогаем.
         if not is_manual and 'status' not in validated_data:
-            validated_data['status'] = 'awaiting_payment'
+            if rate_plan and rate_plan.guarantee_type == 'prepayment':
+                validated_data['status'] = 'awaiting_payment'
 
         # Рассчитываем цену — только если не задана явно. Обычная бронь
         # всегда считается по rate_plan; ручная бронь с выбранным rate_plan —

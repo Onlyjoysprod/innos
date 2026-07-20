@@ -656,6 +656,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(resp.status_code, 200, resp.data)
         day = resp.data[other_unit.id]['2026-09-01']
         self.assertIsNone(day['price'])
+        self.assertIsNone(day['child_price'])
         self.assertIsNone(day['period_id'])
         self.assertIsNone(day['restriction_id'])
         self.assertIsNone(day['occupied'])
@@ -669,7 +670,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_returns_price_restrictions_and_occupancy_per_day(self):
-        period = set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        period = set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000, child_price=400)
         restriction = set_restriction(self.rpu, date(2026, 9, 5), date(2026, 9, 5), sales_closed=True)
         from bookings.models import Booking, BookingGuest
         from bookings.models import Guest
@@ -690,6 +691,7 @@ class RatePlanCalendarApiTests(APITestCase):
         unit_calendar = resp.data[self.unit.id]
         day1 = unit_calendar['2026-09-01']
         self.assertEqual(float(day1['price']), 1000.0)
+        self.assertEqual(float(day1['child_price']), 400.0)
         self.assertEqual(day1['period_id'], period.id)
         self.assertFalse(day1['sales_closed'])
         self.assertTrue(day1['early_checkin_allowed'])
@@ -720,7 +722,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(float(resp.data[unit2.id]['2026-09-01']['price']), 2000.0)
 
     def test_derived_plan_price_computed_via_source(self):
-        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000)
+        set_price_period(self.rpu, date(2026, 9, 1), date(2026, 9, 10), price=1000, child_price=400)
         derived = RatePlan.objects.create(
             owner=self.owner, name='Derived', price_mode='derived',
             derived_from=self.plan, price_adjustment_percent=10,
@@ -736,6 +738,9 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(float(day['price']), 900.0)
         # derived-тариф не имеет собственного RatePlanPeriod — period_id не отдаётся
         self.assertIsNone(day['period_id'])
+        # child_price источника НЕ каскадируется на derived — ребёнок на derived-тарифе
+        # считается как взрослый (bookings.utils.get_child_nightly_price)
+        self.assertIsNone(day['child_price'])
 
     def test_derived_chain_of_two_applies_both_adjustments(self):
         """self -> mid (derived, -10%) -> base (manual, 1000): self должен получить 1000*0.9*0.9=810."""

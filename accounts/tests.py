@@ -26,7 +26,7 @@ class RegistrationFlowTests(APITestCase):
         resp = self.client.post('/api/v1/register/', data={
             'username': 'newbie', 'email': 'newbie@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
-            'phone': '+1', 'company_name': 'Newbie Co',
+            'phone': '+79990000000', 'company_name': 'Newbie Co',
         }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
 
@@ -46,7 +46,7 @@ class RegistrationFlowTests(APITestCase):
         resp = self.client.post('/api/v1/register/', data={
             'username': 'wannabepro', 'email': 'wannabepro@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
-            'phone': '+1', 'company_name': 'Wannabepro Co',
+            'phone': '+79990000000', 'company_name': 'Wannabepro Co',
             'tariff_id': self.paid.id,
         }, format='json')
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
@@ -65,7 +65,7 @@ class RegistrationFlowTests(APITestCase):
         self.client.post('/api/v1/register/', data={
             'username': 'first_user', 'email': 'shared@test.local',
             'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
-            'phone': '+1', 'company_name': 'First Co',
+            'phone': '+79990000000', 'company_name': 'First Co',
         }, format='json')
         resp = self.client.post('/api/v1/register/', data={
             'username': 'second_user', 'email': 'shared@test.local',
@@ -298,7 +298,7 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.active_user))
         resp = self.client.post('/api/v1/hotels/', data={
             'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C',
-            'phone': '+1', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
+            'phone': '+79990000000', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
 
@@ -338,7 +338,7 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
         resp = self.client.post('/api/v1/hotels/', data={
             'name': 'H', 'address': 'A', 'city': 'C', 'country': 'C',
-            'phone': '+1', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
+            'phone': '+79990000000', 'email': 'h@test.local', 'check_in_time': '14:00', 'check_out_time': '12:00',
         }, format='json', HTTP_X_ACT_AS_USER=str(self.active_user.id))
         self.assertEqual(resp.status_code, 201, resp.data)
         hotel = Hotel.objects.get(pk=resp.data['id'])
@@ -440,7 +440,7 @@ class ManagerRoleTests(APITestCase):
         rate_plan = make_rate_plan_with_price(self.owner, unit, '2026-09-01', '2026-09-05', 1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'mgguest@test.local', 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': 'mgguest@test.local', 'phone': '+79990000000'
         }, format='json')
         self.assertEqual(guest_resp.status_code, 201, guest_resp.data)
 
@@ -635,7 +635,7 @@ class ManagerLocationAccessTests(APITestCase):
 
         self._as_manager()
         guest_id = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'locg@test.local', 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': 'locg@test.local', 'phone': '+79990000000'
         }, format='json').data['id']
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit_b.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],

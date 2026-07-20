@@ -519,7 +519,7 @@ class WidgetBookingGuaranteePaymentTests(APITestCase):
             check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
         )
         guest = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='guest@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='guest@test.local', phone='+79990000000'
         )
         BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
         self.provider, _ = PaymentProvider.objects.get_or_create(
@@ -829,3 +829,86 @@ class PaymentExportTests(APITestCase):
         self.assertEqual(resp['Content-Type'], 'text/csv')
         content = b''.join(resp.streaming_content) if resp.streaming else resp.content
         self.assertIn(str(self.user).encode('utf-8'), content)
+
+
+class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
+    """
+    Вебхук провайдера status=failed/canceled — если бронь ещё awaiting_payment
+    (ждала именно этого платежа), она отменяется автоматически, не дожидаясь
+    expire_unpaid_bookings по таймауту.
+    """
+
+    def setUp(self):
+        import json as json_module
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking, Guest, BookingGuest
+        from accounts.testing_utils import make_rate_plan_with_price
+
+        self.json = json_module
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('webhook_fail_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        self.rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        self.provider = PaymentProvider.objects.create(
+            name='Webhook Fail Provider', slug='__test_webhook_fail_provider__', is_active=True,
+        )
+        self.booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan, check_in='2026-09-01', check_out='2026-09-03',
+            guests_count=1, total_price=1000, status='awaiting_payment',
+        )
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='webhook_fail@test.local', phone='+79990000000'
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+        self.payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=400, payment_type='deposit', status='pending',
+            external_id='ext_webhook_fail_1', customer_email='webhook_fail@test.local',
+        )
+
+    def _send_webhook(self, status):
+        return self.client.post(
+            f'/api/payments/webhook/{self.provider.slug}/',
+            data=self.json.dumps({'external_id': self.payment.external_id, 'status': status}),
+            content_type='application/json',
+        )
+
+    def test_failed_payment_cancels_awaiting_booking(self):
+        from django.core import mail
+
+        resp = self._send_webhook('failed')
+        self.assertEqual(resp.status_code, 200)
+
+        self.payment.refresh_from_db()
+        self.booking.refresh_from_db()
+        self.assertEqual(self.payment.status, 'failed')
+        self.assertEqual(self.booking.status, 'canceled')
+        self.assertEqual(self.booking.cancellation_reason, 'payment_failed')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('не прош', mail.outbox[0].subject.lower())
+
+    def test_canceled_payment_cancels_awaiting_booking(self):
+        resp = self._send_webhook('canceled')
+        self.assertEqual(resp.status_code, 200)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'canceled')
+        self.assertEqual(self.booking.cancellation_reason, 'payment_failed')
+
+    def test_failed_payment_does_not_touch_already_confirmed_booking(self):
+        """Бронь уже подтвердилась (другим платежом/вручную для guarantee=none) — не трогаем."""
+        self.booking.status = 'confirmed'
+        self.booking.save()
+
+        resp = self._send_webhook('failed')
+        self.assertEqual(resp.status_code, 200)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')
+        self.assertIsNone(self.booking.cancellation_reason)

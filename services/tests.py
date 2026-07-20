@@ -65,7 +65,7 @@ class AttachServicesToBookingTests(APITestCase):
         self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, self.check_in, self.check_out, 1000)
         self.rate_plan.included_services.add(self.breakfast)
 
-        guest = Guest.objects.create(created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+1')
+        guest = Guest.objects.create(created_by=self.owner, first_name='A', last_name='B', email='a@test.local', phone='+79990000000')
         self.booking = Booking.objects.create(
             unit=self.unit, rate_plan=self.rate_plan,
             check_in=self.check_in, check_out=self.check_out, guests_count=1,

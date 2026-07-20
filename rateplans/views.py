@@ -303,6 +303,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
                         'type': 'object',
                         'properties': {
                             'price': {'type': 'number', 'nullable': True},
+                            'child_price': {'type': 'number', 'nullable': True},
                             'period_id': {'type': 'integer', 'nullable': True},
                             'sales_closed': {'type': 'boolean'},
                             'checkin_closed': {'type': 'boolean'},

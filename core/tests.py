@@ -2,6 +2,40 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from .exceptions import exception_handler
+from .validators import validate_phone
+
+
+class PhoneValidatorTests(SimpleTestCase):
+    """
+    validate_phone() — мягкая международная проверка (не привязана к формату
+    конкретной страны): разрешённые символы + 7-15 цифр. Общий валидатор,
+    применён на Guest/User/Hotel/Unit.phone и Payment.customer_phone.
+    """
+
+    def test_accepts_plain_international_format(self):
+        validate_phone('+79990001122')
+
+    def test_accepts_formatted_with_spaces_dashes_parens(self):
+        validate_phone('+1 (555) 123-45-67')
+
+    def test_accepts_without_leading_plus(self):
+        validate_phone('89990001122')
+
+    def test_rejects_too_few_digits(self):
+        with self.assertRaises(DjangoValidationError):
+            validate_phone('+123')
+
+    def test_rejects_too_many_digits(self):
+        with self.assertRaises(DjangoValidationError):
+            validate_phone('+1234567890123456')
+
+    def test_rejects_letters(self):
+        with self.assertRaises(DjangoValidationError):
+            validate_phone('+7abc9990001122')
+
+    def test_rejects_empty_string(self):
+        with self.assertRaises(DjangoValidationError):
+            validate_phone('')
 
 
 class ExceptionHandlerFormatTests(SimpleTestCase):

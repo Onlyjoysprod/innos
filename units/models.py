@@ -8,6 +8,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 from core.constants import INHERIT_FROM_OWNER_FIELDS, LANGUAGE_CHOICES
 from core.tz import validate_timezone_name
+from core.validators import validate_phone
 
 
 class Unit(models.Model):
@@ -59,7 +60,9 @@ class Unit(models.Model):
     check_out_time = models.TimeField(null=True, blank=True, verbose_name='Время выезда')
     language = models.CharField(max_length=10, choices=LANGUAGE_CHOICES, null=True, blank=True, verbose_name='Язык')
     website = models.URLField(null=True, blank=True, verbose_name='Сайт')
-    phone = models.CharField(max_length=20, null=True, blank=True, verbose_name='Телефон')
+    phone = models.CharField(
+        max_length=20, null=True, blank=True, validators=[validate_phone], verbose_name='Телефон'
+    )
     email = models.EmailField(null=True, blank=True, verbose_name='Email')
     country = models.CharField(max_length=100, null=True, blank=True, verbose_name='Страна')
     postal_code = models.CharField(max_length=20, null=True, blank=True, verbose_name='Индекс')

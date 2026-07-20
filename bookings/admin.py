@@ -29,10 +29,10 @@ class BookingServiceInline(admin.TabularInline):
 class GuestAdmin(admin.ModelAdmin):
     list_display = [
         'id', 'first_name', 'last_name', 'email', 'phone',
-        'booking_count', 'created_at'
+        'citizenship', 'document_type', 'booking_count', 'created_at'
     ]
-    list_filter = ['created_at']
-    search_fields = ['first_name', 'last_name', 'email', 'phone', 'document_number']
+    list_filter = ['created_at', 'gender', 'citizenship', 'document_type']
+    search_fields = ['first_name', 'last_name', 'middle_name', 'email', 'phone', 'document_number']
     list_display_links = ['id', 'first_name']
     readonly_fields = ['created_at', 'updated_at']
     ordering = ['-created_at']

@@ -66,6 +66,13 @@ def notify_guest_booking_payment_expired(booking):
     )
 
 
+def notify_guest_booking_payment_failed(booking):
+    _send_booking_email(
+        booking, 'Бронирование отменено — платёж не прошёл',
+        'отменено автоматически, так как платёж не был завершён (отклонён провайдером)',
+    )
+
+
 def _notify_owner_booking_event(booking, event_type, verb):
     from notifications.services import notify_unit_stakeholders
 

@@ -5,7 +5,8 @@ from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from core.constants import DOCUMENT_TYPE_CHOICES
+from core.constants import DOCUMENT_TYPE_CHOICES, GENDER_CHOICES
+from core.validators import validate_phone
 
 User = get_user_model()
 
@@ -21,12 +22,20 @@ class Guest(models.Model):
     )
     first_name = models.CharField(max_length=100, verbose_name='Имя')
     last_name = models.CharField(max_length=100, verbose_name='Фамилия')
+    middle_name = models.CharField(max_length=100, blank=True, null=True, verbose_name='Отчество')
     email = models.EmailField(verbose_name='Email')
-    phone = models.CharField(max_length=20, verbose_name='Телефон')
+    phone = models.CharField(max_length=20, validators=[validate_phone], verbose_name='Телефон')
+    date_of_birth = models.DateField(blank=True, null=True, verbose_name='Дата рождения')
+    gender = models.CharField(max_length=10, choices=GENDER_CHOICES, blank=True, null=True, verbose_name='Пол')
+    citizenship = models.CharField(
+        max_length=100, blank=True, null=True, verbose_name='Гражданство',
+        help_text='Страна гражданства — для уведомления о прибытии иностранного гражданина в МВД'
+    )
     document_type = models.CharField(
-        max_length=20, choices=DOCUMENT_TYPE_CHOICES, blank=True, null=True, verbose_name='Тип документа'
+        max_length=30, choices=DOCUMENT_TYPE_CHOICES, blank=True, null=True, verbose_name='Тип документа'
     )
     document_number = models.CharField(max_length=50, blank=True, null=True, verbose_name='Номер документа')
+    document_issue_date = models.DateField(blank=True, null=True, verbose_name='Дата выдачи документа')
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -51,6 +60,11 @@ class Guest(models.Model):
     def clean(self):
         if bool(self.document_type) != bool(self.document_number):
             raise ValidationError(_('document_type и document_number — оба или ни одного'))
+        today = timezone.now().date()
+        if self.date_of_birth and self.date_of_birth > today:
+            raise ValidationError({'date_of_birth': _('Дата рождения не может быть в будущем')})
+        if self.document_issue_date and self.document_issue_date > today:
+            raise ValidationError({'document_issue_date': _('Дата выдачи документа не может быть в будущем')})
 
 
 class Booking(models.Model):
@@ -152,6 +166,7 @@ class Booking(models.Model):
     CANCELLATION_REASON_CHOICES = [
         ('owner', 'Отменено владельцем/менеджером'),
         ('expired', 'Автоматически — не оплачено в срок'),
+        ('payment_failed', 'Автоматически — платёж не прошёл'),
     ]
     cancellation_reason = models.CharField(
         max_length=20, choices=CANCELLATION_REASON_CHOICES, null=True, blank=True,

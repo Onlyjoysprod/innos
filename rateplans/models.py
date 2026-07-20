@@ -412,12 +412,16 @@ class RatePlan(models.Model):
         для юнита вне тарифа не считаем — это не про сам тариф).
 
         Возвращает {unit_id: {date_iso: {...}}}, где день:
-        {price, period_id, sales_closed, checkin_closed, early_checkin_allowed,
-        late_checkout_allowed, restriction_id, occupied}.
+        {price, child_price, period_id, sales_closed, checkin_closed,
+        early_checkin_allowed, late_checkout_allowed, restriction_id, occupied}.
         period_id — id RatePlanPeriod, только для тарифов с price_mode='manual'
         (у derived нет своего периода — цена не редактируется на этом тарифе
-        напрямую). occupied — None либо {booking_id, guest_name, check_in,
-        check_out, status}.
+        напрямую). child_price — по той же причине и тем же правилам, что и
+        period_id, только для price_mode='manual': детская цена не
+        каскадируется по цепочке derived_from (см.
+        bookings.utils.get_child_nightly_price — для derived-тарифов она
+        всегда None, ребёнок считается по цене взрослого). occupied — None
+        либо {booking_id, guest_name, check_in, check_out, status}.
         """
         from bookings.utils import get_occupancy_by_unit
 
@@ -455,7 +459,7 @@ class RatePlan(models.Model):
             current += timedelta(days=1)
 
         empty_day = {
-            'price': None, 'period_id': None,
+            'price': None, 'child_price': None, 'period_id': None,
             'sales_closed': False, 'checkin_closed': False,
             'early_checkin_allowed': False, 'late_checkout_allowed': False,
             'restriction_id': None, 'occupied': None,
@@ -482,11 +486,13 @@ class RatePlan(models.Model):
                         break
                     price = round_price(price * (1 - adj_node.price_adjustment_percent / 100), adj_node.price_rounding)
                 period_id = period_row.id if (period_row and self.price_mode == 'manual') else None
+                child_price = period_row.child_price if (period_row and self.price_mode == 'manual') else None
 
                 restriction_row = next((r for r in unit_restrictions if r.start_date <= day <= r.end_date), None)
                 date_iso = day.isoformat()
                 unit_result[date_iso] = {
                     'price': price,
+                    'child_price': child_price,
                     'period_id': period_id,
                     'sales_closed': restriction_row.sales_closed if restriction_row else False,
                     'checkin_closed': restriction_row.checkin_closed if restriction_row else False,

@@ -11,6 +11,7 @@ from rest_framework import serializers
 
 from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from core.utils import absolute_media_url
+from core.validators import validate_phone
 from bookings.models import Booking
 from hotels.models import Hotel
 from units.models import Unit
@@ -255,7 +256,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
     first_name = serializers.CharField(max_length=100)
     last_name = serializers.CharField(max_length=100)
     email = serializers.EmailField()
-    phone = serializers.CharField(max_length=20)
+    phone = serializers.CharField(max_length=20, validators=[validate_phone])
     additional_service_ids = serializers.ListField(
         child=serializers.PrimaryKeyRelatedField(queryset=Service.objects.none()),
         required=False, default=list,
@@ -375,7 +376,13 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             guests_count=validated_data['guests_count'],
             total_price=total_price,
             source='widget',
-            status='awaiting_payment',
+            # awaiting_payment — только если тариф требует предоплату
+            # (guarantee_type=prepayment): деньги обязаны пройти через
+            # сервис, и до ответа провайдера владелец не может ни
+            # подтвердить, ни отменить бронь вручную. Иначе (guarantee_type
+            # =none) — деньги через сервис не обязательны, бронь по сути
+            # как ручная, стартует как "ожидает подтверждения" (pending).
+            status='awaiting_payment' if rate_plan.guarantee_type == 'prepayment' else 'pending',
             guest_access_token=uuid.uuid4(),
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)

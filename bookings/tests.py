@@ -30,7 +30,7 @@ class GuestOwnershipTests(APITestCase):
     def test_guest_visible_to_creator_immediately_standalone(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'John', 'last_name': 'Doe', 'email': 'jd@test.local', 'phone': '+1'
+            'first_name': 'John', 'last_name': 'Doe', 'email': 'jd@test.local', 'phone': '+79990000000'
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
         guest_id = resp.data['id']
@@ -41,7 +41,7 @@ class GuestOwnershipTests(APITestCase):
     def test_guest_not_visible_to_other_user(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'John', 'last_name': 'Doe', 'email': 'jd2@test.local', 'phone': '+1'
+            'first_name': 'John', 'last_name': 'Doe', 'email': 'jd2@test.local', 'phone': '+79990000000'
         }, format='json')
         guest_id = resp.data['id']
 
@@ -56,7 +56,7 @@ class GuestOwnershipTests(APITestCase):
         rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-09-01', '2026-09-05', 1000)
 
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al@test.local', 'phone': '+1'
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al@test.local', 'phone': '+79990000000'
         }, format='json')
         guest_id = guest_resp.data['id']
 
@@ -76,7 +76,7 @@ class GuestOwnershipTests(APITestCase):
     def test_cannot_attach_foreign_guest_to_own_booking(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         foreign_guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Foreign', 'last_name': 'Guest', 'email': 'fg@test.local', 'phone': '+1'
+            'first_name': 'Foreign', 'last_name': 'Guest', 'email': 'fg@test.local', 'phone': '+79990000000'
         }, format='json')
         foreign_guest_id = foreign_guest_resp.data['id']
 
@@ -96,7 +96,7 @@ class GuestOwnershipTests(APITestCase):
         unit = Unit.objects.create(hotel=hotel, name='R3', adult_capacity=2)
         rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-10-01', '2026-10-05', 1000)
         own_guest = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+1'
+            'first_name': 'Main', 'last_name': 'Guest', 'email': 'mg@test.local', 'phone': '+79990000000'
         }, format='json').data
         booking_resp = self.client.post('/api/v1/bookings/', data={
             'unit': unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': own_guest['id']}],
@@ -106,7 +106,7 @@ class GuestOwnershipTests(APITestCase):
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_b))
         foreign_guest = Guest.objects.create(
-            created_by=self.user_b, first_name='F', last_name='G', email='fg2@test.local', phone='+1'
+            created_by=self.user_b, first_name='F', last_name='G', email='fg2@test.local', phone='+79990000000'
         )
 
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
@@ -126,7 +126,7 @@ class PriceCoverageTests(APITestCase):
 
     def _guest(self, email):
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+79990000000'
         }, format='json')
         return resp.data['id']
 
@@ -177,7 +177,7 @@ class PriceCoverageTests(APITestCase):
         from bookings.models import Booking
 
         guest = Guest.objects.create(
-            created_by=self.user, first_name='X', last_name='Y', email='xy@test.local', phone='+1'
+            created_by=self.user, first_name='X', last_name='Y', email='xy@test.local', phone='+79990000000'
         )
         with self.assertRaises(ValidationError):
             Booking.objects.create(
@@ -197,7 +197,7 @@ class ManualBookingTests(APITestCase):
 
     def _guest(self, email):
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+79990000000'
         }, format='json')
         return resp.data['id']
 
@@ -365,7 +365,7 @@ class BookingResizePartialUpdateTests(APITestCase):
             self.user, self.unit, '2026-08-01', '2026-08-31', 1000, min_nights=3,
         )
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'resize@test.local', 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': 'resize@test.local', 'phone': '+79990000000'
         }, format='json')
         booking_resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': self.rate_plan.id,
@@ -409,7 +409,7 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
 
     def _guest(self, email):
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+79990000000'
         }, format='json')
         return resp.data['id']
 
@@ -612,7 +612,7 @@ class AdditionalServicesBookingApiTests(APITestCase):
 
     def _guest(self, email):
         resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+79990000000'
         }, format='json')
         return resp.data['id']
 
@@ -702,30 +702,34 @@ class BookingStateMachineTests(APITestCase):
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
         self.assertEqual(resp.status_code, 400)
 
-    def test_confirm_from_awaiting_payment_succeeds(self):
+    def test_confirm_from_awaiting_payment_rejected(self):
+        """awaiting_payment — только система (вебхук/таймаут) может сдвинуть статус, не владелец вручную."""
         self.booking.status = 'awaiting_payment'
         self.booking.save()
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
-        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.status_code, 400)
         self.booking.refresh_from_db()
-        self.assertEqual(self.booking.status, 'confirmed')
+        self.assertEqual(self.booking.status, 'awaiting_payment')
 
-    def test_cancel_from_awaiting_payment_succeeds(self):
+    def test_cancel_from_awaiting_payment_rejected(self):
+        """awaiting_payment — владелец не может отменить вручную (гонка с ответом провайдера)."""
         self.booking.status = 'awaiting_payment'
         self.booking.save()
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
-        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.status_code, 400)
         self.booking.refresh_from_db()
-        self.assertEqual(self.booking.status, 'canceled')
+        self.assertEqual(self.booking.status, 'awaiting_payment')
 
 
 class BookingAwaitingPaymentStatusTests(APITestCase):
     """
-    Разделение pending/awaiting_payment: обычная бронь (is_manual=False)
-    гейтится оплатой через сервис — стартует как awaiting_payment, и любой
-    успешный платёж (deposit ИЛИ full) сразу подтверждает её (confirmed).
-    Ручная бронь (деньги получены мимо сервиса) стартует как pending и
-    ждёт подтверждения владельцем — платёж через сервис к ней не относится.
+    Разделение pending/awaiting_payment: обычная бронь (is_manual=False) с
+    тарифом guarantee_type=prepayment гейтится оплатой через сервис —
+    стартует как awaiting_payment, и любой успешный платёж (deposit ИЛИ
+    full) сразу подтверждает её (confirmed). Обычная бронь с
+    guarantee_type=none (деньги через сервис не обязательны) стартует как
+    pending, как и ручная бронь — владелец сам подтверждает/отмечает
+    оплаченной, платёж через сервис к ней не привязан.
     """
 
     def setUp(self):
@@ -735,10 +739,14 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
 
-    def test_regular_booking_starts_as_awaiting_payment(self):
-        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+    def test_prepayment_rate_plan_booking_starts_as_awaiting_payment(self):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp@test.local', 'phone': '+1'
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp@test.local', 'phone': '+79990000000'
         }, format='json')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': rate_plan.id,
@@ -748,9 +756,23 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertEqual(resp.data['status'], 'awaiting_payment')
 
+    def test_no_guarantee_rate_plan_booking_starts_as_pending(self):
+        """guarantee_type=none (дефолт) — деньги через сервис не обязательны, бронь как ручная."""
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp_none@test.local', 'phone': '+79990000000'
+        }, format='json')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['status'], 'pending')
+
     def test_manual_booking_still_starts_as_pending(self):
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp2@test.local', 'phone': '+1'
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp2@test.local', 'phone': '+79990000000'
         }, format='json')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'is_manual': True, 'total_price': '1000',
@@ -780,6 +802,23 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'confirmed')
         self.assertEqual(booking.get_amount_due(), Decimal('600'))
+
+    def test_record_manual_payment_rejected_while_awaiting_payment(self):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1, total_price=1000, status='awaiting_payment',
+        )
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_payment/')
+        self.assertEqual(resp.status_code, 400)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'awaiting_payment')
+        self.assertEqual(booking.get_paid_amount(), Decimal('0'))
 
 
 class BookingCancellationRefundTests(APITestCase):
@@ -814,7 +853,7 @@ class BookingCancellationRefundTests(APITestCase):
             cancellation_penalty_type=penalty_type, cancellation_penalty_amount=penalty_amount,
         )
         guest = Guest.objects.create(
-            created_by=self.user, first_name='A', last_name='B', email='g@test.local', phone='+1'
+            created_by=self.user, first_name='A', last_name='B', email='g@test.local', phone='+79990000000'
         )
         booking = Booking.objects.create(
             unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
@@ -1002,7 +1041,7 @@ class BookingExportCsvTests(APITestCase):
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
-        Booking.objects.create(
+        self.booking = Booking.objects.create(
             unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
             guests_count=1, is_manual=True, total_price=1000, status='confirmed',
         )
@@ -1013,6 +1052,66 @@ class BookingExportCsvTests(APITestCase):
         self.assertEqual(resp['Content-Type'], 'text/csv')
         content = b''.join(resp.streaming_content) if resp.streaming else resp.content
         self.assertIn(self.unit.name.encode('utf-8'), content)
+
+    def test_export_shows_main_guest_name_via_booking_guests(self):
+        """Регрессия: раньше колонка "Гость" читала мёртвое Booking.guest и была всегда пустой."""
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='Иван', last_name='Петров',
+            email='petrov_export@test.local', phone='+79990000000',
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+
+        resp = self.client.get('/api/v1/bookings/export/')
+        content = b''.join(resp.streaming_content) if resp.streaming else resp.content
+        self.assertIn('Петров'.encode('utf-8'), content)
+
+    def test_guests_export_includes_document_fields(self):
+        self.user.child_price_age_from = 0
+        self.user.child_price_age_to = 12
+        self.user.save(update_fields=['child_price_age_from', 'child_price_age_to'])
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-05', 1000, use_child_pricing=True, pricing_mode='per_guest',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=2, is_manual=True, total_price=1000, status='confirmed',
+        )
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='Иван', last_name='Петров', middle_name='Иванович',
+            email='petrov_guests_export@test.local', phone='+79990000000',
+            date_of_birth=date(1990, 5, 20), gender='male', citizenship='Россия',
+            document_type='passport_rf', document_number='1234 567890', document_issue_date=date(2015, 1, 10),
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+        BookingGuest.objects.create(booking=booking, child_age=7)  # ребёнок без профиля
+
+        resp = self.client.get('/api/v1/bookings/guests_export/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'text/csv')
+        content = (b''.join(resp.streaming_content) if resp.streaming else resp.content).decode('utf-8')
+        self.assertIn('Петров', content)
+        self.assertIn('1234 567890', content)
+        self.assertIn(booking.booking_number, content)
+        # ребёнок без профиля — строка есть (возраст), но без ФИО/документа
+        self.assertIn('7', content)
+
+    def test_guests_export_respects_owner_scoping(self):
+        other_owner = create_active_user('other_export_owner', tariff=self.trial)
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_unit = Unit.objects.create(hotel=other_hotel, name='OR', adult_capacity=2)
+        other_booking = Booking.objects.create(
+            unit=other_unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 2),
+            guests_count=1, is_manual=True, total_price=500, status='confirmed',
+        )
+        other_guest = Guest.objects.create(
+            created_by=other_owner, first_name='Чужой', last_name='Гость',
+            email='foreign_guest@test.local', phone='+79990000000',
+        )
+        BookingGuest.objects.create(booking=other_booking, guest=other_guest, is_main=True)
+
+        resp = self.client.get('/api/v1/bookings/guests_export/')
+        content = (b''.join(resp.streaming_content) if resp.streaming else resp.content).decode('utf-8')
+        self.assertNotIn('Чужой', content)
 
 
 class GuestSearchAndOrderingTests(APITestCase):
@@ -1185,7 +1284,7 @@ class BookingNumberTests(APITestCase):
     def test_booking_number_is_read_only_in_api(self):
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'bn@test.local', 'phone': '+1'
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'bn@test.local', 'phone': '+79990000000'
         }, format='json')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': rate_plan.id,
@@ -1305,7 +1404,7 @@ class ExpireUnpaidBookingsTests(APITestCase):
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.guest = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='expire@test.local', phone='+1'
+            created_by=self.owner, first_name='A', last_name='B', email='expire@test.local', phone='+79990000000'
         )
         self.provider = PaymentProvider.objects.create(
             name='Expire Test Provider', slug='__test_expire_provider__', is_active=True, is_default=True,
@@ -1452,7 +1551,7 @@ class BookingSurvivesPriceRemovalAfterCreationTests(APITestCase):
 
     def _create_booking(self):
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'price_removed@test.local', 'phone': '+1'
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'price_removed@test.local', 'phone': '+79990000000'
         }, format='json')
         resp = self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': self.rate_plan.id,
@@ -1501,7 +1600,7 @@ class BookingSurvivesPriceRemovalAfterCreationTests(APITestCase):
         booking = self._create_booking()
         self._clear_price()
         other_guest = self.client.post('/api/v1/guests/', data={
-            'first_name': 'Second', 'last_name': 'Guest', 'email': 'second_guest@test.local', 'phone': '+1'
+            'first_name': 'Second', 'last_name': 'Guest', 'email': 'second_guest@test.local', 'phone': '+79990000000'
         }, format='json').data
 
         resp = self.client.post(
@@ -1519,3 +1618,146 @@ class BookingSurvivesPriceRemovalAfterCreationTests(APITestCase):
                 unit=self.unit, rate_plan=empty_rate_plan,
                 check_in=date(2026, 9, 1), check_out=date(2026, 9, 3), guests_count=1,
             )
+
+
+class GuestRegistrationStatusTests(APITestCase):
+    """
+    guest_registration_status в BookingSerializer — полнота состава гостей
+    (для уведомления МВД): сколько ожидается по guests_count, сколько
+    заведено фактически, у скольких именных гостей не хватает документа.
+    Не блокирует ни одно действие — только информирует.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('guest_reg_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=4)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=3, is_manual=True, total_price=1000, status='confirmed',
+        )
+
+    def _status(self):
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        return resp.data['guest_registration_status']
+
+    def test_missing_guests_when_none_registered(self):
+        status_data = self._status()
+        self.assertEqual(status_data['expected_guests'], 3)
+        self.assertEqual(status_data['registered_guests'], 0)
+        self.assertEqual(status_data['missing_guests'], 3)
+        self.assertEqual(status_data['guests_without_documents'], 0)
+        self.assertFalse(status_data['ready_for_registration'])
+
+    def test_named_guest_without_document_is_flagged(self):
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='reg1@test.local', phone='+79990000000',
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+
+        status_data = self._status()
+        self.assertEqual(status_data['registered_guests'], 1)
+        self.assertEqual(status_data['missing_guests'], 2)
+        self.assertEqual(status_data['guests_without_documents'], 1)
+        self.assertFalse(status_data['ready_for_registration'])
+
+    def test_child_without_profile_not_counted_as_missing_document(self):
+        self.owner.child_price_age_from = 0
+        self.owner.child_price_age_to = 12
+        self.owner.save(update_fields=['child_price_age_from', 'child_price_age_to'])
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-08-01', '2026-08-05', 1000, use_child_pricing=True, pricing_mode='per_guest',
+        )
+        self.booking.rate_plan = rate_plan
+        self.booking.save()
+
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='reg2@test.local', phone='+79990000000',
+            document_type='passport_rf', document_number='123',
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+        BookingGuest.objects.create(booking=self.booking, child_age=5)
+        BookingGuest.objects.create(booking=self.booking, child_age=8)
+
+        status_data = self._status()
+        self.assertEqual(status_data['registered_guests'], 3)
+        self.assertEqual(status_data['missing_guests'], 0)
+        # дети без профиля не считаются "без документа" — у них его в принципе не может быть
+        self.assertEqual(status_data['guests_without_documents'], 0)
+        self.assertTrue(status_data['ready_for_registration'])
+
+    def test_ready_when_all_named_guests_have_documents(self):
+        for i in range(3):
+            guest = Guest.objects.create(
+                created_by=self.owner, first_name=f'G{i}', last_name='B', email=f'reg3_{i}@test.local', phone='+79990000000',
+                document_type='passport_rf', document_number=f'00{i}',
+            )
+            BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=(i == 0))
+
+        status_data = self._status()
+        self.assertTrue(status_data['ready_for_registration'])
+
+    def test_guest_data_matches_main_guest(self):
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='reg4@test.local', phone='+79990000000',
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertEqual(resp.data['guest_data'], resp.data['main_guest'])
+        self.assertEqual(resp.data['guest_data']['last_name'], 'B')
+
+
+class GuestExtendedFieldsTests(APITestCase):
+    """Новые поля Guest (для МВД): middle_name, date_of_birth, gender, citizenship, document_issue_date."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('guest_fields_owner', tariff=self.trial)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_create_guest_with_all_new_fields(self):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Иван', 'last_name': 'Петров', 'middle_name': 'Иванович',
+            'email': 'ivan@test.local', 'phone': '+79990000000',
+            'date_of_birth': '1990-05-20', 'gender': 'male', 'citizenship': 'Россия',
+            'document_type': 'passport_rf', 'document_number': '1234 567890',
+            'document_issue_date': '2015-01-10',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['middle_name'], 'Иванович')
+        self.assertEqual(resp.data['date_of_birth'], '1990-05-20')
+        self.assertEqual(resp.data['gender'], 'male')
+        self.assertEqual(resp.data['citizenship'], 'Россия')
+        self.assertEqual(resp.data['document_issue_date'], '2015-01-10')
+
+    def test_future_date_of_birth_rejected(self):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+79990000000',
+            'date_of_birth': '2100-01-01',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_future_document_issue_date_rejected(self):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'a@test.local', 'phone': '+79990000000',
+            'document_type': 'passport_rf', 'document_number': '123',
+            'document_issue_date': '2100-01-01',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_all_new_fields_optional(self):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'a2@test.local', 'phone': '+79990000000',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_garbage_phone_rejected(self):
+        resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'A', 'last_name': 'B', 'email': 'a3@test.local', 'phone': 'not-a-phone',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('phone', resp.data)

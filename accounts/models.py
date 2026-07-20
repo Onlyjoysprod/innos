@@ -10,6 +10,7 @@ from datetime import timedelta
 from core.constants import CURRENCY_CHOICES, LANGUAGE_CHOICES
 from core.tz import validate_timezone_name
 from core.utils import absolute_media_url
+from core.validators import validate_phone
 
 inn_validator = RegexValidator(
     regex=r'^\d{10}(\d{2})?$',
@@ -87,7 +88,9 @@ class User(AbstractUser):
     # (CustomTokenObtainPairSerializer резолвит email -> username).
     email = models.EmailField(unique=True, verbose_name='Email')
 
-    phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
+    phone = models.CharField(
+        max_length=20, blank=True, null=True, validators=[validate_phone], verbose_name='Телефон'
+    )
     company_name = models.CharField(max_length=255, blank=True, null=True, verbose_name='Название компании')
 
     role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='owner', verbose_name='Роль')

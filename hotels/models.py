@@ -8,6 +8,7 @@ from django.utils.translation import gettext_lazy as _
 from core.constants import INHERIT_FROM_OWNER_FIELDS, LANGUAGE_CHOICES, PROPERTY_TYPE_CHOICES
 from core.tz import validate_timezone_name
 from core.utils import absolute_media_url
+from core.validators import validate_phone
 
 User = get_user_model()
 
@@ -51,7 +52,9 @@ class Hotel(models.Model):
     )
 
     # Контакты и адрес
-    phone = models.CharField(max_length=20, blank=True, null=True, verbose_name='Телефон')
+    phone = models.CharField(
+        max_length=20, blank=True, null=True, validators=[validate_phone], verbose_name='Телефон'
+    )
     email = models.EmailField(blank=True, null=True, verbose_name='Email')
     country = models.CharField(max_length=100, verbose_name='Страна')
     postal_code = models.CharField(max_length=20, blank=True, null=True, verbose_name='Индекс')

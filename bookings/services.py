@@ -78,12 +78,21 @@ def get_cancellation_preview(booking) -> dict:
 
 def confirm_booking(booking):
     """
-    Переход pending/awaiting_payment → confirmed. Из любого другого статуса —
-    ошибка. awaiting_payment допущен, чтобы владелец мог подтвердить бронь
-    вручную, не дожидаясь оплаты через сервис (например, получил деньги
-    другим способом или решил подтвердить на доверии).
+    Переход pending → confirmed. Из любого другого статуса — ошибка.
+
+    awaiting_payment НЕ допущен: этот статус означает, что деньги обязаны
+    пройти через провайдера (rate_plan.guarantee_type=prepayment) — пока не
+    пришёл ответ провайдера (webhook: paid → confirmed автоматически,
+    failed/canceled → авто-отмена) или не истёк таймаут
+    (bookings.services.expire_unpaid_bookings), владелец не должен вручную
+    подтверждать такую бронь — иначе возможна гонка: платёж провайдера
+    может прийти уже после того, как владелец «подтвердил на доверии».
     """
-    if booking.status not in ('pending', 'awaiting_payment'):
+    if booking.status == 'awaiting_payment':
+        raise ValidationError({
+            'detail': _('Бронь ожидает ответа от платёжного провайдера — подтвердить вручную нельзя')
+        })
+    if booking.status != 'pending':
         raise ValidationError({
             'detail': _('Нельзя подтвердить бронь в статусе «%(status)s»') % {
                 'status': booking.get_status_display(),
@@ -97,9 +106,18 @@ def confirm_booking(booking):
 def cancel_booking(booking, reason='owner'):
     """
     Переход awaiting_payment/pending/confirmed → canceled. Из любого другого статуса — ошибка.
-    reason — Booking.CANCELLATION_REASON_CHOICES ('owner' по умолчанию —
-    ручная отмена владельцем/менеджером; 'expired' передаётся из
-    expire_unpaid_bookings при автоотмене по таймауту оплаты).
+    reason — Booking.CANCELLATION_REASON_CHOICES: 'owner' (по умолчанию,
+    ручная отмена владельцем/менеджером), 'expired' (expire_unpaid_bookings —
+    таймаут провайдера), 'payment_failed' (вебхук провайдера сообщил о
+    неуспехе платежа).
+
+    ВАЖНО: сам сервис не запрещает отмену из awaiting_payment — это статус
+    "ожидает ответа провайдера", и отменять его умеет только СИСТЕМА
+    (expire_unpaid_bookings/вебхук неуспеха), не владелец вручную — иначе
+    возможна гонка: платёж может успешно пройти уже после отмены. Запрет
+    именно на РУЧНУЮ (owner-инициированную) отмену — на уровне
+    BookingViewSet.cancel (там reason='owner' и статус awaiting_payment
+    отклоняются ДО вызова этой функции), а не здесь.
 
     Если бронь не ручная (is_manual=False) — сразу запускает автоматический
     возврат через существующую заглушку эквайринга (payments.handlers,

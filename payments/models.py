@@ -5,6 +5,7 @@ from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from core.constants import CURRENCY_CHOICES
+from core.validators import validate_phone
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -317,6 +318,7 @@ class Payment(models.Model):
         max_length=20,
         blank=True,
         null=True,
+        validators=[validate_phone],
         verbose_name='Телефон плательщика'
     )
 

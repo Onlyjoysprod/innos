@@ -39,8 +39,18 @@ PROPERTY_TYPE_CHOICES = [
 ]
 
 DOCUMENT_TYPE_CHOICES = [
-    ('passport', 'Паспорт'),
+    ('passport_rf', 'Паспорт гражданина РФ'),
+    ('foreign_passport_rf', 'Загранпаспорт РФ'),
+    ('foreign_passport', 'Паспорт иностранного гражданина'),
+    ('residence_permit', 'Вид на жительство (ВНЖ)'),
+    ('temporary_residence_permit', 'Разрешение на временное проживание (РВП)'),
     ('birth_certificate', 'Свидетельство о рождении'),
+    ('other', 'Иной документ'),
+]
+
+GENDER_CHOICES = [
+    ('male', 'Мужской'),
+    ('female', 'Женский'),
 ]
 
 # Способ оплаты РУЧНОЙ брони при создании (bookings.serializers.BookingSerializer,

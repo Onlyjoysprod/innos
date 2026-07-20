@@ -83,7 +83,7 @@ class BookingCapacityIntegrationTests(APITestCase):
     def _adult_guest(self, suffix=''):
         return Guest.objects.create(
             created_by=self.owner, first_name='A', last_name=f'B{suffix}',
-            email=f'a{suffix}@test.local', phone='+1',
+            email=f'a{suffix}@test.local', phone='+79990000000',
         )
 
     def test_owner_booking_rejected_when_exceeds_total_capacity(self):

@@ -89,12 +89,35 @@ class WidgetBookingFlowTests(APITestCase):
         self.assertIn('guest_access_token', resp.data)
         booking = Booking.objects.get(id=resp.data['id'])
         self.assertEqual(booking.source, 'widget')
-        self.assertEqual(booking.status, 'awaiting_payment')
+        # У тарифа guarantee_type=none (дефолт) — деньги через сервис не
+        # обязательны, бронь стартует как "ожидает подтверждения" (pending),
+        # не awaiting_payment. См. test_create_booking_with_prepayment_guarantee_...
+        self.assertEqual(booking.status, 'pending')
         self.assertEqual(booking.widget_id, self.widget.id)
         self.assertEqual(str(booking.total_price), '3000.00')
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(resp.data['booking_number'], booking.booking_number)
         self.assertRegex(booking.booking_number, r'^BK-\d{4}-\d{6}$')
+
+    def test_create_booking_with_prepayment_guarantee_starts_as_awaiting_payment(self):
+        unit2 = Unit.objects.create(hotel=self.hotel, name='Room 2', adult_capacity=2, is_active=True)
+        make_rate_plan_with_price(
+            self.owner, unit2, self.check_in, self.check_out, 1000,
+            available_booking_engine=True, guarantee_type='prepayment',
+            guarantee_prepayment_type='percent', guarantee_prepayment_percent_base='total',
+            guarantee_prepayment_percent=40,
+        )
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': unit2.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'guest_prepayment@test.local', 'phone': '+79990000002',
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertEqual(booking.status, 'awaiting_payment')
 
     def test_cannot_book_unavailable_dates(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={

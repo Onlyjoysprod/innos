@@ -46,7 +46,19 @@ def payment_webhook(request, provider_slug):
     payment.external_status = status
     if status == 'paid':
         payment.mark_as_paid()  # вызовет смену статуса и обновление баланса/бронирования
-    elif status in ['failed', 'canceled', 'refunded']:
+    elif status in ['failed', 'canceled']:
+        payment.status = status
+        payment.save()
+        # Бронь ждала именно этого платежа (awaiting_payment) — раз он не
+        # прошёл, освобождаем даты сразу, не дожидаясь TTL
+        # (expire_unpaid_bookings). Если бронь уже не в awaiting_payment
+        # (например, подтвердилась другим платежом) — не трогаем.
+        if payment.booking_id and payment.booking.status == 'awaiting_payment':
+            from bookings.services import cancel_booking
+            from bookings.notifications import notify_guest_booking_payment_failed
+            cancel_booking(payment.booking, reason='payment_failed')
+            notify_guest_booking_payment_failed(payment.booking)
+    elif status == 'refunded':
         payment.status = status
         payment.save()
     else:

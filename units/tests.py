@@ -166,7 +166,7 @@ class BookingOnUnitTests(APITestCase):
 
     def _create_booking(self, email='guest@test.local'):
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': email, 'phone': '+79990000000'
         }, format='json')
         guest_id = guest_resp.data['id']
         booking_resp = self.client.post('/api/v1/bookings/', data={
@@ -260,7 +260,7 @@ class UnitCheckinOptionsApiTests(APITestCase):
 
     def test_unavailable_when_departure_conflict(self):
         guest_resp = self.client.post('/api/v1/guests/', data={
-            'first_name': 'A', 'last_name': 'B', 'email': 'g@test.local', 'phone': '+1'
+            'first_name': 'A', 'last_name': 'B', 'email': 'g@test.local', 'phone': '+79990000000'
         }, format='json')
         self.client.post('/api/v1/bookings/', data={
             'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_resp.data['id']}],
