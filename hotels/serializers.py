@@ -1,6 +1,7 @@
 # hotels/serializers.py
 
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 from core.utils import absolute_media_url
 from .models import Hotel
 
@@ -40,7 +41,13 @@ class HotelSerializer(serializers.ModelSerializer):
         validate_child_age_settings(age_from, age_to)
         return data
 
-    def get_effective(self, obj) -> dict:
+    @extend_schema_field(inline_serializer('HotelEffective', {
+        'timezone': serializers.CharField(allow_null=True),
+        'language': serializers.CharField(allow_null=True),
+        'check_in_time': serializers.CharField(allow_null=True),
+        'check_out_time': serializers.CharField(allow_null=True),
+    }))
+    def get_effective(self, obj):
         from core.constants import INHERIT_FROM_OWNER_FIELDS
         return {field: obj.get_effective(field) for field in sorted(INHERIT_FROM_OWNER_FIELDS)}
 

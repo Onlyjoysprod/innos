@@ -89,10 +89,12 @@ class WidgetBookingFlowTests(APITestCase):
         self.assertIn('guest_access_token', resp.data)
         booking = Booking.objects.get(id=resp.data['id'])
         self.assertEqual(booking.source, 'widget')
-        self.assertEqual(booking.status, 'pending')
+        self.assertEqual(booking.status, 'awaiting_payment')
         self.assertEqual(booking.widget_id, self.widget.id)
         self.assertEqual(str(booking.total_price), '3000.00')
         self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(resp.data['booking_number'], booking.booking_number)
+        self.assertRegex(booking.booking_number, r'^BK-\d{4}-\d{6}$')
 
     def test_cannot_book_unavailable_dates(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={

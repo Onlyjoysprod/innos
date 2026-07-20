@@ -375,7 +375,7 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             guests_count=validated_data['guests_count'],
             total_price=total_price,
             source='widget',
-            status='pending',
+            status='awaiting_payment',
             guest_access_token=uuid.uuid4(),
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
@@ -412,7 +412,7 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = [
-            'id', 'guest_access_token', 'unit_name', 'check_in', 'check_out',
+            'id', 'booking_number', 'guest_access_token', 'unit_name', 'check_in', 'check_out',
             'guests_count', 'total_price', 'status', 'paid_amount', 'amount_due', 'created_at'
         ]
 

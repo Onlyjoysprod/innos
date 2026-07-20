@@ -794,6 +794,15 @@ def set_price_period(rate_plan_unit, start_date, end_date, price=None, child_pri
     создаёт новую строку для ровно [start_date, end_date] с переданной ценой.
     Каждое затронутое сохранение идёт через обычный RatePlanPeriod.save(),
     поэтому ensure_default_restrictions() срабатывает как обычно.
+
+    price=None — это "очистить цену на диапазон" (используется, например,
+    удалением цен в шахматке). Для price_mode=manual период с price=None
+    невалиден — RatePlanPeriod.clean() требует цену обязательной — поэтому
+    очистка не создаёт null-период, а просто освобождает диапазон:
+    пересекающиеся периоды всё равно обрезаются/удаляются как обычно, но
+    новая строка на [start_date, end_date] не создаётся вовсе (тот же
+    эффект для календаря/бронирования, что и null-период — "цены нет").
+    В этом случае возвращает None вместо созданного периода.
     """
     from django.db import transaction
 
@@ -823,6 +832,9 @@ def set_price_period(rate_plan_unit, start_date, end_date, price=None, child_pri
                 row.save()
             else:
                 row.delete()
+
+        if price is None:
+            return None
 
         return RatePlanPeriod.objects.create(
             rate_plan_unit=rate_plan_unit, start_date=start_date, end_date=end_date,

@@ -134,8 +134,13 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         request=inline_serializer('RatePlanSetPricesRequest', {
             'start_date': serializers.DateField(),
             'end_date': serializers.DateField(),
-            'price': serializers.DecimalField(max_digits=10, decimal_places=2),
-            'child_price': serializers.DecimalField(max_digits=10, decimal_places=2, required=False),
+            'price': serializers.DecimalField(
+                max_digits=10, decimal_places=2, required=False, allow_null=True,
+                help_text='null/не передано — очистить цену на диапазон (существующие периоды '
+                           'обрезаются/удаляются, новый не создаётся — та же семантика "не продаётся", '
+                           'что и при полном отсутствии периода; ответ в этом случае — пустой список)',
+            ),
+            'child_price': serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True),
             'unit_ids': serializers.ListField(child=serializers.IntegerField(), required=False),
         }),
         responses={201: RatePlanPeriodSerializer(many=True)},
@@ -143,10 +148,15 @@ class RatePlanViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], pagination_class=None)
     def set_prices(self, request, pk=None):
         """
-        Массово задать цену на период сразу для всех (или выбранных) единиц
-        тарифа — по одному вызову set_price_period() на каждый подключённый
-        RatePlanUnit, вместо N ручных запросов к /rate-plan-periods/.
-        Тело: {"start_date", "end_date", "price", "child_price"?, "unit_ids": [опционально]}.
+        Массово задать (или очистить) цену на период сразу для всех (или
+        выбранных) единиц тарифа — по одному вызову set_price_period() на
+        каждый подключённый RatePlanUnit, вместо N ручных запросов к
+        /rate-plan-periods/. Тело: {"start_date", "end_date", "price",
+        "child_price"?, "unit_ids": [опционально]}. price: null (или
+        отсутствует) — очистить цену на диапазон (set_price_period()
+        освобождает диапазон вместо создания периода — для
+        price_mode=manual период без цены невалиден); в ответе такие
+        юниты не попадают, при полной очистке ответ — пустой список.
         child_price имеет смысл только при use_child_pricing=True у тарифа.
         """
         rate_plan = self.get_object()
@@ -155,8 +165,8 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         price = request.data.get('price')
         child_price = request.data.get('child_price')
         unit_ids = request.data.get('unit_ids')
-        if not (start_date_str and end_date_str and price is not None):
-            raise ValidationError({'detail': _('Необходимо указать start_date, end_date и price')})
+        if not (start_date_str and end_date_str):
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
@@ -177,7 +187,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         from decimal import Decimal, InvalidOperation
         from .models import set_price_period
         try:
-            price = Decimal(str(price))
+            price = Decimal(str(price)) if price is not None else None
             child_price = Decimal(str(child_price)) if child_price is not None else None
         except InvalidOperation:
             raise ValidationError({'detail': _('price/child_price должны быть числом')})
@@ -185,6 +195,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         periods = [
             set_price_period(rpu, start_date, end_date, price=price, child_price=child_price) for rpu in rpu_qs
         ]
+        periods = [p for p in periods if p is not None]
         return Response(RatePlanPeriodSerializer(periods, many=True).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
@@ -306,6 +317,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
                                     'check_in': {'type': 'string', 'format': 'date'},
                                     'check_out': {'type': 'string', 'format': 'date'},
                                     'status': {'type': 'string'},
+                                    'amount_due': {'type': 'number'},
                                 },
                             },
                         },

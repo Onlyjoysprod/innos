@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from decimal import Decimal
 from django.db import models
@@ -6,6 +7,7 @@ from django.utils import timezone
 from core.constants import CURRENCY_CHOICES
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
 class PaymentProvider(models.Model):
@@ -48,6 +50,14 @@ class PaymentProvider(models.Model):
         decimal_places=2,
         default=0,
         verbose_name='Фиксированная комиссия (₽)'
+    )
+
+    payment_link_ttl_minutes = models.PositiveIntegerField(
+        default=30,
+        verbose_name='Срок жизни ссылки на оплату (минут)',
+        help_text='Неоплаченная бронь с этим провайдером автоматически отменяется, если с момента '
+                   'создания платежа (или брони, если платёж ещё не создан) прошло больше указанного '
+                   'времени — см. bookings.management.commands.expire_unpaid_bookings'
     )
 
     # Опционально: какой класс-обработчик использовать
@@ -154,6 +164,7 @@ class Payment(models.Model):
         ('paid', 'Оплачен'),
         ('failed', 'Ошибка'),
         ('canceled', 'Отменён'),
+        ('refund_pending', 'Возврат инициирован'),
         ('refunded', 'Возвращён'),
     ]
 
@@ -437,29 +448,67 @@ class Payment(models.Model):
         та же, что уже списывается при оплате через Payment.calculate_commission())
         не возвращается провайдером — удерживается из суммы возврата отдельно
         от штрафа и сохраняется в refund_provider_fee_amount для отчётности.
+
+        Статус сразу после инициации — refund_pending (сохраняется в БД до
+        обращения к провайдеру, а не только в памяти — реальный провайдер
+        может отвечать не мгновенно). Переход в refunded происходит, только
+        если handler.refund_payment() вернул success=True; иначе платёж
+        остаётся в refund_pending — для реального провайдера это значит
+        "возврат запрошен, ждём подтверждения" (пока обрабатывается только
+        синхронно, без вебхука — TestPaymentHandler всегда успешен, поэтому
+        промежуточное состояние в тестовом режиме практически не наблюдаемо).
+
+        Повторный вызов на платеже, уже находящемся в refund_pending (сеть
+        подвела в прошлый раз, провайдер явно отказал и т.п.), — штатный
+        способ повторить попытку: суммы возврата НЕ пересчитываются заново
+        (используются уже сохранённые refund_penalty_amount/
+        refund_provider_fee_amount/refund_amount), penalty_amount на этот
+        вызов игнорируется — иначе при штрафе, зависящем от текущего
+        момента (calculate_cancellation_penalty), повтор мог бы посчитать
+        другую сумму, чем была согласована и показана владельцу в превью.
+
+        Сетевой сбой/исключение при обращении к обработчику не пробрасывается
+        наружу — платёж остаётся в refund_pending, вызывающий код (например
+        cancel_booking() внутри запроса на отмену брони) не падает; ошибка
+        только логируется. Повторный вызов process_refund() на этом же
+        платеже (см. PaymentViewSet.refund) — штатный retry.
         """
         from decimal import Decimal
         from .handlers import get_handler
 
-        if penalty_amount is None:
-            penalty_amount = Decimal('0')
-            if self.booking_id:
-                from bookings.utils import calculate_cancellation_penalty
-                penalty_amount = min(calculate_cancellation_penalty(self.booking), self.amount)
+        if self.status != 'refund_pending':
+            if penalty_amount is None:
+                penalty_amount = Decimal('0')
+                if self.booking_id:
+                    from bookings.utils import calculate_cancellation_penalty
+                    penalty_amount = min(calculate_cancellation_penalty(self.booking), self.amount)
 
-        provider_fee_amount = Decimal('0')
-        if self.provider_id:
-            provider_fee_amount = self.amount * (self.provider.commission_percent / 100) + self.provider.commission_fixed
-        # Штраф + комиссия эквайринга вместе не могут превышать сумму платежа.
-        provider_fee_amount = min(provider_fee_amount, max(self.amount - penalty_amount, Decimal('0')))
+            provider_fee_amount = Decimal('0')
+            if self.provider_id:
+                provider_fee_amount = (
+                    self.amount * (self.provider.commission_percent / 100) + self.provider.commission_fixed
+                )
+            # Штраф + комиссия эквайринга вместе не могут превышать сумму платежа.
+            provider_fee_amount = min(provider_fee_amount, max(self.amount - penalty_amount, Decimal('0')))
 
-        self.refund_penalty_amount = penalty_amount
-        self.refund_provider_fee_amount = provider_fee_amount
-        self.refund_amount = max(self.amount - penalty_amount - provider_fee_amount, Decimal('0'))
+            self.refund_penalty_amount = penalty_amount
+            self.refund_provider_fee_amount = provider_fee_amount
+            self.refund_amount = max(self.amount - penalty_amount - provider_fee_amount, Decimal('0'))
+            self.status = 'refund_pending'
+            self.save()
 
-        get_handler(self.provider).refund_payment(self)
-        self.status = 'refunded'
-        self.save()
+        try:
+            result = get_handler(self.provider).refund_payment(self) or {}
+        except Exception:
+            logger.exception(
+                'Не удалось выполнить возврат платежа #%s через провайдера — платёж остаётся в refund_pending',
+                self.id,
+            )
+            return
+
+        if result.get('success'):
+            self.status = 'refunded'
+            self.save()
 
     def _activate_subscription(self):
         """Продлевает подписку пользователя на срок оплаченного тарифа"""
@@ -509,11 +558,13 @@ class Payment(models.Model):
         )
 
     def _process_booking_payment(self):
-        """Обработка оплаты бронирования"""
-        if self.booking:
-            # Обновляем статус бронирования
-            if self.payment_type == 'full':
-                self.booking.status = 'confirmed'
-            elif self.payment_type == 'deposit':
-                self.booking.status = 'pending'
+        """
+        Обработка оплаты бронирования — успешный платёж через сервис (полная
+        оплата ИЛИ депозит) подтверждает бронь. Депозит — это гарантия по
+        тарифу (RatePlan.guarantee_type=prepayment), её оплата и есть момент
+        подтверждения; остаток до заселения виден отдельно через
+        booking.get_amount_due(), без отдельного статуса.
+        """
+        if self.booking and self.payment_type in ('full', 'deposit'):
+            self.booking.status = 'confirmed'
             self.booking.save()

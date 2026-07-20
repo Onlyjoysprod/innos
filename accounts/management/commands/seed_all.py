@@ -152,6 +152,7 @@ class Command(BaseCommand):
                 'slug': 'stripe',
                 'commission_percent': 2.9,
                 'commission_fixed': 0.30,
+                'payment_link_ttl_minutes': 30,
                 'config': {
                     'api_key': 'sk_test_xxx',
                     'publishable_key': 'pk_test_xxx',

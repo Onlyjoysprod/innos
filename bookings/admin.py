@@ -46,7 +46,7 @@ class GuestAdmin(admin.ModelAdmin):
 @admin.register(Booking)
 class BookingAdmin(admin.ModelAdmin):
     list_display = [
-        'id', 'get_bookable', 'get_owner', 'guest', 'check_in', 'check_out',
+        'id', 'booking_number', 'get_bookable', 'get_owner', 'guest', 'check_in', 'check_out',
         'guests_count', 'total_price', 'is_manual', 'source', 'colored_status', 'created_at'
     ]
     list_filter = [
@@ -54,25 +54,27 @@ class BookingAdmin(admin.ModelAdmin):
         BookingOwnerFilter, BookingUnitFilter,
     ]
     search_fields = [
-        'unit__name', 'unit__hotel__name',
+        'booking_number', 'unit__name', 'unit__hotel__name',
         'guest__first_name', 'guest__last_name', 'guest__email',
         'comment'
     ]
     list_display_links = ['id']
-    readonly_fields = ['total_price', 'actual_check_in_at', 'actual_check_out_at', 'created_at', 'updated_at']
+    readonly_fields = [
+        'booking_number', 'total_price', 'actual_check_in_at', 'actual_check_out_at', 'created_at', 'updated_at'
+    ]
     ordering = ['-created_at']
     inlines = [BookingGuestInline, BookingServiceInline]
     autocomplete_fields = ['guest', 'unit']
 
     fieldsets = (
         ('Бронирование', {
-            'fields': ('unit', 'guest', 'check_in', 'check_out', 'guests_count', 'source', 'is_manual')
+            'fields': ('booking_number', 'unit', 'guest', 'check_in', 'check_out', 'guests_count', 'source', 'is_manual')
         }),
         ('Финансы', {
             'fields': ('total_price',)
         }),
         ('Статус', {
-            'fields': ('status', 'actual_check_in_at', 'actual_check_out_at', 'comment')
+            'fields': ('status', 'cancellation_reason', 'actual_check_in_at', 'actual_check_out_at', 'comment')
         }),
         ('Системная информация', {
             'fields': ('created_at', 'updated_at'),
@@ -120,7 +122,7 @@ class BookingAdmin(admin.ModelAdmin):
     confirm_bookings.short_description = 'Подтвердить выбранные бронирования'
 
     def cancel_bookings(self, request, queryset):
-        updated = queryset.update(status='canceled')
+        updated = queryset.update(status='canceled', cancellation_reason='owner')
         self.message_user(request, f'{updated} бронирований отменено.')
 
     cancel_bookings.short_description = 'Отменить выбранные бронирования'

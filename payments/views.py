@@ -106,10 +106,16 @@ class PaymentViewSet(viewsets.ModelViewSet):
         семантически сложнее (нужно ли отзывать уже выданные дни доступа?)
         и не входил в исходный запрос, поэтому явно отклоняется, а не
         обрабатывается молча неправильно.
+
+        status=refund_pending тоже допустим — это повторная попытка после
+        того, как предыдущий вызов не получил success от обработчика (сеть
+        подвела/провайдер отказал) — см. Payment.process_refund().
         """
         payment = self.get_object()
-        if payment.status != 'paid':
-            raise ValidationError({'detail': _('Вернуть можно только оплаченный платёж')})
+        if payment.status not in ('paid', 'refund_pending'):
+            raise ValidationError({
+                'detail': _('Вернуть можно только оплаченный платёж или повторить незавершённый возврат')
+            })
         if payment.payment_type not in ['deposit', 'full']:
             raise ValidationError({'detail': _('Возврат пока поддерживается только для оплаты бронирования')})
 

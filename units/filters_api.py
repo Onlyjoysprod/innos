@@ -66,7 +66,7 @@ class UnitFilter(filters.FilterSet):
 
         overlapping_bookings = Booking.objects.filter(
             unit=OuterRef('pk'),
-            status__in=['pending', 'confirmed', 'completed'],
+            status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
             check_in__lt=end_date,
             check_out__gt=start_date
         )

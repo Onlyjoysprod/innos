@@ -1,6 +1,9 @@
+import random
+
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from core.constants import DOCUMENT_TYPE_CHOICES
 
@@ -52,6 +55,7 @@ class Guest(models.Model):
 
 class Booking(models.Model):
     STATUS_CHOICES = [
+        ('awaiting_payment', 'Ожидает оплату'),
         ('pending', 'Ожидает подтверждения'),
         ('confirmed', 'Подтверждено'),
         ('canceled', 'Отменено'),
@@ -63,6 +67,13 @@ class Booking(models.Model):
         ('channel', 'Внешний канал продаж'),
     ]
 
+    booking_number = models.CharField(
+        max_length=20, unique=True, editable=False, blank=True, db_index=True,
+        verbose_name='Номер брони',
+        help_text='Формат BK-<год>-<6 случайных цифр>, генерируется автоматически при создании. '
+                   'Случайный (не порядковый) специально — чтобы не выдавать реальный объём '
+                   'бронирований по номеру, показанному гостю.'
+    )
     source = models.CharField(
         max_length=10, choices=SOURCE_CHOICES, default='owner', verbose_name='Источник брони'
     )
@@ -138,6 +149,16 @@ class Booking(models.Model):
         help_text='Через какой конкретно виджет создана бронь (только для source=widget)'
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='Статус')
+    CANCELLATION_REASON_CHOICES = [
+        ('owner', 'Отменено владельцем/менеджером'),
+        ('expired', 'Автоматически — не оплачено в срок'),
+    ]
+    cancellation_reason = models.CharField(
+        max_length=20, choices=CANCELLATION_REASON_CHOICES, null=True, blank=True,
+        verbose_name='Причина отмены',
+        help_text='Заполняется только при status=canceled — вручную владельцем/менеджером или '
+                   'автоматически по таймауту оплаты (bookings.services.expire_unpaid_bookings)'
+    )
     actual_check_in_at = models.DateTimeField(
         null=True, blank=True, verbose_name='Фактическое время заезда',
         help_text='Проставляется через POST /bookings/{id}/check_in/ — отметка ресепшена, '
@@ -164,7 +185,7 @@ class Booking(models.Model):
         ]
 
     def __str__(self):
-        return f"Бронь #{self.id} - {self.unit.name}"
+        return f"Бронь {self.booking_number or f'#{self.id}'} - {self.unit.name}"
 
     def clean(self):
         """
@@ -175,6 +196,18 @@ class Booking(models.Model):
         страховка на уровне модели: тот же чек уже есть в
         BookingSerializer.validate(), но здесь он защищает и прямое создание
         через ORM/admin/сид-скрипты, минуя API.
+
+        Проверка покрытия ценой — только при СОЗДАНИИ (self.pk is None), не
+        при каждом save() существующей брони. save() вызывает full_clean()
+        безусловно, а брони меняют статус многократно после создания
+        (confirm/cancel/check_in/check_out/add_guest и т.п.) — если бы
+        проверка выполнялась и здесь, удаление/изменение цен в тарифе ПОСЛЕ
+        создания брони (например, очистка цен в шахматке) сделало бы такую
+        бронь навечно неотменяемой/неподтверждаемой: любой следующий save()
+        падал бы с "не продаётся по тарифу", хотя на момент создания всё
+        было корректно. Для изменения самих дат/юнита/тарифа на
+        существующей броне (resize) актуальность покрытия ценой всё равно
+        проверяется — но на уровне BookingSerializer.validate(), а не здесь.
 
         Для ручных броней (is_manual=True) правило не действует — там гость
         платит владельцу напрямую по своей, не обязательно совпадающей с
@@ -200,7 +233,7 @@ class Booking(models.Model):
             return
         if not self.rate_plan_id:
             raise ValidationError({'rate_plan': _('Для обычной брони нужно выбрать тарифный план')})
-        if self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
+        if self.pk is None and self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
             from .utils import find_unavailable_dates
             unavailable = find_unavailable_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
             if unavailable:
@@ -214,7 +247,23 @@ class Booking(models.Model):
                     }
                 )
 
+    @staticmethod
+    def generate_booking_number():
+        """
+        Случайный (не порядковый) 6-значный номер в пределах текущего года —
+        пространство 10**6 значений в год, коллизии маловероятны, но не
+        исключены, поэтому с повторной попыткой при совпадении.
+        """
+        year = timezone.now().year
+        for _ in range(20):
+            candidate = f'BK-{year}-{random.randint(0, 999999):06d}'
+            if not Booking.objects.filter(booking_number=candidate).exists():
+                return candidate
+        raise RuntimeError('Не удалось сгенерировать уникальный номер брони')
+
     def save(self, *args, **kwargs):
+        if not self.booking_number:
+            self.booking_number = self.generate_booking_number()
         self.full_clean()
         if not self.total_price:
             self.total_price = self.calculate_total_price()

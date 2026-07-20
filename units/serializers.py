@@ -1,6 +1,7 @@
 # units/serializers.py
 
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 from core.permissions import get_effective_owner
 from core.utils import absolute_media_url
 from hotels.models import Hotel
@@ -72,7 +73,25 @@ class UnitSerializer(serializers.ModelSerializer):
         validate_child_age_settings(age_from, age_to)
         return data
 
-    def get_effective(self, obj) -> dict:
+    @extend_schema_field(inline_serializer('UnitEffective', {
+        'star_rating': serializers.IntegerField(allow_null=True),
+        'timezone': serializers.CharField(allow_null=True),
+        'check_in_time': serializers.CharField(allow_null=True),
+        'check_out_time': serializers.CharField(allow_null=True),
+        'language': serializers.CharField(allow_null=True),
+        'website': serializers.CharField(allow_null=True),
+        'phone': serializers.CharField(allow_null=True),
+        'email': serializers.CharField(allow_null=True),
+        'country': serializers.CharField(allow_null=True),
+        'postal_code': serializers.CharField(allow_null=True),
+        'city': serializers.CharField(allow_null=True),
+        'address': serializers.CharField(allow_null=True),
+        'city_latin': serializers.CharField(allow_null=True),
+        'address_latin': serializers.CharField(allow_null=True),
+        'latitude': serializers.CharField(allow_null=True),
+        'longitude': serializers.CharField(allow_null=True),
+    }))
+    def get_effective(self, obj):
         return {field: obj.get_effective(field) for field in Unit.OVERRIDE_FIELDS}
 
     def get_main_image(self, obj) -> str | None:

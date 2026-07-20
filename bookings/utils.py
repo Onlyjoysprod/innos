@@ -262,7 +262,7 @@ def is_early_checkin_allowed(rate_plan, unit, check_in_date, exclude_booking=Non
         return False
 
     conflicting_departures = Booking.objects.filter(
-        unit=unit, status__in=['pending', 'confirmed'], check_out=check_in_date
+        unit=unit, status__in=['awaiting_payment', 'pending', 'confirmed'], check_out=check_in_date
     )
     if exclude_booking:
         conflicting_departures = conflicting_departures.exclude(id=exclude_booking.id)
@@ -291,7 +291,7 @@ def is_late_checkout_allowed(rate_plan, unit, check_out_date, exclude_booking=No
         return False
 
     conflicting_arrivals = Booking.objects.filter(
-        unit=unit, status__in=['pending', 'confirmed'], check_in=check_out_date
+        unit=unit, status__in=['awaiting_payment', 'pending', 'confirmed'], check_in=check_out_date
     )
     if exclude_booking:
         conflicting_arrivals = conflicting_arrivals.exclude(id=exclude_booking.id)
@@ -423,7 +423,7 @@ def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):
     """
     bookings = Booking.objects.filter(
         unit=bookable,
-        status__in=['pending', 'confirmed'],
+        status__in=['awaiting_payment', 'pending', 'confirmed'],
         check_in__lt=check_out,
         check_out__gt=check_in
     )
@@ -500,40 +500,110 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
 
     Возвращает {unit_id: {date_iso: booking_info}} — только даты, где юнит
     занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
-    {"booking_id", "guest_name", "check_in", "check_out", "status"}.
+    {"booking_id", "guest_name", "check_in", "check_out", "status", "amount_due"}.
     guest_name берётся так же, как BookingSerializer.get_main_guest()
-    (основной гость через booking_guests.filter(is_main=True)), но одним
-    batch-запросом на все брони диапазона сразу.
+    (основной гость через booking_guests.filter(is_main=True)), amount_due —
+    как Booking.get_amount_due() (total_price минус paid_amount, не меньше
+    0), но одним batch-запросом на все брони диапазона сразу, а не по
+    вызову метода на каждую бронь отдельно — чтобы фон ячейки в "шахматке"
+    дэшборда можно было красить по факту оплаты (полностью/есть долг), как
+    уже делает попап с полным Booking, без N+1 по бронированиям.
     """
+    from payments.models import Payment
+
     unit_ids = list(unit_ids)
     if not unit_ids:
         return {}
 
     bookings = list(Booking.objects.filter(
-        unit_id__in=unit_ids, status__in=['pending', 'confirmed', 'completed'],
+        unit_id__in=unit_ids, status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
         check_in__lte=end_date, check_out__gt=start_date,
     ))
     if not bookings:
         return {}
 
+    booking_ids = [b.id for b in bookings]
+
     guest_name_by_booking = {}
     for bg in BookingGuest.objects.filter(
-        booking_id__in=[b.id for b in bookings], is_main=True
+        booking_id__in=booking_ids, is_main=True
     ).select_related('guest'):
         guest_name_by_booking[bg.booking_id] = bg.guest.get_full_name() if bg.guest_id else None
 
+    from django.db.models import Sum
+    paid_by_booking = {
+        row['booking_id']: row['total'] for row in
+        Payment.objects.filter(
+            booking_id__in=booking_ids, status='paid', payment_type__in=['deposit', 'full', 'manual'],
+        ).values('booking_id').annotate(total=Sum('amount'))
+    }
+
     result = {}
     for booking in bookings:
+        paid_amount = paid_by_booking.get(booking.id) or Decimal('0')
         info = {
             'booking_id': booking.id,
             'guest_name': guest_name_by_booking.get(booking.id),
             'check_in': booking.check_in.isoformat(),
             'check_out': booking.check_out.isoformat(),
             'status': booking.status,
+            'amount_due': max(booking.total_price - paid_amount, Decimal('0')),
         }
         current = max(booking.check_in, start_date)
         last_day = min(booking.check_out - timedelta(days=1), end_date)
         while current <= last_day:
             result.setdefault(booking.unit_id, {})[current.isoformat()] = info
             current += timedelta(days=1)
+    return result
+
+
+def get_pricing_availability_by_unit(unit_ids, start_date, end_date):
+    """
+    Для каждого юнита и даты — доступен ли он к продаже хоть по одному из
+    привязанных тарифов (RatePlanUnit — юнит может быть подключён к
+    нескольким сразу): есть проставленная цена И sales_closed=False.
+    Возвращает {unit_id: {date_iso: bool}}, плотная сетка на весь диапазон
+    [start_date, end_date] (обе даты включительно).
+
+    Батчится не по юниту, а по тарифу — тарифов у аккаунта обычно намного
+    меньше, чем юнитов, а RatePlan.get_calendar_bulk() уже сам батчит расчёт
+    цены/ограничений по всем переданным юнитам одним проходом. На каждый
+    тариф, привязанный хоть к одному из unit_ids, — один вызов
+    get_calendar_bulk (для его собственных привязанных юнитов), результаты
+    по датам объединяются через OR.
+    """
+    from rateplans.models import RatePlan, RatePlanUnit
+    from units.models import Unit
+
+    unit_ids = list(unit_ids)
+    if not unit_ids:
+        return {}
+
+    all_dates = []
+    current = start_date
+    while current <= end_date:
+        all_dates.append(current.isoformat())
+        current += timedelta(days=1)
+
+    result = {uid: {date_iso: False for date_iso in all_dates} for uid in unit_ids}
+
+    units_by_id = {u.id: u for u in Unit.objects.filter(id__in=unit_ids)}
+    rate_plan_ids = RatePlanUnit.objects.filter(unit_id__in=unit_ids).values_list(
+        'rate_plan_id', flat=True
+    ).distinct()
+
+    for rate_plan in RatePlan.objects.filter(id__in=rate_plan_ids, is_active=True):
+        attached_unit_ids = RatePlanUnit.objects.filter(
+            rate_plan=rate_plan, unit_id__in=unit_ids
+        ).values_list('unit_id', flat=True)
+        relevant_units = [units_by_id[uid] for uid in attached_unit_ids]
+        if not relevant_units:
+            continue
+
+        calendar = rate_plan.get_calendar_bulk(relevant_units, start_date, end_date)
+        for unit_id, days in calendar.items():
+            for date_iso, day in days.items():
+                if day['price'] is not None and not day['sales_closed']:
+                    result[unit_id][date_iso] = True
+
     return result

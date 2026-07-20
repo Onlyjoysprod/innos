@@ -17,7 +17,7 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            'id', 'username', 'email', 'phone', 'company_name', 'role', 'is_superuser', 'tariff',
+            'id', 'username', 'first_name', 'last_name', 'email', 'phone', 'company_name', 'role', 'is_superuser', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
             'avatar_url', 'balance', 'public_key', 'created_at',
             'child_price_age_from', 'child_price_age_to',

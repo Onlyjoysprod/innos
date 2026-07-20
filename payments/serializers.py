@@ -12,7 +12,7 @@ class PaymentProviderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PaymentProvider
         fields = ['id', 'name', 'slug', 'is_active', 'is_default',
-                  'commission_percent', 'commission_fixed', 'handler_class']
+                  'commission_percent', 'commission_fixed', 'handler_class', 'payment_link_ttl_minutes']
 
 
 class PaymentSerializer(serializers.ModelSerializer):

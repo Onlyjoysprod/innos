@@ -4,6 +4,37 @@ from django.contrib import admin
 from .models import PaymentProvider, Payment, PlatformCommission
 
 
+@admin.register(PaymentProvider)
+class PaymentProviderAdmin(admin.ModelAdmin):
+    list_display = [
+        'name', 'slug', 'is_active', 'is_default',
+        'commission_percent', 'commission_fixed', 'payment_link_ttl_minutes', 'created_at'
+    ]
+    list_filter = ['is_active', 'is_default']
+    search_fields = ['name', 'slug']
+    list_display_links = ['name']
+    readonly_fields = ['created_at', 'updated_at']
+
+    fieldsets = (
+        ('Основная информация', {
+            'fields': ('name', 'slug', 'handler_class', 'config')
+        }),
+        ('Комиссия', {
+            'fields': ('commission_percent', 'commission_fixed')
+        }),
+        ('Оплата', {
+            'fields': ('payment_link_ttl_minutes',)
+        }),
+        ('Статус', {
+            'fields': ('is_active', 'is_default')
+        }),
+        ('Системная информация', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
 @admin.register(PlatformCommission)
 class PlatformCommissionAdmin(admin.ModelAdmin):
     list_display = [

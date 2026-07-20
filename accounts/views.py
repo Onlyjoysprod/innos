@@ -11,7 +11,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 
-from rest_framework import viewsets, status, generics, permissions
+from rest_framework import viewsets, status, generics, permissions, serializers
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
@@ -23,10 +23,11 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema, inline_serializer
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle
 from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
+from uploads.serializers import UploadSerializer
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
@@ -134,6 +135,7 @@ class UserViewSet(viewsets.ModelViewSet):
             })
         instance.delete()
 
+    @extend_schema(request=UserProfileUpdateSerializer, responses={200: UserProfileUpdateSerializer})
     @action(detail=False, methods=['put', 'patch'], url_path='me/update')
     def update_profile(self, request):
         """
@@ -145,6 +147,14 @@ class UserViewSet(viewsets.ModelViewSet):
         serializer.save()
         return Response(serializer.data)
 
+    @extend_schema(
+        methods=['POST'],
+        request={'multipart/form-data': inline_serializer('AvatarUploadRequest', {
+            'file': serializers.FileField(),
+        })},
+        responses={201: UploadSerializer},
+    )
+    @extend_schema(methods=['DELETE'], request=None, responses={204: None})
     @action(detail=False, methods=['post', 'delete'], url_path='me/avatar')
     def avatar(self, request):
         """
@@ -153,7 +163,6 @@ class UserViewSet(viewsets.ModelViewSet):
         максимум один на пользователя — новый файл заменяет старый.
         """
         from uploads.models import Upload
-        from uploads.serializers import UploadSerializer
 
         user = request.user
         if request.method == 'DELETE':
@@ -174,6 +183,10 @@ class UserViewSet(viewsets.ModelViewSet):
 
         return Response(UploadSerializer(upload).data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=ChangePasswordSerializer,
+        responses={200: inline_serializer('ChangePasswordResponse', {'detail': serializers.CharField()})},
+    )
     @action(detail=False, methods=['post'], url_path='me/change-password')
     def change_password(self, request):
         """

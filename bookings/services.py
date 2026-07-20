@@ -3,10 +3,13 @@
 Смена статуса брони (подтверждение/отмена) и всё, что связано с расчётом
 возврата при отмене — по аналогии с payments/services.py.
 """
+from datetime import timedelta
 from decimal import Decimal
 
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
+
+from .models import Booking
 
 
 def get_cancellation_preview(booking) -> dict:
@@ -74,8 +77,13 @@ def get_cancellation_preview(booking) -> dict:
 
 
 def confirm_booking(booking):
-    """Переход pending → confirmed. Из любого другого статуса — ошибка."""
-    if booking.status != 'pending':
+    """
+    Переход pending/awaiting_payment → confirmed. Из любого другого статуса —
+    ошибка. awaiting_payment допущен, чтобы владелец мог подтвердить бронь
+    вручную, не дожидаясь оплаты через сервис (например, получил деньги
+    другим способом или решил подтвердить на доверии).
+    """
+    if booking.status not in ('pending', 'awaiting_payment'):
         raise ValidationError({
             'detail': _('Нельзя подтвердить бронь в статусе «%(status)s»') % {
                 'status': booking.get_status_display(),
@@ -86,9 +94,12 @@ def confirm_booking(booking):
     return booking
 
 
-def cancel_booking(booking):
+def cancel_booking(booking, reason='owner'):
     """
-    Переход pending/confirmed → canceled. Из любого другого статуса — ошибка.
+    Переход awaiting_payment/pending/confirmed → canceled. Из любого другого статуса — ошибка.
+    reason — Booking.CANCELLATION_REASON_CHOICES ('owner' по умолчанию —
+    ручная отмена владельцем/менеджером; 'expired' передаётся из
+    expire_unpaid_bookings при автоотмене по таймауту оплаты).
 
     Если бронь не ручная (is_manual=False) — сразу запускает автоматический
     возврат через существующую заглушку эквайринга (payments.handlers,
@@ -99,7 +110,7 @@ def cancel_booking(booking):
 
     Возвращает (booking, preview, refunded_payments).
     """
-    if booking.status not in ('pending', 'confirmed'):
+    if booking.status not in ('awaiting_payment', 'pending', 'confirmed'):
         raise ValidationError({
             'detail': _('Нельзя отменить бронь в статусе «%(status)s»') % {
                 'status': booking.get_status_display(),
@@ -109,6 +120,7 @@ def cancel_booking(booking):
     preview = get_cancellation_preview(booking)
 
     booking.status = 'canceled'
+    booking.cancellation_reason = reason
     booking.save()
 
     refunded_payments = []
@@ -116,6 +128,62 @@ def cancel_booking(booking):
         refunded_payments = _refund_platform_payments(booking, preview['penalty_on_platform'])
 
     return booking, preview, refunded_payments
+
+
+def expire_unpaid_bookings(now=None):
+    """
+    Отменяет awaiting_payment брони, для которых истёк таймаут оплаты —
+    PaymentProvider.payment_link_ttl_minutes у провайдера последнего
+    незавершённого платежа брони (Payment.status in created/pending), либо,
+    если платёж ещё не создавался вовсе (гость не дошёл даже до шага
+    оплаты), — у активного провайдера по умолчанию, отсчитывая от
+    booking.created_at. Если нет ни платежа, ни дефолтного провайдера —
+    бронь не трогаем (не знаем таймаут).
+
+    Отмена идёт через cancel_booking(reason='expired') — тот же путь, что и
+    ручная отмена (авто-возврат уже внесённой частичной оплаты, если она
+    всё же есть). Зависшие Payment(created/pending) по отменённой брони
+    переводятся в status=canceled, чтобы не мешать повторной попытке
+    оплаты, если бронь будет создана заново. Гостю отправляется письмо.
+
+    Возвращает список отменённых броней.
+    """
+    from django.utils import timezone
+    from payments.models import Payment, PaymentProvider
+    from .notifications import notify_guest_booking_payment_expired
+
+    now = now or timezone.now()
+    default_provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
+
+    expired = []
+    candidates = Booking.objects.filter(status='awaiting_payment').prefetch_related('payments__provider')
+    for booking in candidates:
+        pending_payments = [
+            p for p in booking.payments.all()
+            if p.payment_type in ('deposit', 'full') and p.status in ('created', 'pending')
+        ]
+        latest_payment = max(pending_payments, key=lambda p: p.created_at, default=None)
+
+        if latest_payment and latest_payment.provider_id:
+            ttl_minutes = latest_payment.provider.payment_link_ttl_minutes
+            reference = latest_payment.created_at
+        elif default_provider:
+            ttl_minutes = default_provider.payment_link_ttl_minutes
+            reference = booking.created_at
+        else:
+            continue
+
+        if now < reference + timedelta(minutes=ttl_minutes):
+            continue
+
+        cancel_booking(booking, reason='expired')
+        for payment in pending_payments:
+            payment.status = 'canceled'
+            payment.save(update_fields=['status'])
+        notify_guest_booking_payment_expired(booking)
+        expired.append(booking)
+
+    return expired
 
 
 def _refund_platform_payments(booking, penalty_on_platform):

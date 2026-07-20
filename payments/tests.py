@@ -378,6 +378,27 @@ class RefundTests(APITestCase):
         self.assertEqual(float(resp.data['refund_penalty_amount']), 0.0)
         self.assertEqual(float(resp.data['refund_amount']), 3000.0)
 
+    def test_stuck_refund_pending_payment_can_be_retried_via_action(self):
+        from unittest.mock import patch
+
+        payment = self._payment(amount=3000)
+        payment.refresh_from_db()  # provider.commission_percent как Decimal, а не «сырой» int из setUp
+        with patch('payments.handlers.get_handler') as mock_get_handler:
+            mock_get_handler.return_value.refund_payment.return_value = {'success': False}
+            payment.process_refund()
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refund_pending')
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+        # Сумма возврата, посчитанная при первой (неудачной) попытке, не пересчитывается заново.
+        self.assertEqual(float(resp.data['refund_amount']), 3000.0)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refunded')
+
 
 class BookingPaidAmountTests(APITestCase):
     """Booking.get_paid_amount()/get_amount_due() — сколько оплачено и сколько осталось."""
@@ -684,6 +705,69 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         payment.process_refund(penalty_amount=Decimal('100'))
         self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))  # штраф уже съел всё
         self.assertEqual(payment.refund_amount, Decimal('0'))
+
+    def test_successful_handler_transitions_to_refunded(self):
+        """TestPaymentHandler (handler_class='') всегда success=True — минуя refund_pending за один вызов."""
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund(penalty_amount=Decimal('0'))
+        self.assertEqual(payment.status, 'refunded')
+
+    def test_failed_handler_leaves_payment_in_refund_pending(self):
+        """handler.refund_payment() вернул success=False — статус остаётся refund_pending, не refunded."""
+        from unittest.mock import patch
+
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        with patch('payments.handlers.get_handler') as mock_get_handler:
+            mock_get_handler.return_value.refund_payment.return_value = {'success': False}
+            payment.process_refund(penalty_amount=Decimal('0'))
+
+        self.assertEqual(payment.status, 'refund_pending')
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refund_pending')
+        # Суммы возврата уже посчитаны и сохранены — не ждут повторной инициации.
+        self.assertEqual(payment.refund_amount, Decimal('3920'))
+
+    def test_handler_exception_does_not_propagate_leaves_refund_pending(self):
+        """Сетевой сбой/исключение при обращении к обработчику — платёж остаётся refund_pending,
+        process_refund() не роняет вызывающий код (например cancel_booking())."""
+        from unittest.mock import patch
+
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        with patch('payments.handlers.get_handler') as mock_get_handler:
+            mock_get_handler.return_value.refund_payment.side_effect = ConnectionError('timeout')
+            payment.process_refund(penalty_amount=Decimal('0'))  # не должно поднять исключение
+
+        self.assertEqual(payment.status, 'refund_pending')
+        self.assertEqual(payment.refund_amount, Decimal('3920'))
+
+    def test_retry_reuses_stored_amounts_ignores_new_penalty_amount(self):
+        """Повторный вызов на уже refund_pending платеже игнорирует переданный penalty_amount —
+        использует то, что было посчитано и показано владельцу при первой попытке."""
+        from unittest.mock import patch
+
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+        )
+        with patch('payments.handlers.get_handler') as mock_get_handler:
+            mock_get_handler.return_value.refund_payment.return_value = {'success': False}
+            payment.process_refund(penalty_amount=Decimal('1000'))
+        self.assertEqual(payment.refund_amount, Decimal('3000'))
+
+        # Другой penalty_amount при повторе — игнорируется, старая сумма остаётся в силе.
+        payment.process_refund(penalty_amount=Decimal('4000'))
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(payment.refund_amount, Decimal('3000'))
+        self.assertEqual(payment.refund_penalty_amount, Decimal('1000'))
 
 
 class PaymentCreateSerializerManualBookingGuardTests(APITestCase):

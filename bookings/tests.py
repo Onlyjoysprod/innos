@@ -1,6 +1,8 @@
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
+from django.core import mail
 from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APITestCase
@@ -700,6 +702,85 @@ class BookingStateMachineTests(APITestCase):
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
         self.assertEqual(resp.status_code, 400)
 
+    def test_confirm_from_awaiting_payment_succeeds(self):
+        self.booking.status = 'awaiting_payment'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')
+
+    def test_cancel_from_awaiting_payment_succeeds(self):
+        self.booking.status = 'awaiting_payment'
+        self.booking.save()
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'canceled')
+
+
+class BookingAwaitingPaymentStatusTests(APITestCase):
+    """
+    Разделение pending/awaiting_payment: обычная бронь (is_manual=False)
+    гейтится оплатой через сервис — стартует как awaiting_payment, и любой
+    успешный платёж (deposit ИЛИ full) сразу подтверждает её (confirmed).
+    Ручная бронь (деньги получены мимо сервиса) стартует как pending и
+    ждёт подтверждения владельцем — платёж через сервис к ней не относится.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('awaiting_payment_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_regular_booking_starts_as_awaiting_payment(self):
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp@test.local', 'phone': '+1'
+        }, format='json')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['status'], 'awaiting_payment')
+
+    def test_manual_booking_still_starts_as_pending(self):
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'awp2@test.local', 'phone': '+1'
+        }, format='json')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'is_manual': True, 'total_price': '1000',
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['status'], 'pending')
+
+    def test_deposit_payment_confirms_booking_not_just_full(self):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1, total_price=1000, status='awaiting_payment',
+        )
+        provider = PaymentProvider.objects.create(name='Test', slug='test-awp', is_active=True)
+        payment = Payment.objects.create(
+            user=self.owner, booking=booking, amount=400, payment_type='deposit',
+            provider=provider, customer_email='guest@test.local',
+        )
+        payment.mark_as_paid()
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'confirmed')
+        self.assertEqual(booking.get_amount_due(), Decimal('600'))
+
 
 class BookingCancellationRefundTests(APITestCase):
     """
@@ -1023,12 +1104,35 @@ class BookingOccupancyApiTests(APITestCase):
         self.assertEqual(occupied['booking_id'], booking.id)
         self.assertEqual(occupied['guest_name'], guest.get_full_name())
         self.assertEqual(occupied['status'], 'confirmed')
+        self.assertEqual(float(occupied['amount_due']), 1000.0)  # ничего не оплачено
         self.assertIsNotNone(unit1_days['2026-08-03'])
         self.assertIsNone(unit1_days['2026-08-04'])  # check_out — уже свободно
 
         # второй юнит без броней — тоже в ответе, весь диапазон свободен
         unit2_days = resp.data[self.unit2.id]
         self.assertTrue(all(v is None for v in unit2_days.values()))
+
+    def test_amount_due_reflects_partial_payment(self):
+        from payments.models import Payment
+
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='Anna', last_name='Ivanova',
+            email='ivanova@test.local', phone='+79990001122',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed', guest=guest,
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+        Payment.objects.create(
+            user=self.owner, booking=booking, amount=400, payment_type='deposit',
+            status='paid', customer_email='ivanova@test.local',
+        )
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        occupied = resp.data[self.unit1.id]['2026-08-02']
+        self.assertEqual(float(occupied['amount_due']), 600.0)
 
     def test_unit_ids_narrows_scope(self):
         resp = self.client.get(
@@ -1046,3 +1150,372 @@ class BookingOccupancyApiTests(APITestCase):
         resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-02')
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertNotIn(other_unit.id, resp.data)
+
+
+class BookingNumberTests(APITestCase):
+    """booking_number — случайный уникальный номер формата BK-<год>-<6 цифр>."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('booking_number_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def _create_manual_booking(self, **kwargs):
+        defaults = dict(
+            unit=self.unit, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1, is_manual=True, total_price=1000,
+        )
+        defaults.update(kwargs)
+        return Booking.objects.create(**defaults)
+
+    def test_booking_number_assigned_on_create_with_expected_format(self):
+        booking = self._create_manual_booking()
+        self.assertRegex(booking.booking_number, r'^BK-\d{4}-\d{6}$')
+        self.assertEqual(booking.booking_number.split('-')[1], str(timezone.now().year))
+
+    def test_booking_number_is_unique_across_bookings(self):
+        numbers = {
+            self._create_manual_booking(check_in=date(2026, 9, d), check_out=date(2026, 9, d + 1)).booking_number
+            for d in range(1, 6)
+        }
+        self.assertEqual(len(numbers), 5)
+
+    def test_booking_number_is_read_only_in_api(self):
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'bn@test.local', 'phone': '+1'
+        }, format='json')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+            'booking_number': 'BK-0000-000001',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertNotEqual(resp.data['booking_number'], 'BK-0000-000001')
+        self.assertRegex(resp.data['booking_number'], r'^BK-\d{4}-\d{6}$')
+
+    def test_generate_booking_number_retries_on_collision(self):
+        self._create_manual_booking(booking_number=f'BK-{timezone.now().year}-000001')
+        with patch('bookings.models.random.randint', side_effect=[1, 2]):
+            generated = Booking.generate_booking_number()
+        self.assertEqual(generated, f'BK-{timezone.now().year}-000002')
+
+
+class BookingPricingAvailabilityApiTests(APITestCase):
+    """
+    GET /api/v1/bookings/pricing_availability/ — true, если хотя бы один
+    привязанный тариф на дату имеет цену и не закрыт для продаж (OR по всем
+    тарифам юнита).
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('pricing_avail_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_requires_date_range(self):
+        resp = self.client.get('/api/v1/bookings/pricing_availability/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_unit_with_no_rate_plan_is_all_false(self):
+        resp = self.client.get(
+            '/api/v1/bookings/pricing_availability/?start_date=2026-08-01&end_date=2026-08-03'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        days = resp.data[self.unit.id]
+        self.assertEqual(set(days.keys()), {'2026-08-01', '2026-08-02', '2026-08-03'})
+        self.assertTrue(all(v is False for v in days.values()))
+
+    def test_priced_dates_are_true_others_false(self):
+        make_rate_plan_with_price(self.owner, self.unit, '2026-08-01', '2026-08-02', 1000)
+        resp = self.client.get(
+            '/api/v1/bookings/pricing_availability/?start_date=2026-08-01&end_date=2026-08-03'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        days = resp.data[self.unit.id]
+        self.assertTrue(days['2026-08-01'])
+        self.assertTrue(days['2026-08-02'])
+        self.assertFalse(days['2026-08-03'])
+
+    def test_sales_closed_on_one_tariff_but_open_on_another_is_true(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+
+        rate_plan_a = make_rate_plan_with_price(self.owner, self.unit, '2026-08-01', '2026-08-03', 1000)
+        rpu_a = RatePlanUnit.objects.get(rate_plan=rate_plan_a, unit=self.unit)
+        set_restriction(rpu_a, date(2026, 8, 1), date(2026, 8, 3), sales_closed=True)
+        # Второй тариф без ограничений — юнит всё равно доступен по нему.
+        make_rate_plan_with_price(self.owner, self.unit, '2026-08-01', '2026-08-03', 900, name='second')
+
+        resp = self.client.get(
+            '/api/v1/bookings/pricing_availability/?start_date=2026-08-01&end_date=2026-08-03'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertTrue(all(resp.data[self.unit.id].values()))
+
+    def test_sales_closed_on_all_tariffs_is_false(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-08-01', '2026-08-03', 1000)
+        rpu = RatePlanUnit.objects.get(rate_plan=rate_plan, unit=self.unit)
+        set_restriction(rpu, date(2026, 8, 1), date(2026, 8, 3), sales_closed=True)
+
+        resp = self.client.get(
+            '/api/v1/bookings/pricing_availability/?start_date=2026-08-01&end_date=2026-08-03'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertFalse(any(resp.data[self.unit.id].values()))
+
+    def test_unit_ids_narrows_scope(self):
+        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
+        resp = self.client.get(
+            f'/api/v1/bookings/pricing_availability/'
+            f'?start_date=2026-08-01&end_date=2026-08-01&unit_ids={self.unit.id}'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIn(self.unit.id, resp.data)
+        self.assertNotIn(other_unit.id, resp.data)
+
+    def test_manager_only_sees_owner_units_not_other_owners(self):
+        other_owner = create_active_user('other_pricing_avail_owner', tariff=self.trial)
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_unit = Unit.objects.create(hotel=other_hotel, name='OR', adult_capacity=2)
+
+        resp = self.client.get(
+            '/api/v1/bookings/pricing_availability/?start_date=2026-08-01&end_date=2026-08-01'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertNotIn(other_unit.id, resp.data)
+
+
+class ExpireUnpaidBookingsTests(APITestCase):
+    """
+    expire_unpaid_bookings() — awaiting_payment брони с истёкшим таймаутом
+    провайдера (PaymentProvider.payment_link_ttl_minutes) отменяются
+    автоматически, с cancellation_reason='expired'.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('expire_unpaid_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='expire@test.local', phone='+1'
+        )
+        self.provider = PaymentProvider.objects.create(
+            name='Expire Test Provider', slug='__test_expire_provider__', is_active=True, is_default=True,
+            payment_link_ttl_minutes=30,
+        )
+        self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-08-01', '2026-08-05', 1000)
+
+    def _booking(self, **kwargs):
+        defaults = dict(
+            unit=self.unit, rate_plan=self.rate_plan, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=False, total_price=Decimal('1000'), status='awaiting_payment',
+        )
+        defaults.update(kwargs)
+        booking = Booking.objects.create(**defaults)
+        BookingGuest.objects.create(booking=booking, guest=self.guest, is_main=True)
+        return booking
+
+    def _backdate(self, obj, minutes_ago):
+        type(obj).objects.filter(pk=obj.pk).update(
+            created_at=timezone.now() - timedelta(minutes=minutes_ago)
+        )
+        obj.refresh_from_db()
+
+    def test_stale_payment_past_provider_ttl_expires_booking(self):
+        from bookings.services import expire_unpaid_bookings
+
+        booking = self._booking()
+        payment = Payment.objects.create(
+            user=self.owner, booking=booking, provider=self.provider,
+            amount=Decimal('1000'), payment_type='full', status='created',
+            customer_email='expire@test.local',
+        )
+        self._backdate(payment, minutes_ago=31)
+
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual([b.id for b in expired], [booking.id])
+        booking.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(booking.status, 'canceled')
+        self.assertEqual(booking.cancellation_reason, 'expired')
+        self.assertEqual(payment.status, 'canceled')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('оплата не поступила', mail.outbox[0].subject.lower())
+
+    def test_payment_within_ttl_not_touched(self):
+        from bookings.services import expire_unpaid_bookings
+
+        booking = self._booking()
+        Payment.objects.create(
+            user=self.owner, booking=booking, provider=self.provider,
+            amount=Decimal('1000'), payment_type='full', status='created',
+            customer_email='expire@test.local',
+        )
+
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual(expired, [])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'awaiting_payment')
+
+    def test_no_payment_at_all_uses_default_provider_ttl_from_booking_created_at(self):
+        from bookings.services import expire_unpaid_bookings
+
+        booking = self._booking()
+        self._backdate(booking, minutes_ago=31)
+
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual([b.id for b in expired], [booking.id])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'canceled')
+        self.assertEqual(booking.cancellation_reason, 'expired')
+
+    def test_no_payment_and_no_default_provider_is_left_untouched(self):
+        from bookings.services import expire_unpaid_bookings
+
+        self.provider.is_default = False
+        self.provider.save(update_fields=['is_default'])
+        booking = self._booking()
+        self._backdate(booking, minutes_ago=60)
+
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual(expired, [])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'awaiting_payment')
+
+    def test_confirmed_booking_not_touched_regardless_of_age(self):
+        from bookings.services import expire_unpaid_bookings
+
+        booking = self._booking(status='confirmed')
+        self._backdate(booking, minutes_ago=1000)
+
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual(expired, [])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'confirmed')
+
+    def test_paid_payment_does_not_count_as_pending_for_ttl(self):
+        """Уже оплаченный платёж не должен считаться «зависшей ссылкой» — иначе только что
+        подтверждённая (payment_type=deposit → confirmed) бронь не должна тут вообще фигурировать,
+        но если по какой-то причине статус брони остался awaiting_payment, paid-платёж не в счёт."""
+        from bookings.services import expire_unpaid_bookings
+
+        booking = self._booking()
+        payment = Payment.objects.create(
+            user=self.owner, booking=booking, provider=self.provider,
+            amount=Decimal('1000'), payment_type='full', status='paid', paid_at=timezone.now(),
+            customer_email='expire@test.local',
+        )
+        self._backdate(payment, minutes_ago=60)
+        # created_at брони — свежий, а платёж старый и уже paid: раз paid-платёж не считается
+        # "зависшим", логика падает на дефолтный провайдер + booking.created_at (свежий) → не истекло.
+        expired = expire_unpaid_bookings()
+
+        self.assertEqual(expired, [])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'awaiting_payment')
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')  # не тронут
+
+
+class BookingSurvivesPriceRemovalAfterCreationTests(APITestCase):
+    """
+    Регрессия: Booking.save() безусловно вызывает full_clean() → clean(), а
+    clean() перепроверял покрытие ценой на КАЖДЫЙ save(), не только при
+    создании. Если цену на период после создания брони удаляли/чистили
+    (например, через set_prices с price=null), любой следующий save()
+    (confirm/cancel/check_in и т.п.) падал с "не продаётся по тарифу", хотя
+    на момент создания всё было корректно — бронь становилась навечно
+    неотменяемой. Проверяем, что статус-переходы работают даже после того,
+    как цена исчезла.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('price_removed_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def _create_booking(self):
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'price_removed@test.local', 'phone': '+1'
+        }, format='json')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id,
+            'guests': [{'guest_id': guest_resp.data['id']}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-03', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        return Booking.objects.get(id=resp.data['id'])
+
+    def _clear_price(self):
+        resp = self.client.post(f'/api/v1/rate-plans/{self.rate_plan.id}/set_prices/', data={
+            'start_date': '2026-09-01', 'end_date': '2026-09-05', 'price': None,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_cancel_succeeds_after_price_cleared(self):
+        booking = self._create_booking()
+        self._clear_price()
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'canceled')
+
+    def test_confirm_succeeds_after_price_cleared(self):
+        booking = self._create_booking()
+        self._clear_price()
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'confirmed')
+
+    def test_check_in_succeeds_after_price_cleared(self):
+        booking = self._create_booking()
+        confirm_resp = self.client.post(f'/api/v1/bookings/{booking.id}/confirm/')
+        self.assertEqual(confirm_resp.status_code, 200, confirm_resp.data)
+        self._clear_price()
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        booking.refresh_from_db()
+        self.assertIsNotNone(booking.actual_check_in_at)
+
+    def test_add_guest_succeeds_after_price_cleared(self):
+        booking = self._create_booking()
+        self._clear_price()
+        other_guest = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Second', 'last_name': 'Guest', 'email': 'second_guest@test.local', 'phone': '+1'
+        }, format='json').data
+
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/add_guest/', data={'guest_id': other_guest['id']}, format='json'
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_direct_orm_creation_still_blocked_without_price(self):
+        """Проверка при создании (self.pk is None) — не сломана, работает как раньше."""
+        from django.core.exceptions import ValidationError
+
+        empty_rate_plan = make_rate_plan(self.owner, self.unit, name='__no_price__')
+        with self.assertRaises(ValidationError):
+            Booking.objects.create(
+                unit=self.unit, rate_plan=empty_rate_plan,
+                check_in=date(2026, 9, 1), check_out=date(2026, 9, 3), guests_count=1,
+            )

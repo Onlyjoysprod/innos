@@ -68,7 +68,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
             bookings_unit = Booking.objects.filter(
                 unit_id__in=unit_ids,
-                status__in=['pending', 'confirmed', 'completed'],
+                status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
                 check_in__lt=end_date,
                 check_out__gt=start_date
             )
@@ -101,7 +101,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
             bookings_standalone = Booking.objects.filter(
                 unit_id__in=standalone_ids,
-                status__in=['pending', 'confirmed', 'completed'],
+                status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
                 check_in__lt=end_date,
                 check_out__gt=start_date
             )
@@ -168,6 +168,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         }
         booking_counts = {
             'total': bookings_qs.count(),
+            'awaiting_payment': counts_by_status.get('awaiting_payment', 0),
             'pending': counts_by_status.get('pending', 0),
             'confirmed': counts_by_status.get('confirmed', 0),
             'canceled': counts_by_status.get('canceled', 0),
@@ -226,7 +227,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
         total_unit_nights = unit_count * horizon_days
 
         occupied_bookings = Booking.objects.filter(
-            unit__in=active_units, status__in=['pending', 'confirmed', 'completed'],
+            unit__in=active_units, status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
             check_in__lt=horizon_end, check_out__gt=today,
         )
         occupied_unit_nights = sum(
@@ -284,7 +285,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         bookings_qs = Booking.objects.filter(
             unit__in=get_effective_units_queryset(request),
-            status__in=['pending', 'confirmed'],
+            status__in=['awaiting_payment', 'pending', 'confirmed'],
         )
         check_ins = bookings_qs.filter(check_in__gte=today, check_in__lte=horizon).order_by('check_in')
         check_outs = bookings_qs.filter(check_out__gte=today, check_out__lte=horizon).order_by('check_out')

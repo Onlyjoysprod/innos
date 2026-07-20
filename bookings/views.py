@@ -296,7 +296,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         from .services import cancel_booking
-        booking, preview, refunded_payments = cancel_booking(booking)
+        booking, preview, refunded_payments = cancel_booking(booking, reason='owner')
         notify_guest_booking_canceled(booking)
         notify_owner_booking_canceled(booking)
         preview = {k: v for k, v in preview.items() if k != 'penalty_on_platform'}
@@ -394,6 +394,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                             'check_in': {'type': 'string', 'format': 'date'},
                             'check_out': {'type': 'string', 'format': 'date'},
                             'status': {'type': 'string'},
+                            'amount_due': {'type': 'number'},
                         },
                     },
                 },
@@ -446,6 +447,61 @@ class BookingViewSet(viewsets.ModelViewSet):
             unit_occupancy = occupancy_by_unit.get(unit_id, {})
             result[unit_id] = {date_iso: unit_occupancy.get(date_iso) for date_iso in all_dates}
         return Response(result)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('start_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('unit_ids', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                description='Ограничить набор юнитов (через запятую). По умолчанию — все юниты владельца.'),
+        ],
+        responses={200: OpenApiResponse(
+            description='{unit_id: {"YYYY-MM-DD": true/false}} по всем (или выбранным) юнитам владельца '
+                         'за диапазон [start_date, end_date] — доступен ли юнит к продаже на эту дату хоть '
+                         'по одному из привязанных тарифов (для фона ячеек дэшборда/"шахматки" без выбора '
+                         'конкретного тарифа).',
+            response={
+                'type': 'object',
+                'additionalProperties': {
+                    'type': 'object',
+                    'additionalProperties': {'type': 'boolean'},
+                },
+            },
+        )},
+    )
+    @action(detail=False, methods=['get'], pagination_class=None)
+    def pricing_availability(self, request):
+        """
+        Агрегированная доступность цен по юниту — true, если хотя бы один
+        привязанный тариф (RatePlanUnit) на эту дату имеет проставленную
+        цену и не закрыт для продаж (sales_closed=False). Параметры — как у
+        occupancy: start_date, end_date (обязательны), unit_ids (опционально).
+        """
+        start_date_str = request.query_params.get('start_date')
+        end_date_str = request.query_params.get('end_date')
+        if not (start_date_str and end_date_str):
+            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
+        try:
+            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
+        if end_date < start_date:
+            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
+
+        units = get_effective_units_queryset(request)
+        unit_ids_str = request.query_params.get('unit_ids')
+        if unit_ids_str:
+            try:
+                requested_ids = [int(v) for v in unit_ids_str.split(',') if v.strip()]
+            except ValueError:
+                raise ValidationError({'detail': _('unit_ids должен быть списком целых чисел через запятую')})
+            units = units.filter(id__in=requested_ids)
+
+        unit_ids = list(units.values_list('id', flat=True))
+
+        from .utils import get_pricing_availability_by_unit
+        return Response(get_pricing_availability_by_unit(unit_ids, start_date, end_date))
 
     @action(detail=True, methods=['post'])
     def record_manual_payment(self, request, pk=None):

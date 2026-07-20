@@ -40,6 +40,7 @@ class ResourceCountsSerializer(serializers.Serializer):
 
 class BookingCountsSerializer(serializers.Serializer):
     total = serializers.IntegerField()
+    awaiting_payment = serializers.IntegerField()
     pending = serializers.IntegerField()
     confirmed = serializers.IntegerField()
     canceled = serializers.IntegerField()

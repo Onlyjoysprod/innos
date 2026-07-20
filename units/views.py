@@ -314,7 +314,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         bookings = Booking.objects.filter(
             unit=unit,
-            status__in=['pending', 'confirmed', 'completed'],
+            status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
             check_in__lt=end_date,
             check_out__gt=start_date
         )

@@ -59,6 +59,13 @@ def notify_guest_booking_canceled(booking):
     _send_booking_email(booking, 'Бронирование отменено', 'отменено')
 
 
+def notify_guest_booking_payment_expired(booking):
+    _send_booking_email(
+        booking, 'Бронирование отменено — оплата не поступила',
+        'отменено автоматически, так как оплата не поступила в отведённое время',
+    )
+
+
 def _notify_owner_booking_event(booking, event_type, verb):
     from notifications.services import notify_unit_stakeholders
 

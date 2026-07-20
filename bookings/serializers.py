@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 from django.utils.translation import gettext_lazy as _
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from .models import Guest, Booking, BookingGuest, BookingService
 from services.models import Service
@@ -118,10 +119,11 @@ class BookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = [
-            'id', 'unit', 'unit_data', 'rate_plan',
+            'id', 'booking_number', 'unit', 'unit_data', 'rate_plan',
             'guests', 'additional_service_ids', 'payment_type',
             'check_in', 'check_out', 'guests_count',
-            'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price', 'status', 'comment',
+            'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price',
+            'status', 'cancellation_reason', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
@@ -131,7 +133,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'main_guest', 'guest_data', 'widget',
+            'id', 'booking_number', 'cancellation_reason', 'main_guest', 'guest_data', 'widget',
             'created_at', 'updated_at'
         ]
         extra_kwargs = {
@@ -183,7 +185,8 @@ class BookingSerializer(serializers.ModelSerializer):
             self.fields['rate_plan'].queryset = rate_plan_queryset
             self.fields['additional_service_ids'].child.queryset = Service.objects.filter(user=owner)
 
-    def get_main_guest(self, obj) -> dict | None:
+    @extend_schema_field(GuestSerializer(allow_null=True))
+    def get_main_guest(self, obj):
         """Получить основного гостя"""
         main = obj.booking_guests.filter(is_main=True).first()
         if main:
@@ -196,8 +199,23 @@ class BookingSerializer(serializers.ModelSerializer):
     def get_amount_due(self, obj) -> str:
         return str(obj.get_amount_due())
 
-    def get_unit_data(self, obj) -> dict | None:
-        """Получить данные бронируемой единицы"""
+    @extend_schema_field(inline_serializer('BookingUnitData', {
+        'id': serializers.IntegerField(),
+        'name': serializers.CharField(),
+        'city': serializers.CharField(allow_null=True),
+        'hotel': inline_serializer('BookingUnitDataHotel', {
+            'id': serializers.IntegerField(),
+            'name': serializers.CharField(),
+            'check_in_time': serializers.CharField(),
+            'check_out_time': serializers.CharField(),
+        }, allow_null=True),
+    }))
+    def get_unit_data(self, obj):
+        """
+        Данные бронируемой единицы, включая check_in_time/check_out_time
+        отеля (с учётом Hotel.get_effective()) — чтобы попап брони не делал
+        отдельный запрос /hotels/{id}/ только за этими двумя полями.
+        """
         if not obj.unit:
             return None
         return {
@@ -206,6 +224,8 @@ class BookingSerializer(serializers.ModelSerializer):
             'hotel': {
                 'id': obj.unit.hotel.id,
                 'name': obj.unit.hotel.name,
+                'check_in_time': obj.unit.hotel.get_effective('check_in_time'),
+                'check_out_time': obj.unit.hotel.get_effective('check_out_time'),
             } if obj.unit.hotel_id else None,
             'city': obj.unit.get_effective('city'),
         }
@@ -445,6 +465,14 @@ class BookingSerializer(serializers.ModelSerializer):
         is_manual = validated_data.get('is_manual', False)
         price_adjustment_type = validated_data.get('price_adjustment_type') or 'percent'
         price_adjustment_value = validated_data.get('price_adjustment_value') or 0
+
+        # Обычная (не ручная) бронь всегда гейтится оплатой через сервис —
+        # изначальный статус "ожидает оплату", а не "ожидает подтверждения
+        # владельцем" (ручные брони, где деньги уже получены мимо сервиса,
+        # оставляют дефолтный status='pending' модели). Явно переданный
+        # status в payload (например суперпользователь/сид-скрипт) не трогаем.
+        if not is_manual and 'status' not in validated_data:
+            validated_data['status'] = 'awaiting_payment'
 
         # Рассчитываем цену — только если не задана явно. Обычная бронь
         # всегда считается по rate_plan; ручная бронь с выбранным rate_plan —

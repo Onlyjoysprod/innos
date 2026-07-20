@@ -700,6 +700,7 @@ class RatePlanCalendarApiTests(APITestCase):
         self.assertEqual(occupied_day['booking_id'], booking.id)
         self.assertEqual(occupied_day['guest_name'], guest.get_full_name())
         self.assertEqual(occupied_day['status'], 'pending')
+        self.assertEqual(float(occupied_day['amount_due']), 1000.0)  # ничего не оплачено
         self.assertIsNone(unit_calendar['2026-09-04']['occupied'])
         self.assertTrue(unit_calendar['2026-09-05']['sales_closed'])
         self.assertEqual(unit_calendar['2026-09-05']['restriction_id'], restriction.id)
@@ -1108,6 +1109,58 @@ class RatePlanBulkSetPricesTests(APITestCase):
             'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
         }, format='json')
         self.assertEqual(resp.status_code, 400)
+
+    def test_set_prices_with_null_price_clears_existing_range(self):
+        self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+        }, format='json')
+
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': None,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data, [])
+        for unit in (self.unit_a, self.unit_b):
+            rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=unit)
+            # price_mode=manual — период без цены невалиден, поэтому очистка
+            # не создаёт null-период, а просто убирает строку целиком.
+            self.assertFalse(RatePlanPeriod.objects.filter(rate_plan_unit=rpu).exists())
+
+    def test_set_prices_without_price_key_also_clears(self):
+        self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+        }, format='json')
+
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data, [])
+        rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit_a)
+        self.assertFalse(RatePlanPeriod.objects.filter(rate_plan_unit=rpu).exists())
+
+    def test_clearing_middle_of_range_leaves_price_on_both_sides(self):
+        self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-01', 'end_date': '2026-09-10', 'price': '1500',
+            'unit_ids': [self.unit_a.id],
+        }, format='json')
+
+        resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/set_prices/', {
+            'start_date': '2026-09-04', 'end_date': '2026-09-06', 'price': None,
+            'unit_ids': [self.unit_a.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data, [])
+
+        rpu = RatePlanUnit.objects.get(rate_plan=self.plan, unit=self.unit_a)
+        remaining = RatePlanPeriod.objects.filter(rate_plan_unit=rpu).order_by('start_date')
+        self.assertEqual(len(remaining), 2)
+        self.assertEqual((remaining[0].start_date.isoformat(), remaining[0].end_date.isoformat()),
+                          ('2026-09-01', '2026-09-03'))
+        self.assertEqual((remaining[1].start_date.isoformat(), remaining[1].end_date.isoformat()),
+                          ('2026-09-07', '2026-09-10'))
+        for period in remaining:
+            self.assertEqual(period.price, Decimal('1500'))
 
 
 class RatePlanBulkSetRestrictionsTests(APITestCase):
