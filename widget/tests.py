@@ -194,9 +194,10 @@ class WidgetBookingFlowTests(APITestCase):
     def test_pay_and_webhook_moves_booking_to_pending_not_confirmed(self):
         """
         Сервисный сбор — не оплата проживания: успешный платёж снимает
-        awaiting_payment, но переводит бронь в pending (не confirmed) и не
-        влияет на amount_due — стоимость проживания по-прежнему целиком
-        между гостем и владельцем напрямую.
+        awaiting_payment, но переводит бронь в pending (не confirmed).
+        Сумма сбора вычитается из total_price (гость платит total_price
+        целиком: часть нам как сбор, остаток — владельцу напрямую), поэтому
+        amount_due после оплаты сбора уменьшается на ту же сумму.
         """
         self._set_owner_service_fee_commission()
         booking_id, token = self._create_booking()
@@ -228,7 +229,8 @@ class WidgetBookingFlowTests(APITestCase):
         booking.refresh_from_db()
         self.assertEqual(payment.status, 'paid')
         self.assertEqual(booking.status, 'pending')
-        self.assertEqual(booking.get_amount_due(), Decimal('3000'))
+        self.assertEqual(booking.total_price, Decimal('2700'))  # 3000 - 300 (сбор)
+        self.assertEqual(booking.get_amount_due(), Decimal('2700'))
 
     def test_pay_requires_correct_token(self):
         self._set_owner_service_fee_commission()

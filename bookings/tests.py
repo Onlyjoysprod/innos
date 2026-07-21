@@ -982,11 +982,15 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertEqual(resp.data['status'], 'pending')
 
-    def test_service_fee_payment_moves_awaiting_payment_to_pending_not_confirmed(self):
+    def test_service_fee_payment_moves_awaiting_payment_to_pending_and_discounts_total_price(self):
         """
         Сервисный сбор — не оплата проживания: успешный платёж снимает
         awaiting_payment, но НЕ подтверждает бронь (в confirmed переводит
-        только владелец вручную) и не влияет на amount_due вовсе.
+        только владелец вручную). Сумма сбора вычитается из total_price —
+        гость в сумме платит total_price целиком (часть нам, остаток
+        владельцу), а не total_price + сбор сверху; amount_due/paid_amount
+        по-прежнему считают только payment_type=manual, их эта логика не
+        трогает вовсе.
         """
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
         booking = Booking.objects.create(
@@ -1002,7 +1006,9 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
 
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'pending')
-        self.assertEqual(booking.get_amount_due(), Decimal('1000'))
+        self.assertEqual(booking.total_price, Decimal('900'))  # 1000 - 100 (сбор)
+        self.assertEqual(booking.get_amount_due(), Decimal('900'))
+        self.assertEqual(booking.get_paid_amount(), Decimal('0'))  # владелец пока ничего не получил
 
     def test_record_manual_payment_rejected_while_awaiting_payment(self):
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
@@ -1233,6 +1239,129 @@ class ServiceFeeRefundWindowTests(APITestCase):
         from core.constants import SUPPORT_EMAIL
         support_mail = next(m for m in mail.outbox if SUPPORT_EMAIL in m.to)
         self.assertIn(booking.booking_number, support_mail.subject)
+
+
+class RecordManualRefundTests(APITestCase):
+    """
+    POST /bookings/{id}/record_manual_refund/ — пометка о возврате гостю
+    денег, полученных владельцем напрямую (payment_type=manual). Чисто
+    бухгалтерская запись, реальных денег не двигает.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('manual_refund_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def _booking_with_manual_payment(self, penalty_amount=0, price=Decimal('1000')):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, date(2026, 8, 1), date(2026, 8, 5), price,
+            cancellation_penalty_type='fixed', cancellation_penalty_amount=penalty_amount,
+        )
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='g@test.local', phone='+79990000000'
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            guests_count=1, is_manual=False, status='confirmed',
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+        Payment.objects.create(
+            user=self.owner, booking=booking, amount=price, payment_type='manual',
+            status='paid', customer_email='g@test.local',
+        )
+        return booking
+
+    def test_default_amount_matches_cancellation_preview(self):
+        """Штраф 300 из 1000 оплаченных напрямую — по умолчанию возврат 700, как и в превью отмены."""
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        preview = self.client.get(f'/api/v1/bookings/{booking.id}/cancellation_preview/')
+        self.assertEqual(float(preview.data['owner_settlement_amount']), 700.0)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refunded_amount']), 700.0)
+        self.assertEqual(float(resp.data['paid_amount']), 300.0)  # 1000 - 700 возвращённых
+
+    def test_explicit_zero_keeps_full_amount_as_penalty_compensation(self):
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '0'}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refunded_amount']), 0.0)
+        self.assertEqual(float(resp.data['paid_amount']), 1000.0)
+
+    def test_explicit_full_amount_waives_penalty(self):
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '1000'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refunded_amount']), 1000.0)
+        self.assertEqual(float(resp.data['paid_amount']), 0.0)
+
+    def test_custom_amount_between(self):
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '450'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refunded_amount']), 450.0)
+        self.assertEqual(float(resp.data['paid_amount']), 550.0)
+
+    def test_amount_exceeding_manual_paid_rejected(self):
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '1500'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_no_manual_payment_rejected(self):
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-03', 1000)
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_refund/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_service_fee_never_affected_by_manual_refund(self):
+        """Возврат manual-денег никак не должен трогать сервисный сбор (у нас его тут вообще нет)."""
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_manual_refund_fee_provider__',
+            defaults=dict(name='Manual Refund Fee Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+        fee_payment = Payment.objects.create(
+            user=self.owner, booking=booking, provider=provider, amount=Decimal('150'),
+            payment_type='service_fee', status='paid', customer_email='g@test.local',
+        )
+        self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_refund/')
+        fee_payment.refresh_from_db()
+        self.assertEqual(fee_payment.status, 'paid')
+        self.assertEqual(fee_payment.refunded_amount, Decimal('0'))
+
+    def test_repeated_calls_are_capped_by_remaining_manual_paid(self):
+        """Повторный вызов после уже частичного возврата не может превысить оставшееся."""
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        first = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '600'}, format='json'
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(float(first.data['paid_amount']), 400.0)
+
+        too_much = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '500'}, format='json'
+        )
+        self.assertEqual(too_much.status_code, 400)
+
+        rest = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '400'}, format='json'
+        )
+        self.assertEqual(rest.status_code, 200, rest.data)
+        self.assertEqual(float(rest.data['manual_refunded_amount']), 1000.0)
+        self.assertEqual(float(rest.data['paid_amount']), 0.0)
 
 
 class BookingCheckInCheckOutTests(APITestCase):

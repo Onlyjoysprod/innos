@@ -318,6 +318,8 @@ class RatePlanViewSet(viewsets.ModelViewSet):
                                     'check_in': {'type': 'string', 'format': 'date'},
                                     'check_out': {'type': 'string', 'format': 'date'},
                                     'status': {'type': 'string'},
+                                    'total_price': {'type': 'number'},
+                                    'paid_amount': {'type': 'number'},
                                     'amount_due': {'type': 'number'},
                                 },
                             },

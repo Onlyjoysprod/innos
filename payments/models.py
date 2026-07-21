@@ -257,6 +257,16 @@ class Payment(models.Model):
         help_text='Невозвратная комиссия провайдера (PaymentProvider.commission_percent/commission_fixed) '
                    'от суммы платежа — удерживается отдельно от штрафа за отмену, заполняется при возврате'
     )
+    refunded_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal('0'), verbose_name='Возвращено гостю напрямую',
+        help_text='Только для payment_type=manual — сколько из amount владелец лично вернул гостю '
+                   '(обычно при отмене брони, по правилам аннуляции тарифа или на своё усмотрение). '
+                   'Чисто бухгалтерская пометка — платформа никакие деньги не переводит и не '
+                   'проверяет, реально ли владелец это сделал, см. bookings.services.record_manual_refund. '
+                   'Не путать с refund_penalty_amount/refund_amount — те для process_refund() и '
+                   'применимы только к payment_type=service_fee (единственное, что реально проходит '
+                   'через наш эквайринг).'
+    )
     payment_type = models.CharField(
         max_length=20,
         choices=PAYMENT_TYPES,
@@ -556,7 +566,20 @@ class Payment(models.Model):
         payments.services.get_booking_service_fee_amount), поэтому подтвердить
         бронь по-прежнему должен владелец — так же, как ручную бронь или
         бронь с guarantee_type=none.
+
+        Сумма сбора вычитается из total_price брони — гость в сумме платит
+        ровно total_price (часть нам как сбор, остаток — владельцу
+        напрямую), а не total_price + сбор сверху. Иначе бронь через виджет
+        обходилась бы гостю дороже, чем звонок владельцу напрямую (тот же
+        принцип, что и у обычной комиссии OTA — комиссия вычитается из
+        суммы, которую получает объект размещения, не добавляется гостю).
+        amount_due/get_paid_amount() при этом не трогаем вовсе — они
+        по-прежнему считают только payment_type=manual (что владелец
+        реально получил); здесь речь только о том, сколько ВСЕГО должен
+        гость. Применяется один раз — гейт по awaiting_payment защищает от
+        повторного вычитания при повторном вебхуке/ретрае.
         """
         if self.booking and self.booking.status == 'awaiting_payment':
             self.booking.status = 'pending'
+            self.booking.total_price = max(self.booking.total_price - self.amount, Decimal('0'))
             self.booking.save()

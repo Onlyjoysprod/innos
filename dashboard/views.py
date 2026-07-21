@@ -7,7 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from datetime import datetime, timedelta
-from django.db.models import Sum, Count
+from django.db.models import Sum, Count, F
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 
@@ -180,15 +180,17 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         # Доход ВЛАДЕЛЬЦА — оплата проживания напрямую (payment_type=manual,
         # см. payments.services.record_manual_booking_payment/
-        # record_additional_manual_payment). Платформа стоимость проживания
-        # вообще не касается — эти деньги всегда между гостем и владельцем
-        # напрямую, независимо от того, создана бронь вручную или через
-        # виджет (is_manual здесь ни при чём).
+        # record_additional_manual_payment), за вычетом того, что владелец
+        # сам вернул гостю (refunded_amount, см. record_manual_refund) —
+        # иначе уже возвращённые деньги продолжали бы числиться доходом.
+        # Платформа стоимость проживания вообще не касается — эти деньги
+        # всегда между гостем и владельцем напрямую, независимо от того,
+        # создана бронь вручную или через виджет (is_manual здесь ни при чём).
         manual_payments = Payment.objects.filter(user=user, payment_type='manual', status='paid')
-        manual_bookings_total = manual_payments.aggregate(s=Sum('amount'))['s'] or 0
+        manual_bookings_total = manual_payments.aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or 0
         manual_bookings_this_month = manual_payments.filter(
             paid_at__gte=month_start
-        ).aggregate(s=Sum('amount'))['s'] or 0
+        ).aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or 0
 
         # Сервисный сбор ПЛАТФОРМЫ (payment_type=service_fee) — это НЕ доход
         # владельца, а собственная выручка сервиса, оплаченная гостем через

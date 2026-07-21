@@ -275,8 +275,9 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
     )
     children = serializers.ListField(
         child=serializers.IntegerField(min_value=0), required=False, default=list,
-        help_text='Возраст (лет) каждого гостя-ребёнка, 0 = младенец до 1 года. '
-                   'Только если у выбранного тарифа use_child_pricing=True.'
+        help_text='Возраст (лет) каждого гостя-ребёнка, 0 = младенец до 1 года. Доступно для любого '
+                   'тарифа; use_child_pricing влияет только на то, начисляется ли отдельная детская '
+                   'цена (иначе ребёнок тарифицируется как обычный гость).'
     )
 
     def __init__(self, *args, **kwargs):
@@ -317,10 +318,6 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         self._resolved_rate_plan = rate_plan
 
         if children:
-            if not rate_plan.use_child_pricing:
-                raise serializers.ValidationError(
-                    {'children': _('Выбранный тариф не поддерживает детские цены')}
-                )
             from bookings.utils import get_max_child_age
             max_age = get_max_child_age(unit)
             invalid_ages = [age for age in children if not (0 <= age <= max_age)]

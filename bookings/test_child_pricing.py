@@ -57,8 +57,9 @@ class ChildSettingsInheritanceTests(APITestCase):
         self.unit = Unit.objects.create(hotel=self.hotel, category=self.category, name='Room', is_active=True)
 
     def test_returns_default_when_nothing_configured(self):
+        from core.constants import DEFAULT_MAX_CHILD_AGE
         self.assertEqual(get_effective_child_settings(self.unit), (None, None))
-        self.assertEqual(get_max_child_age(self.unit), 0)
+        self.assertEqual(get_max_child_age(self.unit), DEFAULT_MAX_CHILD_AGE)
 
     def test_falls_back_to_owner(self):
         self.owner.child_price_age_from = 0
@@ -173,13 +174,14 @@ class ChildPricingCalculationTests(APITestCase):
         )
         self.assertEqual(surcharge, Decimal('0') + Decimal('600') + Decimal('2000'))
 
-    def test_surcharge_zero_when_use_child_pricing_disabled(self):
+    def test_child_priced_as_full_adult_when_use_child_pricing_disabled(self):
+        """use_child_pricing управляет только ценой — без него ребёнок как обычный гость, полной ценой."""
         self.rate_plan.use_child_pricing = False
         self.rate_plan.save()
         surcharge = calculate_children_surcharge(
             self.rate_plan, self.unit, self.check_in, self.check_out, [5]
         )
-        self.assertEqual(surcharge, Decimal('0'))
+        self.assertEqual(surcharge, Decimal('2000'))  # 2 ночи * 1000 (как у взрослого)
 
     def test_surcharge_zero_without_children(self):
         surcharge = calculate_children_surcharge(self.rate_plan, self.unit, self.check_in, self.check_out, [])
@@ -229,11 +231,13 @@ class BookingGuestChildValidationTests(APITestCase):
         with self.assertRaises(DjangoValidationError):
             bg.save()
 
-    def test_child_age_rejected_without_use_child_pricing(self):
+    def test_child_age_accepted_without_use_child_pricing(self):
+        """use_child_pricing не гейтит саму возможность зарегистрировать ребёнка — только цену."""
         booking = self._make_booking(use_child_pricing=False)
         bg = BookingGuest(booking=booking, child_age=5)
-        with self.assertRaises(DjangoValidationError):
-            bg.save()
+        bg.save()
+        self.assertIsNone(bg.guest_id)
+        self.assertEqual(bg.child_age, 5)
 
     def test_child_age_rejected_beyond_max_child_age(self):
         booking = self._make_booking(use_child_pricing=True)
@@ -288,7 +292,8 @@ class BookingChildPricingIntegrationTests(APITestCase):
         booking = Booking.objects.get(id=resp.data['id'])
         self.assertEqual(booking.booking_guests.filter(child_age=5).count(), 1)
 
-    def test_owner_booking_rejects_child_when_tariff_does_not_support_it(self):
+    def test_owner_booking_accepts_child_even_when_tariff_does_not_support_child_pricing(self):
+        """use_child_pricing=False — ребёнок принимается, но тарифицируется как обычный взрослый гость."""
         self.rate_plan.use_child_pricing = False
         self.rate_plan.save()
         adult = Guest.objects.create(
@@ -300,7 +305,9 @@ class BookingChildPricingIntegrationTests(APITestCase):
             'guests': [{'guest_id': adult.id}, {'child_age': 5}],
             'check_in': str(self.check_in), 'check_out': str(self.check_out), 'guests_count': 2,
         }, format='json')
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 2 ночи * 1000 (взрослый) + 2 ночи * 1000 (ребёнок как взрослый, use_child_pricing=False) = 4000
+        self.assertEqual(float(resp.data['total_price']), 4000.0)
 
     def test_widget_creates_booking_with_children(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
@@ -316,7 +323,7 @@ class BookingChildPricingIntegrationTests(APITestCase):
         self.assertEqual(booking.booking_guests.count(), 3)  # основной + 2 ребёнка
         self.assertEqual(set(booking.booking_guests.exclude(child_age=None).values_list('child_age', flat=True)), {1, 5})
 
-    def test_widget_rejects_children_when_tariff_does_not_support_it(self):
+    def test_widget_accepts_children_even_when_tariff_does_not_support_child_pricing(self):
         self.rate_plan.use_child_pricing = False
         self.rate_plan.save()
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
@@ -325,7 +332,9 @@ class BookingChildPricingIntegrationTests(APITestCase):
             'first_name': 'Ivan', 'last_name': 'Petrov', 'email': 'guest@test.local', 'phone': '+79990000000',
             'children': [5],
         }, format='json')
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 201, resp.data)
+        # 2 ночи * 1000 (взрослый) + 2 ночи * 1000 (ребёнок как взрослый, use_child_pricing=False) = 4000
+        self.assertEqual(float(resp.data['total_price']), 4000.0)
 
     def test_widget_rejects_child_age_beyond_max(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={

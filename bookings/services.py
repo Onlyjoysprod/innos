@@ -251,3 +251,61 @@ def _refund_service_fee_payments(booking, penalty_on_platform):
         payment.process_refund(penalty_amount=payment_penalty)
         refunded.append(payment)
     return refunded
+
+
+def record_manual_refund(booking, amount=None):
+    """
+    Фиксирует возврат гостю по деньгам, полученным владельцем НАПРЯМУЮ
+    (payment_type=manual, включая депозит по guarantee_notice) — только
+    бухгалтерская пометка (Payment.refunded_amount), платформа никакие
+    реальные деньги не переводит и не проверяет, вернул ли владелец их
+    реально: наличные/перевод — целиком вне сервиса, так же, как их
+    получение (record_manual_booking_payment/record_additional_manual_payment).
+
+    Типичный сценарий — отмена брони: гость оплатил владельцу напрямую,
+    владелец решает, сколько вернуть, по своей же политике аннуляции
+    тарифа (или на своё усмотрение) — три варианта:
+    - amount не передан — сумма из get_cancellation_preview(booking)
+      ['owner_settlement_amount'] (тот же расчёт, что уже показан
+      владельцу в превью отмены: получено напрямую минус штраф по
+      правилам тарифа);
+    - amount=0 — ничего не возвращать (весь остаток компенсация штрафа);
+    - amount=manual_paid (или любое значение между) — простить штраф
+      полностью или частично, на усмотрение владельца.
+
+    Не привязано к статусу canceled — применимо и к брони, которая ещё не
+    отменена (например, гостю вернули часть денег из-за уменьшения цены
+    при редактировании, см. Booking.get_overpaid_amount).
+    """
+    if booking.status == 'awaiting_payment':
+        raise ValidationError({
+            'detail': _('Бронь ожидает ответа от платёжного провайдера — отметить возврат нельзя')
+        })
+
+    manual_paid = booking.get_manual_paid_amount()
+    if manual_paid <= 0:
+        raise ValidationError({'detail': _('По этой брони нет оплат напрямую владельцу')})
+
+    if amount is None:
+        preview = get_cancellation_preview(booking)
+        amount = preview['owner_settlement_amount']
+    elif amount < 0:
+        raise ValidationError({'detail': _('Сумма не может быть отрицательной')})
+    elif amount > manual_paid:
+        raise ValidationError({
+            'detail': _('Сумма превышает уже полученное от гостя напрямую (%(amount)s)') % {'amount': manual_paid}
+        })
+
+    remaining = amount
+    for payment in booking.payments.filter(payment_type='manual', status='paid').order_by('created_at'):
+        if remaining <= 0:
+            break
+        available = payment.amount - payment.refunded_amount
+        if available <= 0:
+            continue
+        take = min(available, remaining)
+        payment.refunded_amount += take
+        payment.save(update_fields=['refunded_amount'])
+        remaining -= take
+
+    return amount

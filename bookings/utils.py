@@ -94,9 +94,16 @@ def get_effective_child_settings(unit):
 
 
 def get_max_child_age(unit):
-    """Верхняя граница возраста ребёнка для селектора на фронте."""
+    """
+    Верхняя граница возраста ребёнка для селектора на фронте и валидации
+    child_age. Если возрастной диапазон нигде не настроен (Unit/
+    UnitCategory/Hotel/User) — дефолт из core.constants.DEFAULT_MAX_CHILD_AGE
+    (не 0): отсутствие настроек цены не должно мешать зарегистрировать
+    ребёнка в брони вовсе.
+    """
+    from core.constants import DEFAULT_MAX_CHILD_AGE
     _, age_to = get_effective_child_settings(unit)
-    return age_to or 0
+    return age_to if age_to is not None else DEFAULT_MAX_CHILD_AGE
 
 
 def validate_occupancy(unit, adults_count, children_count):
@@ -133,7 +140,15 @@ def get_child_nightly_price(rate_plan, unit, night_date, age):
     age_to и у периода задан child_price), иначе — как у взрослого (нигде не
     настроено, возраст старше age_to, либо диапазон задан, но child_price на
     конкретный период не проставлен).
+
+    Если у тарифа use_child_pricing=False — ребёнок тарифицируется как
+    обычный взрослый гость, полной ценой, вне зависимости от возрастных
+    настроек Unit/Category/Hotel/Owner: use_child_pricing управляет только
+    тем, применяется ли отдельная детская цена, а не тем, можно ли вообще
+    зарегистрировать ребёнка в брони (это разрешено всегда).
     """
+    if not rate_plan.use_child_pricing:
+        return rate_plan.get_price_for_unit_date(unit, night_date) or Decimal('0')
     age_from, age_to = get_effective_child_settings(unit)
     if age_from is not None:
         if age < age_from:
@@ -177,10 +192,15 @@ def calculate_guest_stay_price(rate_plan, unit, check_in, check_out, child_age=N
 
 def calculate_children_surcharge(rate_plan, unit, check_in, check_out, child_ages):
     """
-    Сумма детских надбавок за весь период по списку возрастов гостей-детей —
-    используется при первоначальном расчёте total_price (см. calculate_price_for_period).
+    Сумма надбавок/цены за гостей-детей за весь период по списку возрастов —
+    используется при первоначальном расчёте total_price (см.
+    calculate_price_for_period). Решение "бесплатно/по детской цене/как у
+    взрослого" на каждого ребёнка принимает get_child_nightly_price — то же
+    самое место, что и при add_guest/remove_guest (calculate_guest_stay_price),
+    поэтому ребёнок оценивается одинаково независимо от того, добавлен он
+    при создании брони или позже.
     """
-    if not child_ages or not rate_plan or not rate_plan.use_child_pricing:
+    if not child_ages or not rate_plan:
         return Decimal('0')
     return sum(
         (calculate_guest_stay_price(rate_plan, unit, check_in, check_out, age) for age in child_ages),
@@ -519,14 +539,16 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
 
     Возвращает {unit_id: {date_iso: booking_info}} — только даты, где юнит
     занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
-    {"booking_id", "guest_name", "check_in", "check_out", "status", "amount_due"}.
+    {"booking_id", "guest_name", "check_in", "check_out", "status",
+    "total_price", "paid_amount", "amount_due"}.
     guest_name берётся так же, как BookingSerializer.get_main_guest()
-    (основной гость через booking_guests.filter(is_main=True)), amount_due —
-    как Booking.get_amount_due() (total_price минус paid_amount, не меньше
-    0), но одним batch-запросом на все брони диапазона сразу, а не по
-    вызову метода на каждую бронь отдельно — чтобы фон ячейки в "шахматке"
-    дэшборда можно было красить по факту оплаты (полностью/есть долг), как
-    уже делает попап с полным Booking, без N+1 по бронированиям.
+    (основной гость через booking_guests.filter(is_main=True)); paid_amount/
+    amount_due — как Booking.get_paid_amount()/get_amount_due() (оплачено
+    напрямую владельцу минус возвращённое, total_price минус paid_amount, не
+    меньше 0), но одним batch-запросом на все брони диапазона сразу, а не по
+    вызову метода на каждую бронь отдельно — чтобы в "шахматке" можно было
+    и красить ячейку по факту оплаты, и компактно показать "оплачено/итого"
+    прямо в прямоугольнике брони, без N+1 по бронированиям.
     """
     from payments.models import Payment
 
@@ -549,12 +571,12 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     ).select_related('guest'):
         guest_name_by_booking[bg.booking_id] = bg.guest.get_full_name() if bg.guest_id else None
 
-    from django.db.models import Sum
+    from django.db.models import Sum, F
     paid_by_booking = {
         row['booking_id']: row['total'] for row in
         Payment.objects.filter(
             booking_id__in=booking_ids, status='paid', payment_type='manual',
-        ).values('booking_id').annotate(total=Sum('amount'))
+        ).values('booking_id').annotate(total=Sum(F('amount') - F('refunded_amount')))
     }
 
     result = {}
@@ -566,6 +588,8 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
             'check_in': booking.check_in.isoformat(),
             'check_out': booking.check_out.isoformat(),
             'status': booking.status,
+            'total_price': booking.total_price,
+            'paid_amount': paid_amount,
             'amount_due': max(booking.total_price - paid_amount, Decimal('0')),
         }
         current = max(booking.check_in, start_date)

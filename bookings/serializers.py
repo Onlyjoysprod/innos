@@ -108,8 +108,10 @@ class BookingSerializer(serializers.ModelSerializer):
 
     guests = BookingGuestInputSerializer(
         many=True, write_only=True, required=True,
-        help_text='Список гостей. Первый — основной (обязателен guest_id). child_age — ребёнок; '
-                   'доступно только если у rate_plan.use_child_pricing=True.'
+        help_text='Список гостей. Первый — основной (обязателен guest_id). child_age — ребёнок, '
+                   'доступен для любой брони независимо от тарифа; use_child_pricing тарифа влияет '
+                   'только на то, начисляется ли отдельная детская цена (иначе ребёнок '
+                   'тарифицируется как обычный гость).'
     )
     additional_service_ids = serializers.ListField(
         child=serializers.PrimaryKeyRelatedField(queryset=Service.objects.none()),
@@ -139,6 +141,10 @@ class BookingSerializer(serializers.ModelSerializer):
         help_text='null — гарантия тарифом не настроена. {"required": true, "amount": "..."} — эту сумму '
                    'нужно лично собрать с гостя при подтверждении брони (через сервис не проходит вовсе).'
     )
+    manual_refunded_amount = serializers.SerializerMethodField(
+        help_text='Сколько владелец уже отметил как возвращённое гостю напрямую '
+                   '(POST /bookings/{id}/record_manual_refund/) — бухгалтерская пометка, не движение денег.'
+    )
 
     unit_data = serializers.SerializerMethodField()
     booking_guests = BookingGuestSerializer(many=True, read_only=True)
@@ -163,7 +169,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
-            'paid_amount', 'amount_due', 'overpaid_amount', 'guarantee_notice', 'widget',
+            'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount', 'guarantee_notice', 'widget',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data', 'guest_registration_status',
             'created_at', 'updated_at'
@@ -278,6 +284,9 @@ class BookingSerializer(serializers.ModelSerializer):
     def get_overpaid_amount(self, obj) -> str:
         return str(obj.get_overpaid_amount())
 
+    def get_manual_refunded_amount(self, obj) -> str:
+        return str(obj.get_manual_refunded_amount())
+
     @extend_schema_field({
         'type': 'object', 'nullable': True,
         'properties': {'required': {'type': 'boolean'}, 'amount': {'type': 'string'}},
@@ -348,10 +357,6 @@ class BookingSerializer(serializers.ModelSerializer):
                 )
             children = [g['child_age'] for g in guests if g.get('child_age') is not None]
             if children:
-                if not (rate_plan and rate_plan.use_child_pricing):
-                    raise serializers.ValidationError(
-                        {'guests': _('Выбранный тариф не поддерживает детские цены')}
-                    )
                 if unit:
                     from .utils import get_max_child_age
                     max_age = get_max_child_age(unit)
@@ -657,6 +662,11 @@ class BookingSerializer(serializers.ModelSerializer):
         стоимость меняется только через add_service/remove_service
         (bookings.views.BookingViewSet), здесь их текущая сумма просто
         добавляется поверх заново посчитанной цены проживания.
+
+        Уже оплаченный сервисный сбор (Payment.payment_type=service_fee,
+        см. Payment._process_booking_service_fee) точно так же просто
+        учитывается заново — иначе resize/смена тарифа после оплаты сбора
+        молча вернула бы total_price к полной (недисконтированной) сумме.
         """
         from decimal import Decimal
         from django.db.models import Sum, F
@@ -707,8 +717,13 @@ class BookingSerializer(serializers.ModelSerializer):
             services_total = booking.booking_services.aggregate(
                 s=Sum(F('price_at_booking') * F('quantity'))
             )['s'] or Decimal('0')
+            service_fee_paid = booking.payments.filter(
+                payment_type='service_fee', status='paid'
+            ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
 
-            booking.total_price = base_price + extra_fees + services_total
+            booking.total_price = max(
+                base_price + extra_fees + services_total - service_fee_paid, Decimal('0')
+            )
             booking.save(update_fields=['total_price', 'early_checkin_fee', 'late_checkout_fee'])
 
         return booking
@@ -719,4 +734,14 @@ class RecordManualPaymentSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, min_value=Decimal('0.01'),
         help_text='Сумма доплаты. Если не указана — вся текущая amount_due.'
+    )
+
+
+class RecordManualRefundSerializer(serializers.Serializer):
+    """Тело запроса для BookingViewSet.record_manual_refund — см. bookings.services.record_manual_refund."""
+    amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, min_value=Decimal('0'),
+        help_text='Сумма возврата гостю. Если не указана — расчёт по правилам аннуляции тарифа '
+                   '(как в cancellation_preview.owner_settlement_amount). 0 — ничего не возвращать, '
+                   'вся полученная сумма — простить штраф полностью, любое значение между.'
     )

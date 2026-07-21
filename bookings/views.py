@@ -17,6 +17,7 @@ from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
     GuestSerializer, BookingSerializer,
     BookingGuestSerializer, BookingServiceSerializer, RecordManualPaymentSerializer,
+    RecordManualRefundSerializer,
 )
 from .filters_api import BookingFilter, GuestFilter
 from .notifications import (
@@ -521,6 +522,8 @@ class BookingViewSet(viewsets.ModelViewSet):
                             'check_in': {'type': 'string', 'format': 'date'},
                             'check_out': {'type': 'string', 'format': 'date'},
                             'status': {'type': 'string'},
+                            'total_price': {'type': 'number'},
+                            'paid_amount': {'type': 'number'},
                             'amount_due': {'type': 'number'},
                         },
                     },
@@ -646,3 +649,25 @@ class BookingViewSet(viewsets.ModelViewSet):
         from payments.serializers import PaymentSerializer
         payment = record_additional_manual_payment(booking, amount=serializer.validated_data.get('amount'))
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(request=RecordManualRefundSerializer, responses={200: BookingSerializer})
+    @action(detail=True, methods=['post'])
+    def record_manual_refund(self, request, pk=None):
+        """
+        Зафиксировать возврат гостю по деньгам, полученным владельцем
+        напрямую (payment_type=manual) — только пометка для отчётности,
+        реальных денег система не переводит (владелец возвращает сам,
+        наличными/переводом). amount не обязателен — по умолчанию сумма из
+        cancellation_preview.owner_settlement_amount (получено напрямую
+        минус штраф по правилам аннуляции тарифа); можно передать 0
+        (ничего не возвращать) или любую сумму вплоть до всей полученной —
+        см. bookings.services.record_manual_refund.
+        """
+        booking = self.get_object()
+        serializer = RecordManualRefundSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        from .services import record_manual_refund
+        record_manual_refund(booking, amount=serializer.validated_data.get('amount'))
+        booking.refresh_from_db()
+        return Response(BookingSerializer(booking, context={'request': request}).data)

@@ -294,25 +294,36 @@ class Booking(models.Model):
     def get_paid_amount(self):
         """
         Сколько уже реально оплачено за ПРОЖИВАНИЕ (Payment.status=paid,
-        payment_type='manual') — стоимость номера всегда между гостем и
-        владельцем напрямую, платформа её никогда не касается (см.
-        payments.services.get_booking_service_fee_amount — единственное, что
-        платформа берёт через своего провайдера, это отдельный сервисный
-        сбор, который в total_price/amount_due не входит вовсе).
+        payment_type='manual'), за вычетом того, что владелец уже вернул
+        гостю сам (Payment.refunded_amount — бухгалтерская пометка, см.
+        bookings.services.record_manual_refund). Стоимость номера всегда
+        между гостем и владельцем напрямую, платформа её никогда не
+        касается (см. payments.services.get_booking_service_fee_amount —
+        единственное, что платформа берёт через своего провайдера, это
+        отдельный сервисный сбор, который в total_price/amount_due не
+        входит вовсе).
         """
         from decimal import Decimal
-        from django.db.models import Sum
+        from django.db.models import Sum, F
         return self.payments.filter(
             status='paid', payment_type='manual'
-        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+        ).aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or Decimal('0')
 
     def get_manual_paid_amount(self):
-        """Оплачено владельцу напрямую (мимо сервиса) — наличные/перевод в обход эквайринга."""
+        """Оплачено владельцу напрямую (мимо сервиса), за вычетом уже возвращённого им самим."""
+        from decimal import Decimal
+        from django.db.models import Sum, F
+        return self.payments.filter(
+            status='paid', payment_type='manual'
+        ).aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or Decimal('0')
+
+    def get_manual_refunded_amount(self):
+        """Сколько владелец уже отметил как возвращённое гостю напрямую (см. record_manual_refund)."""
         from decimal import Decimal
         from django.db.models import Sum
         return self.payments.filter(
-            status='paid', payment_type='manual'
-        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+            payment_type='manual'
+        ).aggregate(s=Sum('refunded_amount'))['s'] or Decimal('0')
 
     def get_amount_due(self):
         """Остаток к оплате — total_price за вычетом уже оплаченного, не меньше 0."""
@@ -369,8 +380,6 @@ class BookingGuest(models.Model):
                 raise ValidationError({
                     'child_age': _('Возраст ребёнка должен быть от 0 до %(max_age)s лет') % {'max_age': max_age}
                 })
-            if not (self.booking.rate_plan_id and self.booking.rate_plan.use_child_pricing):
-                raise ValidationError({'child_age': _('Тариф этой брони не поддерживает детские цены')})
 
     def save(self, *args, **kwargs):
         self.full_clean()

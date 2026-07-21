@@ -53,6 +53,14 @@ GENDER_CHOICES = [
     ('female', 'Женский'),
 ]
 
+# Верхняя граница возраста "ребёнка" (bookings.utils.get_max_child_age),
+# когда ни на одном уровне (Unit/UnitCategory/Hotel/User) не настроен
+# child_price_age_to — дефолтный диапазон селектора "от 0 (до 1 года) до
+# 14 лет", не связано с тем, поддерживает ли тариф детские цены
+# (use_child_pricing управляет только ценой, не тем, можно ли вообще
+# зарегистрировать ребёнка в брони).
+DEFAULT_MAX_CHILD_AGE = 14
+
 # Способ оплаты РУЧНОЙ брони при создании (bookings.serializers.BookingSerializer,
 # payments.services.record_manual_booking_payment) — не путать с
 # Payment.PAYMENT_TYPES (payments/models.py), у которого свой, более широкий
