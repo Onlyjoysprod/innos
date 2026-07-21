@@ -322,6 +322,25 @@ def get_early_late_checkin_options(rate_plan, unit, check_in, check_out, exclude
     return {'early_checkin': early, 'late_checkout': late}
 
 
+def get_guarantee_notice(rate_plan, unit, check_in, total_price):
+    """
+    Гарантия бронирования тарифа (RatePlan.guarantee_type=prepayment) больше
+    НЕ оплачивается через провайдера при бронировании через виджет — гость
+    там сразу платит только сервисный сбор платформы. Вместо оплаты это
+    теперь просто уведомление: депозит гость вносит ЛИЧНО владельцу, когда
+    тот свяжется с ним для подтверждения (тем же способом, что и остаток
+    стоимости проживания — вне сервиса, см. payments.services.
+    record_manual_booking_payment для владельческой фиксации такой оплаты).
+
+    Возвращает None, если у тарифа нет гарантии (или брони без rate_plan —
+    ручная бронь без тарифа), иначе {"required": True, "amount": "..."}.
+    """
+    if not rate_plan or rate_plan.guarantee_type != 'prepayment':
+        return None
+    amount = rate_plan.calculate_guarantee_amount(unit, check_in, total_price)
+    return {'required': True, 'amount': str(amount)}
+
+
 def get_eligible_rate_plans(unit, check_in, check_out, channel, guests_count=None):
     """
     Тарифы, подключённые к единице, доступные для указанного канала
@@ -534,7 +553,7 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     paid_by_booking = {
         row['booking_id']: row['total'] for row in
         Payment.objects.filter(
-            booking_id__in=booking_ids, status='paid', payment_type__in=['deposit', 'full', 'manual'],
+            booking_id__in=booking_ids, status='paid', payment_type='manual',
         ).values('booking_id').annotate(total=Sum('amount'))
     }
 

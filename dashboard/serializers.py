@@ -49,32 +49,25 @@ class BookingCountsSerializer(serializers.Serializer):
 
 class RevenueSerializer(serializers.Serializer):
     """
-    Выручка владельца, без учёта оплаты подписки платформе.
+    manual_bookings_total/manual_bookings_this_month — реальный доход
+    ВЛАДЕЛЬЦА за проживание (Payment, payment_type=manual — оплата гостем
+    напрямую владельцу, мимо платформы; см.
+    payments.services.record_manual_booking_payment/
+    record_additional_manual_payment). Платформа стоимость проживания
+    никогда не касается — не важно, создана бронь вручную или через виджет.
 
-    total_paid/this_month_paid/pending_amount — деньги, реально прошедшие
-    через сервис (Payment, payment_type in deposit/full).
-
-    manual_bookings_total/manual_bookings_this_month — сумма броней,
-    созданных вручную (гость платит владельцу напрямую, мимо сервиса).
-    Это тоже доход владельца, просто сервис его не видел и не проводил —
-    поэтому фронт может показывать эти суммы отдельным полем (детализация
-    "откуда деньги") и/или включать в общий доход через total_combined.
-
-    total_combined/this_month_combined — сумма двух источников выше, для
-    переключателя "весь доход владельца" vs "доход через сервис".
-
-    commission_from_manual_bookings — зафиксированная (не списанная с
-    баланса) комиссия платформы по ручным броням, см.
-    payments.services.record_manual_booking_commission.
+    service_fee_collected/service_fee_collected_this_month/service_fee_pending —
+    это НЕ доход владельца, а собственная выручка ПЛАТФОРМЫ: сервисный сбор,
+    который гость платит через виджет за сам факт бронирования (Payment,
+    payment_type=service_fee — единственное, что реально проходит через наш
+    эквайринг). Показывается отдельно, намеренно не складывается с
+    manual_bookings_total — разные, не связанные друг с другом деньги.
     """
-    total_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
-    this_month_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
-    pending_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
     manual_bookings_total = serializers.DecimalField(max_digits=12, decimal_places=2)
     manual_bookings_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
-    total_combined = serializers.DecimalField(max_digits=12, decimal_places=2)
-    this_month_combined = serializers.DecimalField(max_digits=12, decimal_places=2)
-    commission_from_manual_bookings = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_collected = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_collected_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_pending = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
 class OccupancySerializer(serializers.Serializer):

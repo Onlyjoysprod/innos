@@ -9,7 +9,6 @@ from datetime import datetime
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
-from core.constants import BOOKING_PAYMENT_TYPE_CHOICES
 from core.utils import absolute_media_url
 from core.validators import validate_phone
 from bookings.models import Booking
@@ -119,11 +118,18 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         help_text='Доступность и оценочная стоимость раннего заезда/позднего выезда — только '
                    'если в запросе переданы start_date и end_date (по ним определяется тариф).'
     )
-    guarantee = serializers.SerializerMethodField(
-        help_text='Гарантия бронирования выбранного тарифа — только если в запросе переданы '
-                   'start_date и end_date. {"type": "none"} — предоплата не настроена, доступна '
-                   'только полная оплата. {"type": "prepayment", "deposit_amount": ..., '
-                   '"full_amount": ...} — можно выбрать предоплату или полную оплату.'
+    service_fee_amount = serializers.SerializerMethodField(
+        help_text='Сумма сервисного сбора платформы за бронирование этой единицы на выбранные даты '
+                   '(только если в запросе переданы start_date и end_date) — единственное, что гость '
+                   'платит через наш платёжный интерфейс; стоимость проживания — напрямую владельцу, '
+                   'вне сервиса. "0" — сбор не настроен, шаг оплаты при бронировании не нужен вовсе.'
+    )
+    guarantee_notice = serializers.SerializerMethodField(
+        help_text='Гарантия бронирования выбранного тарифа (только если переданы start_date/end_date). '
+                   'null — гарантия не настроена. {"required": true, "amount": "..."} — у тарифа настроен '
+                   'депозит: гость должен быть уведомлён, что внесёт эту сумму ЛИЧНО владельцу, когда тот '
+                   'свяжется с ним для подтверждения брони — через наш платёжный интерфейс эта сумма не '
+                   'списывается (см. service_fee_amount — единственное, что оплачивается сразу).'
     )
     child_pricing = serializers.SerializerMethodField(
         help_text='Доступность и параметры детских цен для выбранного тарифа (start_date/end_date). '
@@ -137,7 +143,7 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'hotel', 'category', 'name', 'description', 'adult_capacity', 'child_capacity', 'area', 'floor',
             'effective', 'currency', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
-            'guarantee', 'child_pricing',
+            'service_fee_amount', 'guarantee_notice', 'child_pricing',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -210,23 +216,28 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             return None
         return get_early_late_checkin_options(rate_plan, obj, start_date, end_date)
 
-    def get_guarantee(self, obj) -> dict | None:
+    def get_service_fee_amount(self, obj) -> str | None:
         start_date, end_date = self._parse_dates()
         if not start_date:
             return None
         from bookings.utils import get_cheapest_eligible_rate_plan, calculate_price_for_period
+        from payments.services import get_booking_service_fee_amount
         rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
         if not rate_plan:
             return None
-        if rate_plan.guarantee_type != 'prepayment':
-            return {'type': 'none'}
         total_price = calculate_price_for_period(rate_plan, obj, start_date, end_date)
-        deposit_amount = rate_plan.calculate_guarantee_amount(obj, start_date, total_price)
-        return {
-            'type': 'prepayment',
-            'deposit_amount': str(deposit_amount),
-            'full_amount': str(total_price),
-        }
+        return str(get_booking_service_fee_amount(obj.user, total_price))
+
+    def get_guarantee_notice(self, obj) -> dict | None:
+        start_date, end_date = self._parse_dates()
+        if not start_date:
+            return None
+        from bookings.utils import get_cheapest_eligible_rate_plan, calculate_price_for_period, get_guarantee_notice
+        rate_plan = get_cheapest_eligible_rate_plan(obj, start_date, end_date, channel='booking_engine')
+        if not rate_plan:
+            return None
+        total_price = calculate_price_for_period(rate_plan, obj, start_date, end_date)
+        return get_guarantee_notice(rate_plan, obj, start_date, total_price)
 
     def get_child_pricing(self, obj) -> dict:
         start_date, end_date = self._parse_dates()
@@ -367,6 +378,8 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             rate_plan, unit, validated_data['check_in'], validated_data['check_out'],
             adults_count=adults_count or 1, child_ages=children,
         )
+        from payments.services import get_booking_service_fee_amount
+        service_fee_amount = get_booking_service_fee_amount(owner, total_price)
         booking = Booking.objects.create(
             unit=unit,
             rate_plan=rate_plan,
@@ -376,13 +389,13 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
             guests_count=validated_data['guests_count'],
             total_price=total_price,
             source='widget',
-            # awaiting_payment — только если тариф требует предоплату
-            # (guarantee_type=prepayment): деньги обязаны пройти через
-            # сервис, и до ответа провайдера владелец не может ни
-            # подтвердить, ни отменить бронь вручную. Иначе (guarantee_type
-            # =none) — деньги через сервис не обязательны, бронь по сути
-            # как ручная, стартует как "ожидает подтверждения" (pending).
-            status='awaiting_payment' if rate_plan.guarantee_type == 'prepayment' else 'pending',
+            # awaiting_payment — только пока не оплачен сервисный сбор
+            # платформы (если он вообще настроен у владельца, см.
+            # get_booking_service_fee_amount) — до его оплаты владелец не
+            # может ни подтвердить, ни отменить бронь вручную (см.
+            # bookings.services). Сбор не настроен (0) — платить нечего,
+            # бронь сразу "ожидает подтверждения" (pending), как и ручная.
+            status='awaiting_payment' if service_fee_amount > 0 else 'pending',
             guest_access_token=uuid.uuid4(),
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
@@ -402,12 +415,15 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
 
 
 class WidgetBookingPayRequestSerializer(serializers.Serializer):
-    """Тело запроса WidgetBookingPayView — задокументировано отдельно для OpenAPI-схемы."""
+    """
+    Тело запроса WidgetBookingPayView — задокументировано отдельно для
+    OpenAPI-схемы. Только token — платить нечего выбирать, сумма и есть
+    сервисный сбор платформы (см. payments.services.create_booking_service_fee_payment).
+    """
     token = serializers.UUIDField(
         required=False,
         help_text='guest_access_token брони. Можно передать в query-параметре ?token= вместо тела.'
     )
-    payment_type = serializers.ChoiceField(choices=BOOKING_PAYMENT_TYPE_CHOICES, required=False, default='full')
 
 
 class WidgetBookingResultSerializer(serializers.ModelSerializer):
@@ -415,13 +431,21 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
     unit_name = serializers.CharField(source='unit.name', read_only=True)
     paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
     amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
+    guarantee_notice = serializers.SerializerMethodField(
+        help_text='null — гарантия тарифом не настроена. {"required": true, "amount": "..."} — эту сумму '
+                   'гость вносит ЛИЧНО владельцу при подтверждении брони, через сервис не списывается.'
+    )
 
     class Meta:
         model = Booking
         fields = [
             'id', 'booking_number', 'guest_access_token', 'unit_name', 'check_in', 'check_out',
-            'guests_count', 'total_price', 'status', 'paid_amount', 'amount_due', 'created_at'
+            'guests_count', 'total_price', 'status', 'paid_amount', 'amount_due', 'guarantee_notice', 'created_at'
         ]
+
+    def get_guarantee_notice(self, obj) -> dict | None:
+        from bookings.utils import get_guarantee_notice
+        return get_guarantee_notice(obj.rate_plan, obj.unit, obj.check_in, obj.total_price)
 
     def get_paid_amount(self, obj) -> str:
         return str(obj.get_paid_amount())

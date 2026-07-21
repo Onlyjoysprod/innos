@@ -1,6 +1,7 @@
 # bookings/views.py
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
@@ -77,16 +78,34 @@ class BookingViewSet(viewsets.ModelViewSet):
                 })
 
         # payment_type читаем до save() — BookingSerializer.create() выкидывает
-        # его из validated_data перед вызовом Booking.objects.create()
-        payment_type = serializer.validated_data.get('payment_type', 'full')
+        # его из validated_data перед вызовом Booking.objects.create().
+        # Не передан (None) — бронь стартует без платежа (amount_due =
+        # total_price), как и обычная бронь; оплата фиксируется отдельно
+        # через record_manual_payment, когда владелец её реально получит.
+        payment_type = serializer.validated_data.get('payment_type')
         booking = serializer.save()
 
-        if booking.is_manual:
+        if booking.is_manual and payment_type:
             from payments.services import record_manual_booking_payment
             record_manual_booking_payment(booking, payment_type=payment_type)
 
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)
+
+    def perform_update(self, serializer):
+        """
+        Пока бронь awaiting_payment (ждём ответа от провайдера по уже
+        запущенному платежу) — никакие правки владельца недопустимы: провайдер
+        может провести платёж на цену/состав, зафиксированные на момент его
+        создания, и любое изменение брони в это окно (даты, тариф, гости,
+        услуги) создаёт рассинхронизацию с уже запущенным платежом. Та же
+        логика, что уже действует для confirm/cancel/record_manual_payment.
+        """
+        if serializer.instance.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
+            })
+        serializer.save()
 
     @extend_schema(
         request=inline_serializer('BookingAddGuestRequest', {
@@ -100,6 +119,10 @@ class BookingViewSet(viewsets.ModelViewSet):
     def add_guest(self, request, pk=None):
         """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
         booking = self.get_object()
+        if booking.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
+            })
         guest_id = request.data.get('guest_id')
         child_age = request.data.get('child_age')
         is_main = request.data.get('is_main', False)
@@ -161,6 +184,10 @@ class BookingViewSet(viewsets.ModelViewSet):
         любого гостя (включая ребёнка без своего профиля) по booking_guest_id.
         """
         booking = self.get_object()
+        if booking.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
+            })
         guest_id = request.data.get('guest_id')
         booking_guest_id = request.data.get('booking_guest_id')
 
@@ -194,15 +221,28 @@ class BookingViewSet(viewsets.ModelViewSet):
         request=inline_serializer('BookingAddServiceRequest', {
             'service_id': serializers.IntegerField(),
             'quantity': serializers.IntegerField(required=False, default=1),
+            'price_override': serializers.DecimalField(
+                max_digits=10, decimal_places=2, required=False, allow_null=True, min_value=Decimal('0'),
+            ),
         }),
         responses={201: BookingServiceSerializer},
     )
     @action(detail=True, methods=['post'])
     def add_service(self, request, pk=None):
-        """Добавить услугу к бронированию"""
+        """
+        Добавить услугу к бронированию — стоимость (price_at_booking * quantity)
+        добавляется к total_price. price_override — подключить услугу дешевле
+        обычного или вовсе бесплатно (0), не трогая её цену в каталоге —
+        например, разовый комплимент гостю.
+        """
         booking = self.get_object()
+        if booking.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
+            })
         service_id = request.data.get('service_id')
         quantity = request.data.get('quantity', 1)
+        price_override = request.data.get('price_override')
 
         if not service_id:
             raise ValidationError({
@@ -222,14 +262,24 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': _('Услуга уже добавлена к этому бронированию')
             })
 
+        if price_override is not None:
+            price_at_booking = Decimal(str(price_override))
+            if price_at_booking < 0:
+                raise ValidationError({'detail': _('price_override не может быть отрицательным')})
+        else:
+            price_at_booking = service.price
+
         booking_service = BookingService.objects.create(
             booking=booking,
             service=service,
             quantity=quantity,
-            price_at_booking=service.price
+            price_at_booking=price_at_booking,
         )
 
-        booking.save()
+        added = price_at_booking * quantity
+        if added:
+            booking.total_price += added
+            booking.save(update_fields=['total_price'])
 
         serializer = BookingServiceSerializer(booking_service)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -240,8 +290,12 @@ class BookingViewSet(viewsets.ModelViewSet):
     )
     @action(detail=True, methods=['post'])
     def remove_service(self, request, pk=None):
-        """Удалить услугу из бронирования"""
+        """Удалить услугу из бронирования — симметрично вычитает уже начисленную за неё сумму из total_price."""
         booking = self.get_object()
+        if booking.status == 'awaiting_payment':
+            raise ValidationError({
+                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
+            })
         service_id = request.data.get('service_id')
 
         if not service_id:
@@ -259,8 +313,14 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'detail': _('Услуга не найдена в этом бронировании')
             })
 
+        # Вычитаем сумму, реально начисленную ЭТИМ конкретным подключением
+        # (price_at_booking * quantity на момент добавления), а не текущую
+        # цену услуги из каталога — она могла с тех пор измениться.
+        removed = booking_service.price_at_booking * booking_service.quantity
         booking_service.delete()
-        booking.save()
+        if removed:
+            booking.total_price = max(booking.total_price - removed, Decimal('0'))
+            booking.save(update_fields=['total_price'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'])
@@ -283,6 +343,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             'penalty_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
             'acquiring_fee_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
             'refund_via_platform': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'service_fee_refund_auto': serializers.BooleanField(),
             'owner_settlement_amount': serializers.DecimalField(max_digits=10, decimal_places=2),
             'refunded_payment_ids': serializers.ListField(child=serializers.IntegerField()),
         })},
@@ -291,9 +352,13 @@ class BookingViewSet(viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         """
         Отменить бронирование (только из pending/confirmed — awaiting_payment
-        вручную отменить нельзя, см. ниже). Для не ручных броней сразу
-        запускает автоматический возврат через эквайринг на сумму
-        preview['refund_via_platform'] — см. bookings.services.cancel_booking.
+        вручную отменить нельзя, см. ниже). Если по брони оплачен сервисный
+        сбор платформы и до заезда ещё больше SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
+        дней (service_fee_refund_auto=true) — сразу запускает автоматический
+        возврат через эквайринг на сумму refund_via_platform. Иначе (слишком
+        близко к заезду) — автовозврат не запускается, письмо уходит в
+        поддержку, refunded_payment_ids будет пустым — см.
+        bookings.services.cancel_booking.
         """
         booking = self.get_object()
         if booking.status == 'awaiting_payment':

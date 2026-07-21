@@ -292,19 +292,18 @@ class Booking(models.Model):
         return calculate_price_for_period(self.rate_plan, self.unit, self.check_in, self.check_out)
 
     def get_paid_amount(self):
-        """Сколько уже реально оплачено по этой брони (Payment.status=paid)."""
+        """
+        Сколько уже реально оплачено за ПРОЖИВАНИЕ (Payment.status=paid,
+        payment_type='manual') — стоимость номера всегда между гостем и
+        владельцем напрямую, платформа её никогда не касается (см.
+        payments.services.get_booking_service_fee_amount — единственное, что
+        платформа берёт через своего провайдера, это отдельный сервисный
+        сбор, который в total_price/amount_due не входит вовсе).
+        """
         from decimal import Decimal
         from django.db.models import Sum
         return self.payments.filter(
-            status='paid', payment_type__in=['deposit', 'full', 'manual']
-        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
-
-    def get_platform_paid_amount(self):
-        """Оплачено через сервис (эквайринг, payment_type in deposit/full) — реально у нас на счету."""
-        from decimal import Decimal
-        from django.db.models import Sum
-        return self.payments.filter(
-            status='paid', payment_type__in=['deposit', 'full']
+            status='paid', payment_type='manual'
         ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
 
     def get_manual_paid_amount(self):
@@ -319,6 +318,16 @@ class Booking(models.Model):
         """Остаток к оплате — total_price за вычетом уже оплаченного, не меньше 0."""
         from decimal import Decimal
         return max(self.total_price - self.get_paid_amount(), Decimal('0'))
+
+    def get_overpaid_amount(self):
+        """
+        Переплата — оплачено больше, чем сейчас стоит бронь (total_price
+        уменьшился после редактирования: сняли гостя/услугу, сократили даты).
+        Не возвращается автоматически — только для отображения владельцу
+        ("к возврату"), возврат — отдельное явное действие.
+        """
+        from decimal import Decimal
+        return max(self.get_paid_amount() - self.total_price, Decimal('0'))
 
 
 class BookingGuest(models.Model):

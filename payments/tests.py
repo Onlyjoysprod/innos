@@ -233,6 +233,46 @@ class SubscriptionCommissionTests(APITestCase):
         self.assertEqual(Decimal(resp.data['amount_after_commission']), Decimal(str(self.paid_tariff.price)))
 
 
+class ManualPaymentNeverChargesPlatformCommissionTests(APITestCase):
+    """
+    payment_type=manual — платформа стоимость проживания вообще не касается,
+    поэтому calculate_commission() для него всегда 0, даже при активной и
+    ненулевой PlatformCommission у владельца (та используется только для
+    расчёта отдельного сервисного сбора, см. get_booking_service_fee_amount).
+    """
+
+    def setUp(self):
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+        from payments.models import PlatformCommission
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('manual_commission_owner', tariff=self.trial)
+        self.commission = PlatformCommission.objects.create(
+            name='__test_manual_no_commission__', commission_percent=Decimal('10'),
+            commission_fixed=Decimal('50'), is_active=True,
+        )
+        self.owner.platform_commission = self.commission
+        self.owner.save()
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        self.booking = Booking.objects.create(
+            unit=unit, is_manual=True, total_price=1000,
+            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
+        )
+
+    def test_manual_payment_commission_always_zero(self):
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=Decimal('500'),
+            payment_type='manual', status='paid', customer_email='g@test.local',
+        )
+        payment.calculate_commission()
+        payment.save()
+        self.assertEqual(payment.commission, Decimal('0'))
+        self.assertEqual(payment.amount_after_commission, Decimal('500'))
+
+
 class MinBalanceTopUpTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()
@@ -276,7 +316,7 @@ class RefundTests(APITestCase):
 
     def _payment(self, **kwargs):
         defaults = dict(
-            user=self.owner, provider=self.provider, amount=1000, payment_type='full',
+            user=self.owner, provider=self.provider, amount=1000, payment_type='service_fee',
             status='paid', customer_email='guest@test.local',
         )
         defaults.update(kwargs)
@@ -423,7 +463,7 @@ class BookingPaidAmountTests(APITestCase):
 
     def test_partial_payment_leaves_remainder(self):
         Payment.objects.create(
-            user=self.owner, booking=self.booking, amount=400, payment_type='deposit',
+            user=self.owner, booking=self.booking, amount=400, payment_type='manual',
             status='paid', customer_email='guest@test.local',
         )
         self.assertEqual(self.booking.get_paid_amount(), Decimal('400'))
@@ -431,7 +471,7 @@ class BookingPaidAmountTests(APITestCase):
 
     def test_pending_payments_do_not_count(self):
         Payment.objects.create(
-            user=self.owner, booking=self.booking, amount=400, payment_type='deposit',
+            user=self.owner, booking=self.booking, amount=400, payment_type='manual',
             status='pending', customer_email='guest@test.local',
         )
         self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))
@@ -439,10 +479,19 @@ class BookingPaidAmountTests(APITestCase):
 
     def test_fully_paid_leaves_zero_due(self):
         Payment.objects.create(
-            user=self.owner, booking=self.booking, amount=1000, payment_type='full',
+            user=self.owner, booking=self.booking, amount=1000, payment_type='manual',
             status='paid', customer_email='guest@test.local',
         )
         self.assertEqual(self.booking.get_amount_due(), Decimal('0'))
+
+    def test_service_fee_payment_does_not_count_toward_paid_amount(self):
+        """Сервисный сбор — не оплата проживания, в paid_amount/amount_due не учитывается вовсе."""
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=150, payment_type='service_fee',
+            status='paid', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('1000'))
 
 
 class ManualBookingGuaranteePaymentTests(APITestCase):
@@ -496,26 +545,34 @@ class ManualBookingGuaranteePaymentTests(APITestCase):
             record_manual_booking_payment(booking, payment_type='deposit')
 
 
-class WidgetBookingGuaranteePaymentTests(APITestCase):
-    """create_widget_booking_payment() — расчёт суммы deposit/full и защита от повторной оплаты."""
+class BookingServiceFeePaymentTests(APITestCase):
+    """
+    create_booking_service_fee_payment()/get_booking_service_fee_amount() —
+    единственный вид платежа, реально проходящий через наш эквайринг:
+    сумма считается от PlatformCommission владельца, а не от тарифа брони.
+    """
 
     def setUp(self):
         from hotels.models import Hotel
         from units.models import Unit
-        from accounts.testing_utils import make_rate_plan_with_price
         from bookings.models import Booking, Guest, BookingGuest
+        from payments.models import PlatformCommission
 
         self.trial = make_trial_tariff()
-        self.owner = create_active_user('widget_guarantee_owner', tariff=self.trial)
+        self.owner = create_active_user('service_fee_owner', tariff=self.trial)
+        self.commission = PlatformCommission.objects.create(
+            name='__test_service_fee_commission__', commission_percent=Decimal('10'),
+            commission_fixed=Decimal('50'), is_active=True,
+        )
+        self.owner.platform_commission = self.commission
+        self.owner.save()
+        from accounts.testing_utils import make_rate_plan_with_price
+
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
-        self.rate_plan = make_rate_plan_with_price(
-            self.owner, self.unit, '2026-09-01', '2026-09-03', 1000,
-            guarantee_type='prepayment', guarantee_prepayment_type='percent',
-            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
-        )
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-03', 500)
         self.booking = Booking.objects.create(
-            unit=self.unit, rate_plan=self.rate_plan, source='widget',
+            unit=self.unit, rate_plan=rate_plan, source='widget', total_price=Decimal('1000'),
             check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
         )
         guest = Guest.objects.create(
@@ -523,59 +580,50 @@ class WidgetBookingGuaranteePaymentTests(APITestCase):
         )
         BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
         self.provider, _ = PaymentProvider.objects.get_or_create(
-            slug='__test_widget_guarantee_provider__',
-            defaults=dict(name='Widget Guarantee Test Provider', config={}, is_active=True, is_default=True,
+            slug='__test_service_fee_provider__',
+            defaults=dict(name='Service Fee Test Provider', config={}, is_active=True, is_default=True,
                           commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
         )
 
-    def test_deposit_amount_matches_guarantee(self):
-        from payments.services import create_widget_booking_payment
+    def test_fee_amount_computed_from_platform_commission(self):
+        from payments.services import get_booking_service_fee_amount
+        # 10% от 1000 + 50 фикс. = 150
+        self.assertEqual(get_booking_service_fee_amount(self.owner, self.booking.total_price), Decimal('150'))
 
-        payment = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
-        self.assertEqual(payment.amount, self.booking.total_price * Decimal('0.4'))
+    def test_fee_zero_when_commission_inactive(self):
+        from payments.services import get_booking_service_fee_amount
+        self.commission.is_active = False
+        self.commission.save()
+        self.assertEqual(get_booking_service_fee_amount(self.owner, self.booking.total_price), Decimal('0'))
 
-    def test_full_after_deposit_charges_remainder_only(self):
-        from payments.services import create_widget_booking_payment
+    def test_fee_zero_when_no_commission_assigned(self):
+        from payments.services import get_booking_service_fee_amount
+        self.owner.platform_commission = None
+        self.owner.save()
+        self.assertEqual(get_booking_service_fee_amount(self.owner, self.booking.total_price), Decimal('0'))
 
-        deposit = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
-        deposit.mark_as_paid()
+    def test_create_payment_charges_computed_fee(self):
+        from payments.services import create_booking_service_fee_payment
 
-        full = create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
-        self.assertEqual(full.amount, self.booking.total_price - deposit.amount)
+        payment = create_booking_service_fee_payment(self.booking, provider=self.provider)
+        self.assertEqual(payment.amount, Decimal('150'))
+        self.assertEqual(payment.payment_type, 'service_fee')
 
-    def test_deposit_rejected_once_already_covered(self):
+    def test_repeat_call_returns_existing_unfinished_payment(self):
+        from payments.services import create_booking_service_fee_payment
+
+        first = create_booking_service_fee_payment(self.booking, provider=self.provider)
+        second = create_booking_service_fee_payment(self.booking, provider=self.provider)
+        self.assertEqual(first.id, second.id)
+
+    def test_rejected_when_fee_not_required(self):
         from rest_framework.exceptions import ValidationError
-        from payments.services import create_widget_booking_payment
+        from payments.services import create_booking_service_fee_payment
 
-        deposit = create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
-        deposit.mark_as_paid()
-
+        self.owner.platform_commission = None
+        self.owner.save()
         with self.assertRaises(ValidationError):
-            create_widget_booking_payment(self.booking, payment_type='deposit', provider=self.provider)
-
-    def test_payment_rejected_once_fully_paid(self):
-        from rest_framework.exceptions import ValidationError
-        from payments.services import create_widget_booking_payment
-
-        full = create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
-        full.mark_as_paid()
-
-        with self.assertRaises(ValidationError):
-            create_widget_booking_payment(self.booking, payment_type='full', provider=self.provider)
-
-    def test_deposit_rejected_without_guarantee(self):
-        from rest_framework.exceptions import ValidationError
-        from accounts.testing_utils import make_rate_plan_with_price
-        from bookings.models import Booking
-        from payments.services import create_widget_booking_payment
-
-        plain_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-10-01', '2026-10-03', 1000)
-        booking = Booking.objects.create(
-            unit=self.unit, rate_plan=plain_plan, source='widget',
-            check_in='2026-10-01', check_out='2026-10-03', guests_count=1,
-        )
-        with self.assertRaises(ValidationError):
-            create_widget_booking_payment(booking, payment_type='deposit', provider=self.provider)
+            create_booking_service_fee_payment(self.booking, provider=self.provider)
 
 
 class RecordAdditionalManualPaymentTests(APITestCase):
@@ -670,7 +718,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         """penalty_amount передан явно — не пересчитывается по правилам тарифа (penalty=0 у тарифа)."""
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund(penalty_amount=Decimal('1500'))
         self.assertEqual(payment.status, 'refunded')
@@ -682,7 +730,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         """penalty_amount=None (старое поведение) — считает по правилам тарифа брони (тут 0)."""
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund()
         self.assertEqual(payment.refund_penalty_amount, Decimal('0'))
@@ -691,7 +739,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
     def test_acquiring_fee_deducted_from_refund(self):
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund(penalty_amount=Decimal('0'))
         self.assertEqual(payment.refund_provider_fee_amount, Decimal('80'))  # 2% от 4000
@@ -700,7 +748,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
     def test_penalty_plus_fee_never_exceed_amount(self):
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('100'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('100'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund(penalty_amount=Decimal('100'))
         self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))  # штраф уже съел всё
@@ -710,7 +758,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         """TestPaymentHandler (handler_class='') всегда success=True — минуя refund_pending за один вызов."""
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund(penalty_amount=Decimal('0'))
         self.assertEqual(payment.status, 'refunded')
@@ -721,7 +769,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
 
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.return_value = {'success': False}
@@ -740,7 +788,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
 
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.side_effect = ConnectionError('timeout')
@@ -756,7 +804,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
 
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
-            amount=Decimal('4000'), payment_type='full', status='paid', customer_email='g@test.local',
+            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.return_value = {'success': False}
@@ -770,40 +818,29 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         self.assertEqual(payment.refund_penalty_amount, Decimal('1000'))
 
 
-class PaymentCreateSerializerManualBookingGuardTests(APITestCase):
-    """PaymentCreateSerializer отклоняет deposit/full для ручных броней — деньги должны идти мимо сервиса."""
+class PaymentCreateSerializerRestrictedToBalanceAndSubscriptionTests(APITestCase):
+    """
+    POST /api/v1/payments/ больше не умеет платить за бронь вообще — ни
+    deposit/full (эти платёжные типы упразднены целиком), ни service_fee
+    (создаётся только автоматически при бронировании через виджет), ни
+    manual (фиксируется только через POST /bookings/{id}/record_manual_payment/).
+    Через этот эндпоинт доступны только пополнение баланса и оплата подписки.
+    """
 
     def setUp(self):
-        from hotels.models import Hotel
-        from units.models import Unit
-        from bookings.models import Booking
-
         self.trial = make_trial_tariff()
-        self.owner = create_active_user('manual_guard_owner', tariff=self.trial)
-        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
-        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
-        self.manual_booking = Booking.objects.create(
-            unit=self.unit, is_manual=True, total_price=1000,
-            check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
-        )
-        PaymentProvider.objects.get_or_create(
-            slug='__test_manual_guard_provider__',
-            defaults=dict(name='Manual Guard Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
-        )
+        self.owner = create_active_user('payment_create_restricted_owner', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
 
-    def test_deposit_for_manual_booking_rejected(self):
+    def test_service_fee_payment_type_rejected(self):
         resp = self.client.post('/api/v1/payments/', data={
-            'booking_id': self.manual_booking.id, 'payment_type': 'deposit',
-            'amount': '500', 'customer_email': 'g@test.local',
+            'payment_type': 'service_fee', 'amount': '150', 'customer_email': 'g@test.local',
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
-    def test_full_for_manual_booking_rejected(self):
+    def test_manual_payment_type_rejected(self):
         resp = self.client.post('/api/v1/payments/', data={
-            'booking_id': self.manual_booking.id, 'payment_type': 'full',
-            'amount': '1000', 'customer_email': 'g@test.local',
+            'payment_type': 'manual', 'amount': '1000', 'customer_email': 'g@test.local',
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
@@ -850,11 +887,7 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
         self.owner = create_active_user('webhook_fail_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
-        self.rate_plan = make_rate_plan_with_price(
-            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
-            guarantee_type='prepayment', guarantee_prepayment_type='percent',
-            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
-        )
+        self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
         self.provider = PaymentProvider.objects.create(
             name='Webhook Fail Provider', slug='__test_webhook_fail_provider__', is_active=True,
         )
@@ -868,7 +901,7 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
         BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
         self.payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
-            amount=400, payment_type='deposit', status='pending',
+            amount=400, payment_type='service_fee', status='pending',
             external_id='ext_webhook_fail_1', customer_email='webhook_fail@test.local',
         )
 

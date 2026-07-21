@@ -218,10 +218,6 @@ class WidgetBookingPayView(APIView):
         if not booking:
             raise ValidationError({'detail': _('Бронь не найдена или неверный token')})
 
-        payment_type = request.data.get('payment_type', 'full')
-        if payment_type not in ['deposit', 'full']:
-            raise ValidationError({'detail': _('payment_type должен быть deposit или full')})
-
-        from payments.services import create_widget_booking_payment
-        payment = create_widget_booking_payment(booking, payment_type=payment_type)
+        from payments.services import create_booking_service_fee_payment
+        payment = create_booking_service_fee_payment(booking)
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)

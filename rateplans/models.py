@@ -213,6 +213,14 @@ class RatePlan(models.Model):
     )
 
     # --- Гарантия бронирования ---
+    # Больше НЕ управляет оплатой через наш платёжный интерфейс (виджет) —
+    # там гость всегда платит только сервисный сбор платформы, см.
+    # payments.services.get_booking_service_fee_amount. Используется только
+    # как удобная предустановка суммы при РУЧНОЙ фиксации оплаты владельцем
+    # (BookingSerializer.payment_type='deposit', payments.services.
+    # record_manual_booking_payment) — стоимость проживания эта настройка
+    # никак не гейтит для широких платежей через сервис, только помогает
+    # владельцу быстро посчитать "сколько гость должен был внести предоплаты".
     guarantee_type = models.CharField(
         max_length=10, choices=GUARANTEE_CHOICES, default='none', verbose_name='Гарантия бронирования'
     )

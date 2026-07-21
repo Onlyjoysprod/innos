@@ -119,14 +119,26 @@ class BookingSerializer(serializers.ModelSerializer):
                    'услуги, входящие в тариф, подключаются автоматически и здесь указывать не нужно.'
     )
     payment_type = serializers.ChoiceField(
-        choices=BOOKING_PAYMENT_TYPE_CHOICES, required=False, default='full',
+        choices=BOOKING_PAYMENT_TYPE_CHOICES, required=False, default=None, allow_null=True,
         write_only=True,
         help_text='Только для ручных броней (is_manual=True) — как записать оплату при создании: '
                    'по гарантии тарифа (deposit, требует rate_plan.guarantee_type=prepayment) или '
-                   'сразу целиком (full). Остаток отслеживается через amount_due.'
+                   'сразу целиком (full). Не передано (или null) — бронь стартует без платежа '
+                   '(вся сумма в amount_due), как обычно; оплата фиксируется отдельно через '
+                   'POST /bookings/{id}/record_manual_payment/. Передавать имеет смысл только когда '
+                   'оплата владельцу уже фактически получена в момент создания брони.'
     )
     paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
     amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
+    overpaid_amount = serializers.SerializerMethodField(
+        help_text='Переплата (paid_amount минус total_price, если > 0) — например, после уменьшения '
+                   'цены при редактировании брони (сняли гостя/услугу, сократили даты). Только для '
+                   'отображения — возврат гостю не выполняется автоматически.'
+    )
+    guarantee_notice = serializers.SerializerMethodField(
+        help_text='null — гарантия тарифом не настроена. {"required": true, "amount": "..."} — эту сумму '
+                   'нужно лично собрать с гостя при подтверждении брони (через сервис не проходит вовсе).'
+    )
 
     unit_data = serializers.SerializerMethodField()
     booking_guests = BookingGuestSerializer(many=True, read_only=True)
@@ -151,7 +163,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
-            'paid_amount', 'amount_due', 'widget',
+            'paid_amount', 'amount_due', 'overpaid_amount', 'guarantee_notice', 'widget',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data', 'guest_registration_status',
             'created_at', 'updated_at'
@@ -263,6 +275,17 @@ class BookingSerializer(serializers.ModelSerializer):
     def get_amount_due(self, obj) -> str:
         return str(obj.get_amount_due())
 
+    def get_overpaid_amount(self, obj) -> str:
+        return str(obj.get_overpaid_amount())
+
+    @extend_schema_field({
+        'type': 'object', 'nullable': True,
+        'properties': {'required': {'type': 'boolean'}, 'amount': {'type': 'string'}},
+    })
+    def get_guarantee_notice(self, obj):
+        from .utils import get_guarantee_notice
+        return get_guarantee_notice(obj.rate_plan, obj.unit, obj.check_in, obj.total_price)
+
     @extend_schema_field(inline_serializer('BookingUnitData', {
         'id': serializers.IntegerField(),
         'name': serializers.CharField(),
@@ -360,7 +383,9 @@ class BookingSerializer(serializers.ModelSerializer):
         # payment_type=deposit только для ручных броней с настроенной у
         # тарифа гарантией — для обычной/виджет-брони способ оплаты
         # выбирается отдельно, уже после создания (см. payments.services).
-        payment_type = data.get('payment_type', 'full')
+        # Не передано вовсе (None) — бронь просто стартует без платежа,
+        # проверка ниже не нужна.
+        payment_type = data.get('payment_type')
         if payment_type == 'deposit':
             if not is_manual:
                 raise serializers.ValidationError(
@@ -530,19 +555,14 @@ class BookingSerializer(serializers.ModelSerializer):
         price_adjustment_type = validated_data.get('price_adjustment_type') or 'percent'
         price_adjustment_value = validated_data.get('price_adjustment_value') or 0
 
-        # Обычная (не ручная) бронь гейтится оплатой через сервис ТОЛЬКО если
-        # у тарифа обязательна предоплата (guarantee_type=prepayment) —
-        # тогда стартуем в "ожидает оплату" (владелец не может её ни
-        # подтвердить, ни отменить вручную, пока не придёт ответ от
-        # провайдера/не истечёт таймаут — см. bookings.services). Если у
-        # тарифа guarantee_type=none, деньги через сервис не обязательны —
-        # такая бронь по сути не отличается от ручной, стартует как
-        # "ожидает подтверждения" (дефолтный status='pending' модели).
-        # Явно переданный status в payload (например суперпользователь/
-        # сид-скрипт) не трогаем.
-        if not is_manual and 'status' not in validated_data:
-            if rate_plan and rate_plan.guarantee_type == 'prepayment':
-                validated_data['status'] = 'awaiting_payment'
+        # awaiting_payment (ожидание сервисного сбора через провайдера) —
+        # статус только для броней с публичного виджета (см.
+        # WidgetBookingCreateSerializer.create()), где гость платит сам.
+        # Бронь, создаваемая владельцем/менеджером здесь, никогда не ждёт
+        # платёж через провайдер (оплата проживания — всегда напрямую между
+        # гостем и владельцем, вне сервиса) — стартует сразу как "ожидает
+        # подтверждения" (дефолтный status='pending' модели), явно
+        # переданный status в payload (например сид-скрипт) не трогаем.
 
         # Рассчитываем цену — только если не задана явно. Обычная бронь
         # всегда считается по rate_plan; ручная бронь с выбранным rate_plan —
@@ -602,6 +622,94 @@ class BookingSerializer(serializers.ModelSerializer):
         attach_included_and_free_services(booking)
         if additional_services:
             attach_additional_services(booking, additional_services)
+
+        return booking
+
+    # Поля, влияющие на итоговую цену — при их изменении на PATCH нужно
+    # пересчитать total_price (см. update() ниже). guests_count сюда
+    # намеренно не входит: состав гостей (и его надбавки) меняется только
+    # через add_guest/remove_guest, отдельное число guests_count само по
+    # себе цену не двигает.
+    PRICE_RELEVANT_FIELDS = frozenset({
+        'check_in', 'check_out', 'rate_plan',
+        'requested_early_checkin', 'early_checkin_hours',
+        'requested_late_checkout', 'late_checkout_hours',
+        'price_adjustment_type', 'price_adjustment_value',
+    })
+
+    def update(self, instance, validated_data):
+        """
+        Обновление брони — resize дат, смена тарифа, наценки/скидки и т.п.
+        total_price пересчитывается автоматически, только если:
+        - задет хотя бы одно из PRICE_RELEVANT_FIELDS выше, И
+        - total_price не передан в этом же запросе явно — явная передача
+          total_price всегда в приоритете (та же конвенция, что и в create():
+          "рассчитываем цену, только если не задана явно"). Это и есть штатный
+          способ провести бесплатное продление/изменение — владелец просто
+          присылает текущий (или любой свой) total_price вместе с остальными
+          полями, и автопересчёт не срабатывает.
+
+        Без rate_plan (ручная бронь без тарифа, цена целиком произвольная)
+        пересчитывать нечего — total_price остаётся тем, что прислали (или
+        не меняется, если total_price не передан).
+
+        Доп. услуги (booking_services) пересчётом не затрагиваются — их
+        стоимость меняется только через add_service/remove_service
+        (bookings.views.BookingViewSet), здесь их текущая сумма просто
+        добавляется поверх заново посчитанной цены проживания.
+        """
+        from decimal import Decimal
+        from django.db.models import Sum, F
+        from .utils import calculate_price_for_period, get_booking_guest_composition
+        from rateplans.models import round_price
+
+        validated_data.pop('payment_type', None)
+        validated_data.pop('guests', None)
+        validated_data.pop('additional_service_ids', None)
+
+        should_recalculate = (
+            'total_price' not in validated_data
+            and self.PRICE_RELEVANT_FIELDS & set(validated_data.keys())
+        )
+
+        booking = super().update(instance, validated_data)
+
+        if should_recalculate and booking.rate_plan_id:
+            rate_plan = booking.rate_plan
+            adults_count, child_ages = get_booking_guest_composition(booking)
+            base_price = calculate_price_for_period(
+                rate_plan, booking.unit, booking.check_in, booking.check_out,
+                adults_count=adults_count or 1, child_ages=child_ages,
+            )
+            if booking.is_manual and booking.price_adjustment_value:
+                if booking.price_adjustment_type == 'fixed':
+                    adjusted = base_price - booking.price_adjustment_value
+                else:
+                    adjusted = base_price * (1 - booking.price_adjustment_value / 100)
+                base_price = round_price(adjusted, rate_plan.price_rounding)
+
+            extra_fees = Decimal('0')
+            if booking.requested_early_checkin:
+                booking.early_checkin_fee = rate_plan.calculate_early_checkin_fee(
+                    booking.unit, booking.check_in, hours=booking.early_checkin_hours,
+                )
+                extra_fees += booking.early_checkin_fee
+            else:
+                booking.early_checkin_fee = Decimal('0')
+            if booking.requested_late_checkout:
+                booking.late_checkout_fee = rate_plan.calculate_late_checkout_fee(
+                    booking.unit, booking.check_out, hours=booking.late_checkout_hours,
+                )
+                extra_fees += booking.late_checkout_fee
+            else:
+                booking.late_checkout_fee = Decimal('0')
+
+            services_total = booking.booking_services.aggregate(
+                s=Sum(F('price_at_booking') * F('quantity'))
+            )['s'] or Decimal('0')
+
+            booking.total_price = base_price + extra_fees + services_total
+            booking.save(update_fields=['total_price', 'early_checkin_fee', 'late_checkout_fee'])
 
         return booking
 

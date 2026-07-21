@@ -319,7 +319,9 @@ class Command(BaseCommand):
             owner=user, name='Стандартный',
             price_mode='manual', available_front_desk=True, available_booking_engine=True,
             # Гарантия бронирования — предоплата 50% от стоимости первой
-            # ночи, чтобы функционал был виден и проверяем в демо-данных.
+            # ночи. Не гейтит оплату через виджет (там всегда только
+            # сервисный сбор) — используется как предустановка суммы при
+            # ручной фиксации оплаты владельцем (payment_type='deposit').
             guarantee_type='prepayment', guarantee_prepayment_type='percent',
             guarantee_prepayment_percent_base='first_night', guarantee_prepayment_percent=50,
         )
@@ -653,13 +655,14 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('  Payment provider not found, skipping payments'))
             return
 
-        # 1. Тестовый платёж за бронирование (оплачен)
+        # 1. Сервисный сбор платформы за бронирование (оплачен) — единственный
+        # вид платежа, реально проходящий через наш эквайринг.
         payment = Payment.objects.create(
             user=user,
             booking=booking,
             provider=provider,
-            amount=15000,
-            payment_type='full',
+            amount=750,
+            payment_type='service_fee',
             status='paid',
             customer_email='customer@example.com',
             customer_name='Тестовый Клиент',
@@ -669,7 +672,7 @@ class Command(BaseCommand):
         )
         payment.calculate_commission()
         payment.save()
-        self.stdout.write(self.style.SUCCESS(f'  Test payment created: {payment}'))
+        self.stdout.write(self.style.SUCCESS(f'  Test service fee payment created: {payment}'))
 
         # 2. Тестовый платёж на пополнение баланса (оплачен)
         balance_payment = Payment.objects.create(
@@ -689,13 +692,13 @@ class Command(BaseCommand):
         balance_payment.save()
         self.stdout.write(self.style.SUCCESS(f'  Balance payment created: {balance_payment}'))
 
-        # 3. Платёж в статусе 'pending'
+        # 3. Сервисный сбор в статусе 'pending' (гость ещё не завершил оплату)
         pending_payment = Payment.objects.create(
             user=user,
             booking=booking,
             provider=provider,
-            amount=5000,
-            payment_type='deposit',
+            amount=300,
+            payment_type='service_fee',
             status='pending',
             customer_email='pending@example.com',
             customer_name='Ожидающий Клиент',
@@ -704,7 +707,24 @@ class Command(BaseCommand):
         )
         pending_payment.calculate_commission()
         pending_payment.save()
-        self.stdout.write(self.style.SUCCESS(f'  Pending payment created: {pending_payment}'))
+        self.stdout.write(self.style.SUCCESS(f'  Pending service fee payment created: {pending_payment}'))
+
+        # 4. Оплата проживания напрямую владельцу (мимо платформы) — типичный
+        # случай для любой брони, не только ручной.
+        manual_payment = Payment.objects.create(
+            user=user,
+            booking=booking,
+            amount=15000,
+            payment_type='manual',
+            status='paid',
+            customer_email='customer@example.com',
+            customer_name='Тестовый Клиент',
+            customer_phone='+7 999 111-22-33',
+            paid_at=timezone.now()
+        )
+        manual_payment.calculate_commission()
+        manual_payment.save()
+        self.stdout.write(self.style.SUCCESS(f'  Manual (direct) payment created: {manual_payment}'))
 
     def seed_test_user_1(self):
         """Создание первого тестового пользователя с отелем и апартаментами"""

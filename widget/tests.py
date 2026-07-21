@@ -1,5 +1,6 @@
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 
 from django.core import mail
 from django.core.cache import cache
@@ -89,9 +90,10 @@ class WidgetBookingFlowTests(APITestCase):
         self.assertIn('guest_access_token', resp.data)
         booking = Booking.objects.get(id=resp.data['id'])
         self.assertEqual(booking.source, 'widget')
-        # У тарифа guarantee_type=none (дефолт) — деньги через сервис не
-        # обязательны, бронь стартует как "ожидает подтверждения" (pending),
-        # не awaiting_payment. См. test_create_booking_with_prepayment_guarantee_...
+        # У владельца нет активной PlatformCommission (дефолт в этом тесте) —
+        # сервисный сбор 0, платить нечего, бронь сразу "ожидает
+        # подтверждения" (pending), не awaiting_payment. См.
+        # test_create_booking_with_service_fee_configured_starts_as_awaiting_payment.
         self.assertEqual(booking.status, 'pending')
         self.assertEqual(booking.widget_id, self.widget.id)
         self.assertEqual(str(booking.total_price), '3000.00')
@@ -99,7 +101,28 @@ class WidgetBookingFlowTests(APITestCase):
         self.assertEqual(resp.data['booking_number'], booking.booking_number)
         self.assertRegex(booking.booking_number, r'^BK-\d{4}-\d{6}$')
 
-    def test_create_booking_with_prepayment_guarantee_starts_as_awaiting_payment(self):
+    def test_create_booking_with_service_fee_configured_starts_as_awaiting_payment(self):
+        from payments.models import PlatformCommission
+        commission = PlatformCommission.objects.create(
+            name='__test_widget_fee_commission__', commission_percent=Decimal('10'), is_active=True,
+        )
+        self.owner.platform_commission = commission
+        self.owner.save()
+
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'guest_fee@test.local', 'phone': '+79990000002',
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertEqual(booking.status, 'awaiting_payment')
+
+    def test_guarantee_type_on_rate_plan_no_longer_affects_widget_booking_status(self):
+        """guarantee_type=prepayment больше не гейтит виджет — статус зависит только от PlatformCommission владельца."""
         unit2 = Unit.objects.create(hotel=self.hotel, name='Room 2', adult_capacity=2, is_active=True)
         make_rate_plan_with_price(
             self.owner, unit2, self.check_in, self.check_out, 1000,
@@ -117,7 +140,8 @@ class WidgetBookingFlowTests(APITestCase):
         })
         self.assertEqual(resp.status_code, 201, resp.data)
         booking = Booking.objects.get(id=resp.data['id'])
-        self.assertEqual(booking.status, 'awaiting_payment')
+        # Владелец без активной PlatformCommission — сбор 0, статус pending.
+        self.assertEqual(booking.status, 'pending')
 
     def test_cannot_book_unavailable_dates(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
@@ -159,19 +183,34 @@ class WidgetBookingFlowTests(APITestCase):
         )
         self.assertEqual(wrong_token.status_code, 400)
 
-    def test_pay_and_webhook_confirms_booking(self):
+    def _set_owner_service_fee_commission(self):
+        from payments.models import PlatformCommission
+        commission = PlatformCommission.objects.create(
+            name='__test_widget_pay_fee_commission__', commission_percent=Decimal('10'), is_active=True,
+        )
+        self.owner.platform_commission = commission
+        self.owner.save()
+
+    def test_pay_and_webhook_moves_booking_to_pending_not_confirmed(self):
+        """
+        Сервисный сбор — не оплата проживания: успешный платёж снимает
+        awaiting_payment, но переводит бронь в pending (не confirmed) и не
+        влияет на amount_due — стоимость проживания по-прежнему целиком
+        между гостем и владельцем напрямую.
+        """
+        self._set_owner_service_fee_commission()
         booking_id, token = self._create_booking()
+        booking = Booking.objects.get(id=booking_id)
+        self.assertEqual(booking.status, 'awaiting_payment')
 
         pay_resp = self.client.post(
             f'/api/widget/{self.widget.widget_key}/bookings/{booking_id}/pay/?token={token}',
-            data={'payment_type': 'full'},
         )
         self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
         payment_data = pay_resp.data
         self.assertEqual(payment_data['status'], 'pending')
-
-        booking = Booking.objects.get(id=booking_id)
-        self.assertEqual(booking.unit.user.id, self.owner.id)
+        self.assertEqual(payment_data['payment_type'], 'service_fee')
+        self.assertEqual(float(payment_data['amount']), 300.0)  # 10% от 3000
 
         from payments.models import Payment
         payment = Payment.objects.get(id=payment_data['id'])
@@ -188,13 +227,14 @@ class WidgetBookingFlowTests(APITestCase):
         payment.refresh_from_db()
         booking.refresh_from_db()
         self.assertEqual(payment.status, 'paid')
-        self.assertEqual(booking.status, 'confirmed')
+        self.assertEqual(booking.status, 'pending')
+        self.assertEqual(booking.get_amount_due(), Decimal('3000'))
 
     def test_pay_requires_correct_token(self):
+        self._set_owner_service_fee_commission()
         booking_id, _token = self._create_booking()
         resp = self.client.post(
             f'/api/widget/{self.widget.widget_key}/bookings/{booking_id}/pay/?token=wrong-token',
-            data={'payment_type': 'full'},
         )
         self.assertEqual(resp.status_code, 400)
 
@@ -291,15 +331,21 @@ class WidgetServicesTests(APITestCase):
         self.assertTrue(options['early_checkin']['available'])
         self.assertEqual(float(options['early_checkin']['estimated_fee']), 500.0)
 
-    def test_unit_list_shows_no_guarantee_by_default(self):
+    def test_unit_list_shows_no_guarantee_notice_by_default(self):
         resp = self.client.get(
             f'/api/widget/{self.widget.widget_key}/units/'
             f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
         )
         results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
-        self.assertEqual(results[0]['guarantee'], {'type': 'none'})
+        self.assertIsNone(results[0]['guarantee_notice'])
+        self.assertEqual(results[0]['service_fee_amount'], '0')  # владелец без активной комиссии
 
-    def test_unit_list_shows_prepayment_guarantee(self):
+    def test_unit_list_shows_guarantee_notice_as_informational_deposit(self):
+        """
+        Гарантия тарифа больше не оплачивается через провайдер — это только
+        уведомление, что гость внесёт эту сумму лично владельцу при
+        подтверждении, service_fee_amount при этом не меняется.
+        """
         self.rate_plan.guarantee_type = 'prepayment'
         self.rate_plan.guarantee_prepayment_type = 'percent'
         self.rate_plan.guarantee_prepayment_percent_base = 'total'
@@ -311,11 +357,11 @@ class WidgetServicesTests(APITestCase):
             f'?hotel_id={self.hotel.id}&start_date={self.check_in}&end_date={self.check_out}'
         )
         results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
-        guarantee = results[0]['guarantee']
-        self.assertEqual(guarantee['type'], 'prepayment')
+        notice = results[0]['guarantee_notice']
+        self.assertEqual(notice['required'], True)
         # 3 ночи * 1000 = 3000, 40% = 1200
-        self.assertEqual(float(guarantee['deposit_amount']), 1200.0)
-        self.assertEqual(float(guarantee['full_amount']), 3000.0)
+        self.assertEqual(float(notice['amount']), 1200.0)
+        self.assertEqual(results[0]['service_fee_amount'], '0')
 
 
 class WidgetConfigCrudTests(APITestCase):

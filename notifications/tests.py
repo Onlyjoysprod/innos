@@ -189,14 +189,14 @@ class PaymentIntegrationTests(APITestCase):
                           commission_percent=0, commission_fixed=0, handler_class='')
         )
 
-    def test_deposit_payment_notifies_unit_stakeholders(self):
+    def test_service_fee_payment_notifies_unit_stakeholders(self):
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-03', 1000)
         booking = Booking.objects.create(
             unit=self.unit, rate_plan=rate_plan, check_in='2026-09-01', check_out='2026-09-03', guests_count=1,
         )
         payment = Payment.objects.create(
-            user=self.owner, provider=self.provider, booking=booking, amount=1000,
-            payment_type='deposit', status='pending', customer_email='g@test.local',
+            user=self.owner, provider=self.provider, booking=booking, amount=150,
+            payment_type='service_fee', status='pending', customer_email='g@test.local',
         )
         payment.mark_as_paid()
         self.assertTrue(

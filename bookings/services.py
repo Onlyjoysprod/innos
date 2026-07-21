@@ -16,32 +16,44 @@ def get_cancellation_preview(booking) -> dict:
     """
     Полная раскладка «что будет при отмене прямо сейчас».
 
-    Бронь может быть оплачена двумя путями: через сервис (Payment с
-    payment_type in deposit/full, деньги реально у нас на счету через
-    эквайринг) и напрямую владельцу (payment_type=manual — наличные/перевод
-    в обход сервиса, см. payments.services.record_additional_manual_payment).
-    Штраф за отмену сначала «съедает» ручную часть (она и так у владельца на
-    руках, для её учёта не нужна реальная транзакция), остаток штрафа — уже
-    платёжную часть через сервис. На то, что в итоге возвращается через
-    сервис, дополнительно накладывается невозвратная комиссия эквайринга
+    Стоимость проживания оплачивается ВСЕГДА напрямую владельцу
+    (payment_type=manual — наличные/перевод в обход платформы, см.
+    payments.services.record_additional_manual_payment); платформа эти
+    деньги не касается вовсе. Отдельно от этого гость мог оплатить
+    сервисный сбор платформы (payment_type=service_fee) — единственное, что
+    реально проходит через наш эквайринг. Штраф за отмену (по правилам
+    тарифа, от total_price) сначала «съедает» оплату проживания (она и так
+    у владельца на руках, для её учёта не нужна реальная транзакция),
+    остаток штрафа, если он больше уже оплаченного проживания, — уже
+    сервисный сбор. На то, что в итоге возвращается через эквайринг,
+    дополнительно накладывается невозвратная комиссия эквайринга
     (PaymentProvider.commission_percent/commission_fixed — та же, что и при
     списании) — её не получает ни гость, ни владелец, это издержка транзакции.
 
     Возвращает:
     - total_paid / platform_paid / manual_paid — сколько оплачено всего /
-      через сервис / напрямую владельцу
+      сервисного сбора через эквайринг / проживания напрямую владельцу
     - penalty_amount — штраф за отмену по правилам тарифа (capped по total_paid)
     - acquiring_fee_amount — сколько потеряется на комиссии эквайринга
-    - refund_via_platform — сколько будет возвращено АВТОМАТИЧЕСКИ через эквайринг
+    - refund_via_platform — сколько БУДЕТ ГОТОВО к возврату через эквайринг
+      (сама сумма, а не гарантия, что возврат реально запустится — см.
+      service_fee_refund_auto)
+    - service_fee_refund_auto — True, если до заезда осталось больше
+      SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN дней: тогда refund_via_platform
+      возвращается автоматически при отмене (см. cancel_booking). Иначе —
+      автовозврат не запускается (слишком близко к заезду), владельцу нужно
+      обратиться в поддержку — см. notify_support_service_fee_refund_needed.
     - owner_settlement_amount — сколько владелец должен вернуть гостю САМ
     - penalty_on_platform — служебное поле для cancel_booking(), не для фронта
     """
+    from django.utils import timezone
+    from core.constants import SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
     from .utils import calculate_cancellation_penalty
 
-    platform_payments = list(
-        booking.payments.filter(status='paid', payment_type__in=['deposit', 'full']).order_by('created_at')
+    service_fee_payments = list(
+        booking.payments.filter(status='paid', payment_type='service_fee').order_by('created_at')
     )
-    platform_paid = sum((p.amount for p in platform_payments), Decimal('0'))
+    platform_paid = sum((p.amount for p in service_fee_payments), Decimal('0'))
     manual_paid = booking.get_manual_paid_amount()
     total_paid = platform_paid + manual_paid
 
@@ -53,12 +65,12 @@ def get_cancellation_preview(booking) -> dict:
     penalty_on_platform = max(penalty_amount - manual_paid, Decimal('0'))
 
     # Тот же порядок платежей и та же формула, что и в реальном
-    # _refund_platform_payments()/Payment.process_refund() — preview 1-в-1
+    # _refund_service_fee_payments()/Payment.process_refund() — preview 1-в-1
     # совпадает с тем, что случится при реальной отмене.
     remaining_penalty = penalty_on_platform
     acquiring_fee_amount = Decimal('0')
     refund_via_platform = Decimal('0')
-    for payment in platform_payments:
+    for payment in service_fee_payments:
         payment_penalty = min(remaining_penalty, payment.amount)
         remaining_penalty -= payment_penalty
         fee = Decimal('0')
@@ -68,10 +80,14 @@ def get_cancellation_preview(booking) -> dict:
         acquiring_fee_amount += fee
         refund_via_platform += max(payment.amount - payment_penalty - fee, Decimal('0'))
 
+    days_until_checkin = (booking.check_in - timezone.now().date()).days
+    service_fee_refund_auto = days_until_checkin > SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
+
     return {
         'total_paid': total_paid, 'platform_paid': platform_paid, 'manual_paid': manual_paid,
         'penalty_amount': penalty_amount, 'acquiring_fee_amount': acquiring_fee_amount,
-        'refund_via_platform': refund_via_platform, 'owner_settlement_amount': owner_settlement_amount,
+        'refund_via_platform': refund_via_platform, 'service_fee_refund_auto': service_fee_refund_auto,
+        'owner_settlement_amount': owner_settlement_amount,
         'penalty_on_platform': penalty_on_platform,
     }
 
@@ -119,12 +135,16 @@ def cancel_booking(booking, reason='owner'):
     BookingViewSet.cancel (там reason='owner' и статус awaiting_payment
     отклоняются ДО вызова этой функции), а не здесь.
 
-    Если бронь не ручная (is_manual=False) — сразу запускает автоматический
-    возврат через существующую заглушку эквайринга (payments.handlers,
-    тот же механизм, что и у ручного POST /payments/{id}/refund/) по всем её
-    платежам через сервис, на сумму preview['refund_via_platform'].
-    Ручные брони (is_manual=True) никогда не запускают автовозврат — там
-    деньги не проходили через сервис, взаиморасчёт полностью на владельце.
+    Если по брони есть оплаченный сервисный сбор (payment_type=service_fee —
+    единственное, что реально проходит через наш эквайринг) — автоматический
+    возврат запускается, ТОЛЬКО если до заезда осталось больше
+    SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN дней (preview['service_fee_refund_auto']).
+    Иначе (отмена слишком близко к заезду) автовозврат не запускается вовсе —
+    отправляется письмо в поддержку (см. notify_support_service_fee_refund_needed),
+    возврат обрабатывается вручную. Если оплаченных сервисных сборов нет
+    вовсе (обычная ситуация для is_manual=True и для броней без активной
+    комиссии платформы на момент оформления) — возвращает пустой список,
+    ничего не делая и не отправляя писем.
 
     Возвращает (booking, preview, refunded_payments).
     """
@@ -141,9 +161,13 @@ def cancel_booking(booking, reason='owner'):
     booking.cancellation_reason = reason
     booking.save()
 
-    refunded_payments = []
-    if not booking.is_manual:
-        refunded_payments = _refund_platform_payments(booking, preview['penalty_on_platform'])
+    if preview['service_fee_refund_auto']:
+        refunded_payments = _refund_service_fee_payments(booking, preview['penalty_on_platform'])
+    else:
+        refunded_payments = []
+        if preview['refund_via_platform'] > 0:
+            from .notifications import notify_support_service_fee_refund_needed
+            notify_support_service_fee_refund_needed(booking, preview['refund_via_platform'])
 
     return booking, preview, refunded_payments
 
@@ -178,7 +202,7 @@ def expire_unpaid_bookings(now=None):
     for booking in candidates:
         pending_payments = [
             p for p in booking.payments.all()
-            if p.payment_type in ('deposit', 'full') and p.status in ('created', 'pending')
+            if p.payment_type == 'service_fee' and p.status in ('created', 'pending')
         ]
         latest_payment = max(pending_payments, key=lambda p: p.created_at, default=None)
 
@@ -204,18 +228,20 @@ def expire_unpaid_bookings(now=None):
     return expired
 
 
-def _refund_platform_payments(booking, penalty_on_platform):
+def _refund_service_fee_payments(booking, penalty_on_platform):
     """
     Распределяет penalty_on_platform по платежам booking.payments
-    (payment_type in deposit/full, status=paid), по порядку created_at — тот
+    (payment_type=service_fee, status=paid), по порядку created_at — тот
     же порядок и та же логика распределения, что и в get_cancellation_preview
     выше. На каждый платёж — своя доля штрафа, передаётся в
     Payment.process_refund(penalty_amount=...) явно, чтобы штраф не
     пересчитывался (и не задваивался) на каждый платёж по отдельности.
-    Комиссию эквайринга process_refund() считает сам.
+    Комиссию эквайринга process_refund() считает сам. Пустой список платежей
+    (обычная ситуация для is_manual=True и для броней без активной комиссии
+    платформы на момент оформления) — просто ничего не делает.
     """
     payments = list(
-        booking.payments.filter(status='paid', payment_type__in=['deposit', 'full']).order_by('created_at')
+        booking.payments.filter(status='paid', payment_type='service_fee').order_by('created_at')
     )
     remaining_penalty = penalty_on_platform
     refunded = []

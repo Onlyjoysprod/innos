@@ -73,6 +73,31 @@ def notify_guest_booking_payment_failed(booking):
     )
 
 
+def notify_support_service_fee_refund_needed(booking, refund_amount):
+    """
+    Отмена слишком близко к заезду (см. bookings.services.cancel_booking,
+    core.constants.SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN) — автовозврат
+    сервисного сбора не запускается, письмо в поддержку с суммой к возврату,
+    чтобы обработать вручную.
+    """
+    from core.constants import SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN, SUPPORT_EMAIL
+
+    place = _place_name(booking)
+    send_mail(
+        subject=f'Требуется ручной возврат сервисного сбора — бронь {booking.booking_number}',
+        message=(
+            f'Бронь {booking.booking_number} («{place}», заезд {booking.check_in.isoformat()}) отменена '
+            f'менее чем за {SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN} дней до заезда — автоматический '
+            f'возврат сервисного сбора не запущен.\n\n'
+            f'Сумма к возврату: {refund_amount} {booking.unit.user.currency}.\n'
+            f'Booking ID: {booking.id}.'
+        ),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[SUPPORT_EMAIL],
+        fail_silently=True,
+    )
+
+
 def _notify_owner_booking_event(booking, event_type, verb):
     from notifications.services import notify_unit_stakeholders
 

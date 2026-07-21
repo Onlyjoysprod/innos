@@ -97,7 +97,13 @@ class PaymentProvider(models.Model):
 
 class PlatformCommission(models.Model):
     """
-    Справочник комиссий платформы (архетипы)
+    Справочник комиссий платформы (архетипы) — определяет размер сервисного
+    сбора, который платит гость при бронировании через наши платёжные
+    интерфейсы (виджет и т.п.), см. payments.services.get_booking_service_fee_amount.
+    Стоимость самого проживания платформу не касается вовсе — это всегда
+    расчёт между гостем и владельцем напрямую, платформа никогда не выступает
+    получателем/посредником по этим деньгам и не ведёт по ним отдельного
+    расчёта с владельцем.
     """
     name = models.CharField(
         max_length=100,
@@ -129,14 +135,6 @@ class PlatformCommission(models.Model):
     is_default = models.BooleanField(
         default=False,
         verbose_name='По умолчанию'
-    )
-    apply_to_manual_bookings = models.BooleanField(
-        default=False,
-        verbose_name='Применять к вручную созданным броням',
-        help_text='Если включено — при создании ручной брони (без оплаты через сервис) '
-                   'комиссия фиксируется отдельным платежом (Payment, payment_type=manual) '
-                   'по текущей ставке — только для отчётности. Баланс не используется: '
-                   'взаиморасчёт по этой комиссии ведётся вручную, по договору с владельцем'
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -171,10 +169,9 @@ class Payment(models.Model):
 
     PAYMENT_TYPES = [
         ('balance', 'Пополнение баланса'),
-        ('deposit', 'Предоплата за бронирование'),
-        ('full', 'Полная оплата бронирования'),
+        ('service_fee', 'Сервисный сбор платформы за бронирование'),
         ('subscription', 'Оплата подписки'),
-        ('manual', 'Ручная бронь (комиссия к учёту, без движения денег через сервис)'),
+        ('manual', 'Оплата проживания напрямую владельцу (мимо сервиса)'),
     ]
 
     # Связи
@@ -208,15 +205,6 @@ class Payment(models.Model):
         related_name='payments',
         verbose_name='Платёжный провайдер'
     )
-    applied_commission = models.ForeignKey(
-        PlatformCommission,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='payments',
-        verbose_name='Применённая комиссия'
-    )
-
     # Основные поля
     amount = models.DecimalField(
         max_digits=10,
@@ -355,33 +343,32 @@ class Payment(models.Model):
 
     def calculate_commission(self):
         """
-        Рассчитывает комиссии для платежа
+        Комиссия эквайринга (PaymentProvider.commission_percent/commission_fixed) —
+        единственное, что здесь удерживается. Комиссии платформы отдельно
+        больше не считаем ни с одного платежа: для service_fee вся сумма и
+        так целиком собственный сбор платформы — она уже посчитана через
+        PlatformCommission.calculate_commission(total_price) при создании
+        платежа (см. payments.services.get_booking_service_fee_amount),
+        считать её ещё раз здесь было бы задвоением. Стоимость проживания
+        (payment_type=manual) платформа не касается вовсе, поэтому и с неё
+        никакой комиссии не берёт.
         """
-        if self.payment_type in ('subscription', 'balance'):
-            # Оплата тарифа или пополнение баланса — владелец отеля платит
-            # напрямую платформе за её услуги, а не гость за бронь, с
-            # которой платформа берёт свой процент. Комиссии
-            # (эквайринга/платформы) здесь неприменимы в обоих случаях.
+        if self.payment_type in ('subscription', 'balance', 'manual'):
+            # Оплата тарифа/баланса — владелец платит напрямую платформе, не
+            # через гостя. manual — деньги за проживание вообще мимо
+            # платформы, комиссия здесь неприменима ни в одном случае.
             self.commission = Decimal('0')
             self.amount_after_commission = self.amount
             return self.amount_after_commission
 
-        # 1. Комиссия эквайринга
-        provider_commission = 0
+        provider_commission = Decimal('0')
         if self.provider:
             provider_commission = (
                     self.amount * (self.provider.commission_percent / 100) +
                     self.provider.commission_fixed
             )
 
-        # 2. Комиссия платформы (индивидуальная для пользователя)
-        platform_commission = 0
-        if self.user.platform_commission_id and self.user.platform_commission.is_active:
-            platform_commission = self.user.platform_commission.calculate_commission(self.amount)
-            self.applied_commission = self.user.platform_commission
-
-        # 3. Итоговая комиссия
-        self.commission = provider_commission + platform_commission
+        self.commission = provider_commission
         self.amount_after_commission = self.amount - self.commission
 
         return self.amount_after_commission
@@ -394,8 +381,8 @@ class Payment(models.Model):
 
         if self.payment_type == 'balance':
             self._add_balance_to_user()
-        elif self.payment_type in ['deposit', 'full']:
-            self._process_booking_payment()
+        elif self.payment_type == 'service_fee':
+            self._process_booking_service_fee()
         elif self.payment_type == 'subscription':
             if self.provider_id and self.provider.slug == 'balance':
                 self._deduct_from_balance()
@@ -406,17 +393,17 @@ class Payment(models.Model):
     def _notify_payment_received(self):
         """
         In-app уведомление — параллельно основной обработке выше, не влияет
-        на неё (см. notifications/services.py). Гостевая оплата (deposit/full)
+        на неё (см. notifications/services.py). Оплата сервисного сбора
         уходит владельцу юнита + его менеджерам (notify_unit_stakeholders);
         оплата подписки/баланса — только владельцу аккаунта (notify_owner),
         менеджерам эта категория не назначается (accounts.User.NOTIFICATION_CATEGORIES).
         """
         from notifications.services import notify_owner, notify_unit_stakeholders
 
-        if self.payment_type in ('deposit', 'full') and self.booking_id:
+        if self.payment_type == 'service_fee' and self.booking_id:
             notify_unit_stakeholders(
                 self.booking.unit, 'payment', 'payment_received',
-                f'Получена оплата за бронь «{self.booking.unit.name}»',
+                f'Оплачен сервисный сбор за бронь «{self.booking.unit.name}»',
                 f'Сумма: {self.amount} {self.currency}',
                 data={'payment_id': self.id, 'booking_id': self.booking_id},
             )
@@ -433,16 +420,17 @@ class Payment(models.Model):
     def process_refund(self, penalty_amount=None):
         """
         Возвращает деньги гостю через провайдера, у которого была принята
-        оплата. Деньги гостя не проходят через баланс платформы (симметрично
-        тому, что mark_as_paid() их туда для deposit/full и не заводил),
-        поэтому Transaction здесь не создаётся.
+        оплата (сейчас это только payment_type=service_fee — единственный
+        вид платежа, который вообще проходит через наш эквайринг). Деньги
+        гостя не проходят через баланс платформы, поэтому Transaction здесь
+        не создаётся.
 
         penalty_amount — штраф за отмену. Если не передан явно, считается по
         правилам аннуляции тарифа брони (bookings.utils.calculate_cancellation_penalty)
         на текущий момент — это старое поведение, для ручного возврата одного
         платежа (POST /payments/{id}/refund/). Явно передаётся при оркестрации
         возврата по всей брони сразу несколькими платежами
-        (bookings.services._refund_platform_payments) — там штраф на бронь
+        (bookings.services._refund_service_fee_payments) — там штраф на бронь
         считается один раз и распределяется по платежам, а не пересчитывается
         заново на каждый (иначе задвоился бы при 2+ платежах через сервис).
 
@@ -559,14 +547,16 @@ class Payment(models.Model):
             description=f'Оплата тарифа "{self.tariff.name if self.tariff else "-"}" с баланса (платёж #{self.id})'
         )
 
-    def _process_booking_payment(self):
+    def _process_booking_service_fee(self):
         """
-        Обработка оплаты бронирования — успешный платёж через сервис (полная
-        оплата ИЛИ депозит) подтверждает бронь. Депозит — это гарантия по
-        тарифу (RatePlan.guarantee_type=prepayment), её оплата и есть момент
-        подтверждения; остаток до заселения виден отдельно через
-        booking.get_amount_due(), без отдельного статуса.
+        Обработка оплаты сервисного сбора — успешный платёж снимает бронь с
+        awaiting_payment, но НЕ переводит её сразу в confirmed: сбор — это
+        только плата за использование сервиса бронирования, а не за
+        проживание (той денег через платформу вообще не проходит, см.
+        payments.services.get_booking_service_fee_amount), поэтому подтвердить
+        бронь по-прежнему должен владелец — так же, как ручную бронь или
+        бронь с guarantee_type=none.
         """
-        if self.booking and self.payment_type in ('full', 'deposit'):
-            self.booking.status = 'confirmed'
+        if self.booking and self.booking.status == 'awaiting_payment':
+            self.booking.status = 'pending'
             self.booking.save()

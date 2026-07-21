@@ -178,42 +178,37 @@ class DashboardViewSet(viewsets.GenericViewSet):
         now = timezone.now()
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-        # Выручка = оплаты броней гостями (deposit/full). Оплата подписки
-        # платформе — это расход владельца, а не выручка, поэтому не входит.
-        guest_payments = Payment.objects.filter(user=user, payment_type__in=['deposit', 'full'])
-        manual_bookings = bookings_qs.filter(is_manual=True)
+        # Доход ВЛАДЕЛЬЦА — оплата проживания напрямую (payment_type=manual,
+        # см. payments.services.record_manual_booking_payment/
+        # record_additional_manual_payment). Платформа стоимость проживания
+        # вообще не касается — эти деньги всегда между гостем и владельцем
+        # напрямую, независимо от того, создана бронь вручную или через
+        # виджет (is_manual здесь ни при чём).
+        manual_payments = Payment.objects.filter(user=user, payment_type='manual', status='paid')
+        manual_bookings_total = manual_payments.aggregate(s=Sum('amount'))['s'] or 0
+        manual_bookings_this_month = manual_payments.filter(
+            paid_at__gte=month_start
+        ).aggregate(s=Sum('amount'))['s'] or 0
 
-        total_paid = guest_payments.filter(status='paid').aggregate(s=Sum('amount'))['s'] or 0
-        this_month_paid = guest_payments.filter(
+        # Сервисный сбор ПЛАТФОРМЫ (payment_type=service_fee) — это НЕ доход
+        # владельца, а собственная выручка сервиса, оплаченная гостем через
+        # виджет за сам факт бронирования. Показываем отдельно, намеренно не
+        # складывая с manual_bookings_total выше — это два разных, не
+        # связанных друг с другом источника денег.
+        service_fee_payments = Payment.objects.filter(user=user, payment_type='service_fee')
+        service_fee_collected = service_fee_payments.filter(status='paid').aggregate(s=Sum('amount'))['s'] or 0
+        service_fee_collected_this_month = service_fee_payments.filter(
             status='paid', paid_at__gte=month_start
         ).aggregate(s=Sum('amount'))['s'] or 0
-        # Деньги мимо сервиса (гость платит владельцу напрямую) — отдельно от
-        # того, что сервис реально провёл через себя, но всё равно доход
-        # владельца, поэтому нужен и в общей (combined) сумме ниже.
-        manual_bookings_total = manual_bookings.aggregate(s=Sum('total_price'))['s'] or 0
-        manual_bookings_this_month = manual_bookings.filter(
-            created_at__gte=month_start
-        ).aggregate(s=Sum('total_price'))['s'] or 0
 
         revenue = {
-            'total_paid': total_paid,
-            'this_month_paid': this_month_paid,
-            'pending_amount': guest_payments.filter(status='pending').aggregate(s=Sum('amount'))['s'] or 0,
             'manual_bookings_total': manual_bookings_total,
             'manual_bookings_this_month': manual_bookings_this_month,
-            # Общий доход владельца (через сервис + вручную добавленные брони
-            # со своих лидов) — для переключателя на фронте "вся выручка" vs
-            # "только через сервис".
-            'total_combined': total_paid + manual_bookings_total,
-            'this_month_combined': this_month_paid + manual_bookings_this_month,
-            # Комиссия по ручным броням — только для отчётности. Баланс сейчас
-            # используется исключительно для оплаты тарифа платформы;
-            # взаиморасчёт по этой комиссии ведётся вручную, по договору с
-            # конкретным владельцем, и не автоматизирован — см.
-            # payments.services.record_manual_booking_commission.
-            'commission_from_manual_bookings': Payment.objects.filter(
-                user=user, payment_type='manual', status='paid'
-            ).aggregate(s=Sum('commission'))['s'] or 0,
+            'service_fee_collected': service_fee_collected,
+            'service_fee_collected_this_month': service_fee_collected_this_month,
+            'service_fee_pending': service_fee_payments.filter(
+                status='pending'
+            ).aggregate(s=Sum('amount'))['s'] or 0,
         }
 
         expires_at = user.subscription_expires_at

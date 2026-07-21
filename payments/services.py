@@ -5,7 +5,9 @@
 - в TariffViewSet.subscribe (POST /api/tariffs/{id}/subscribe/)
 - в автопродлении (accounts/management/commands/check_subscriptions.py)
 - в публичном виджете бронирования (widget/views.py) — гость оплачивает
-  бронь без авторизации, но плательщик в Payment всё равно владелец
+  сервисный сбор платформы без авторизации, но плательщик в Payment всё
+  равно владелец (см. create_booking_service_fee_payment — стоимость самого
+  проживания платформа не касается вовсе, только сбор за использование сервиса)
 """
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
@@ -150,10 +152,10 @@ def record_manual_booking_payment(booking, payment_type='full'):
     Ручная бронь — гость платит владельцу напрямую, деньги мимо сервиса не
     проходят. Создаём учётный Payment (payment_type='manual', status='paid')
     для ЛЮБОЙ ручной брони — чтобы скидка/наценка и итоговая цена были
-    видны в отчётности, даже если комиссия платформы к ручным броням не
-    применяется. Комиссия (commission/applied_commission) по-прежнему
-    считается через Payment.calculate_commission() и остаётся 0, если у
-    владельца комиссия не активна или apply_to_manual_bookings выключен.
+    видны в отчётности. Комиссия платформы здесь и всегда 0 — платформа
+    вообще не участвует в деньгах за проживание, ни в каком виде (см.
+    обсуждение архитектуры оплаты — единственный доход платформы это
+    сервисный сбор, get_booking_service_fee_amount).
 
     payment_type='full' (по умолчанию) — сумма равна total_price, как и
     раньше. payment_type='deposit' — сумма считается по гарантии тарифа
@@ -250,64 +252,57 @@ def _create_manual_payment(booking, amount):
         customer_phone=guest.phone if guest else '',
         paid_at=timezone.now(),
     )
-    # Payment.calculate_commission() сам по себе не знает про
-    # apply_to_manual_bookings (он применяет комиссию платформы к любому
-    # активному payment_type) — поэтому здесь проверяем чекбокс явно.
-    commission = owner.platform_commission
-    if commission and commission.is_active and commission.apply_to_manual_bookings:
-        payment.calculate_commission()
-    else:
-        from decimal import Decimal
-        payment.commission = Decimal('0')
-        payment.amount_after_commission = payment.amount
+    # Стоимость проживания платформа не касается вовсе — комиссию с неё не
+    # берёт (ни в каком виде, ни сейчас, ни в отчёт "на будущее"): весь
+    # доход платформы — только сервисный сбор, см. get_booking_service_fee_amount.
+    from decimal import Decimal
+    payment.commission = Decimal('0')
+    payment.amount_after_commission = payment.amount
     payment.save()
     return payment
 
 
-def create_widget_booking_payment(booking, payment_type='full', provider=None):
+def get_booking_service_fee_amount(owner, total_price):
     """
-    Создаёт платёж за бронь, оформленную гостем через публичный виджет
-    (без авторизации). Плательщик в Payment.user — владелец объекта
-    размещения (booking.unit.user), как и во всех остальных платежах за
-    брони, оформленных владельцем/менеджером напрямую; customer_* поля —
-    контакты гостя. Идемпотентно: повторный вызов для той же брони и того
-    же типа платежа возвращает уже существующий незавершённый платёж.
+    Сумма сервисного сбора платформы за бронирование — единственное, что мы
+    вообще берём через свой эквайринг (см. обсуждение: почему платформа не
+    должна становиться получателем денег за само проживание). Считается от
+    PlatformCommission владельца (не от тарифа/RatePlan.guarantee_* — те
+    остаются только для сайзинга РУЧНЫХ платежей, см.
+    record_manual_booking_payment). Комиссия не задана/неактивна — сбор 0
+    (см. bookings-side: бронь тогда сразу pending, шаг оплаты не нужен).
+    """
+    from decimal import Decimal, ROUND_HALF_UP
 
-    Сумма считается от остатка (booking.get_amount_due()), а не всегда от
-    total_price — иначе повторный payment_type='full' после уже внесённой
-    предоплаты задвоил бы сумму. 'deposit' доступен только если у тарифа
-    настроена гарантия (guarantee_type=prepayment); сумма — по
-    RatePlan.calculate_guarantee_amount, за вычетом уже оплаченного.
+    if not (owner.platform_commission_id and owner.platform_commission.is_active):
+        return Decimal('0')
+    amount = owner.platform_commission.calculate_commission(total_price)
+    return max(amount, Decimal('0')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+
+def create_booking_service_fee_payment(booking, provider=None):
+    """
+    Создаёт платёж за сервисный сбор платформы по брони, оформленной гостем
+    через публичный виджет. Это ЕДИНСТВЕННЫЙ вид платежа, который реально
+    проходит через наш эквайринг — стоимость проживания гость платит
+    владельцу напрямую, мимо платформы (см. get_booking_service_fee_amount).
+    Плательщик в Payment.user — владелец объекта размещения, как и у
+    остальных платежей; customer_* поля — контакты гостя. Идемпотентно:
+    повторный вызов для той же брони возвращает уже существующий
+    незавершённый платёж.
     """
     from .models import Payment, PaymentProvider
     from .handlers import get_handler
 
     existing = Payment.objects.filter(
-        booking=booking, payment_type=payment_type, status__in=['created', 'pending']
+        booking=booking, payment_type='service_fee', status__in=['created', 'pending']
     ).first()
     if existing:
         return existing
 
-    amount_due = booking.get_amount_due()
-    if amount_due <= 0:
-        raise ValidationError({'detail': _('Бронь уже полностью оплачена')})
-
-    if payment_type == 'full':
-        amount = amount_due
-    else:
-        if not (booking.rate_plan_id and booking.rate_plan.guarantee_type == 'prepayment'):
-            raise ValidationError({
-                'detail': _('Для этого тарифа предоплата не настроена — доступна только полная оплата')
-            })
-        guarantee_amount = booking.rate_plan.calculate_guarantee_amount(
-            booking.unit, booking.check_in, booking.total_price
-        )
-        already_paid = booking.get_paid_amount()
-        if already_paid >= guarantee_amount:
-            raise ValidationError({
-                'detail': _('Предоплата уже внесена — доступна доплата остатка (payment_type=full)')
-            })
-        amount = min(guarantee_amount - already_paid, amount_due)
+    fee_amount = get_booking_service_fee_amount(booking.unit.user, booking.total_price)
+    if fee_amount <= 0:
+        raise ValidationError({'detail': _('Для этой брони сервисный сбор не требуется')})
 
     if not provider:
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
@@ -322,9 +317,9 @@ def create_widget_booking_payment(booking, payment_type='full', provider=None):
         user=booking.unit.user,
         booking=booking,
         provider=provider,
-        amount=amount,
+        amount=fee_amount,
         currency=booking.unit.user.currency,
-        payment_type=payment_type,
+        payment_type='service_fee',
         customer_email=guest.email if guest else '',
         customer_name=guest.get_full_name() if guest else '',
         customer_phone=guest.phone if guest else '',

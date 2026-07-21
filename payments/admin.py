@@ -39,9 +39,9 @@ class PaymentProviderAdmin(admin.ModelAdmin):
 class PlatformCommissionAdmin(admin.ModelAdmin):
     list_display = [
         'name', 'commission_percent', 'commission_fixed',
-        'apply_to_manual_bookings', 'is_active', 'is_default', 'created_at'
+        'is_active', 'is_default', 'created_at'
     ]
-    list_filter = ['is_active', 'is_default', 'apply_to_manual_bookings', 'created_at']
+    list_filter = ['is_active', 'is_default', 'created_at']
     search_fields = ['name', 'description']
     list_display_links = ['name']
     readonly_fields = ['created_at', 'updated_at']
@@ -51,7 +51,7 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
             'fields': ('name', 'description')
         }),
         ('Комиссия', {
-            'fields': ('commission_percent', 'commission_fixed', 'apply_to_manual_bookings')
+            'fields': ('commission_percent', 'commission_fixed')
         }),
         ('Статус', {
             'fields': ('is_active', 'is_default')
@@ -72,15 +72,14 @@ class PaymentAdmin(admin.ModelAdmin):
     list_filter = ['payment_type', 'status', 'created_at', 'provider']
     search_fields = ['user__username', 'user__email', 'external_id', 'customer_email']
     list_display_links = ['id']
-    readonly_fields = ['created_at', 'updated_at', 'paid_at', 'commission', 'amount_after_commission',
-                       'applied_commission']
+    readonly_fields = ['created_at', 'updated_at', 'paid_at', 'commission', 'amount_after_commission']
 
     fieldsets = (
         ('Основная информация', {
             'fields': ('user', 'booking', 'provider', 'payment_type', 'status')
         }),
         ('Финансы', {
-            'fields': ('amount', 'commission', 'amount_after_commission', 'applied_commission')
+            'fields': ('amount', 'commission', 'amount_after_commission')
         }),
         ('Внешние данные', {
             'fields': ('external_id', 'external_status', 'payment_url', 'payment_token')
