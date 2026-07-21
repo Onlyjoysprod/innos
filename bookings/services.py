@@ -119,13 +119,18 @@ def confirm_booking(booking):
     return booking
 
 
-def cancel_booking(booking, reason='owner'):
+def cancel_booking(booking, reason='owner', comment=None):
     """
     Переход awaiting_payment/pending/confirmed → canceled. Из любого другого статуса — ошибка.
     reason — Booking.CANCELLATION_REASON_CHOICES: 'owner' (по умолчанию,
     ручная отмена владельцем/менеджером), 'expired' (expire_unpaid_bookings —
     таймаут провайдера), 'payment_failed' (вебхук провайдера сообщил о
     неуспехе платежа).
+
+    comment — необязательная заметка владельца/менеджера (Booking.cancellation_comment),
+    передаётся только при ручной отмене (BookingViewSet.cancel); автоматические
+    вызовы (expired/payment_failed) её не передают — оно и не нужно, там причина
+    и так системная.
 
     ВАЖНО: сам сервис не запрещает отмену из awaiting_payment — это статус
     "ожидает ответа провайдера", и отменять его умеет только СИСТЕМА
@@ -159,6 +164,8 @@ def cancel_booking(booking, reason='owner'):
 
     booking.status = 'canceled'
     booking.cancellation_reason = reason
+    if comment:
+        booking.cancellation_comment = comment
     booking.save()
 
     if preview['service_fee_refund_auto']:

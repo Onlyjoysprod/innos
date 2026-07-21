@@ -74,7 +74,10 @@ class BookingAdmin(admin.ModelAdmin):
             'fields': ('total_price',)
         }),
         ('Статус', {
-            'fields': ('status', 'cancellation_reason', 'actual_check_in_at', 'actual_check_out_at', 'comment')
+            'fields': (
+                'status', 'cancellation_reason', 'cancellation_comment', 'actual_check_in_at',
+                'actual_check_out_at', 'comment',
+            )
         }),
         ('Системная информация', {
             'fields': ('created_at', 'updated_at'),

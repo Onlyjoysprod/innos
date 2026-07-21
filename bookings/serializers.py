@@ -83,8 +83,7 @@ class BookingServiceSerializer(serializers.ModelSerializer):
     )
     service_id = serializers.PrimaryKeyRelatedField(
         source='service',
-        queryset=Service.objects.all(),
-        write_only=True
+        queryset=Service.objects.all()
     )
 
     class Meta:
@@ -165,7 +164,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'guests', 'additional_service_ids', 'payment_type',
             'check_in', 'check_out', 'guests_count',
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price',
-            'status', 'cancellation_reason', 'comment',
+            'status', 'cancellation_reason', 'cancellation_comment', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
@@ -175,7 +174,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'booking_number', 'cancellation_reason', 'main_guest', 'guest_data',
+            'id', 'booking_number', 'cancellation_reason', 'cancellation_comment', 'main_guest', 'guest_data',
             'guest_registration_status', 'widget', 'created_at', 'updated_at'
         ]
         extra_kwargs = {
@@ -292,8 +291,8 @@ class BookingSerializer(serializers.ModelSerializer):
         'properties': {'required': {'type': 'boolean'}, 'amount': {'type': 'string'}},
     })
     def get_guarantee_notice(self, obj):
-        from .utils import get_guarantee_notice
-        return get_guarantee_notice(obj.rate_plan, obj.unit, obj.check_in, obj.total_price)
+        from .utils import get_booking_guarantee_notice
+        return get_booking_guarantee_notice(obj)
 
     @extend_schema_field(inline_serializer('BookingUnitData', {
         'id': serializers.IntegerField(),
@@ -734,6 +733,16 @@ class RecordManualPaymentSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, min_value=Decimal('0.01'),
         help_text='Сумма доплаты. Если не указана — вся текущая amount_due.'
+    )
+
+
+class CancelBookingSerializer(serializers.Serializer):
+    """Тело запроса для BookingViewSet.cancel — см. bookings.services.cancel_booking."""
+    comment = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text='Необязательный комментарий владельца/менеджера — почему бронь отменена '
+                   '(например «создана по ошибке»). Сохраняется в Booking.cancellation_comment, '
+                   'чисто для истории — ни на что не влияет.'
     )
 
 

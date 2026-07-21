@@ -890,6 +890,34 @@ class BookingStateMachineTests(APITestCase):
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.status, 'canceled')
 
+    def test_cancel_with_comment_stores_it(self):
+        resp = self.client.post(
+            f'/api/v1/bookings/{self.booking.id}/cancel/', data={'comment': 'Бронь была создана по ошибке'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'canceled')
+        self.assertEqual(self.booking.cancellation_comment, 'Бронь была создана по ошибке')
+        self.assertEqual(
+            self.client.get(f'/api/v1/bookings/{self.booking.id}/').data['cancellation_comment'],
+            'Бронь была создана по ошибке',
+        )
+
+    def test_cancel_without_comment_leaves_it_blank(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.booking.refresh_from_db()
+        self.assertFalse(self.booking.cancellation_comment)
+
+    def test_cancel_by_expiration_does_not_set_owner_comment(self):
+        """Автоматическая отмена (expire_unpaid_bookings) не передаёт comment — поле остаётся пустым."""
+        from .services import cancel_booking
+        cancel_booking(self.booking, reason='expired')
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.cancellation_reason, 'expired')
+        self.assertFalse(self.booking.cancellation_comment)
+
     def test_cancel_already_canceled_rejected(self):
         self.booking.status = 'canceled'
         self.booking.save()
@@ -1022,6 +1050,73 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'awaiting_payment')
         self.assertEqual(booking.get_paid_amount(), Decimal('0'))
+
+
+class BookingGuaranteeNoticeSnapshotTests(APITestCase):
+    """
+    guarantee_notice — чисто информационное поле для владельца, но должно
+    отражать настройки тарифа НА МОМЕНТ СОЗДАНИЯ брони, а не текущие: если
+    тариф впоследствии включат/выключат гарантию, у уже существующих броней
+    это поле не должно меняться задним числом (см. Booking.guarantee_required/
+    guarantee_amount, bookings.utils.get_booking_guarantee_notice).
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('guarantee_snapshot_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_no_guarantee_at_creation_stays_none_after_rate_plan_gets_guarantee_enabled(self):
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1,
+        )
+        self.assertIsNone(self.client.get(f'/api/v1/bookings/{booking.id}/').data['guarantee_notice'])
+
+        rate_plan.guarantee_type = 'prepayment'
+        rate_plan.guarantee_prepayment_type = 'percent'
+        rate_plan.guarantee_prepayment_percent_base = 'total'
+        rate_plan.guarantee_prepayment_percent = 40
+        rate_plan.save()
+
+        resp = self.client.get(f'/api/v1/bookings/{booking.id}/')
+        self.assertIsNone(resp.data['guarantee_notice'])
+
+    def test_guarantee_required_at_creation_stays_after_rate_plan_removes_guarantee(self):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000,
+            guarantee_type='prepayment', guarantee_prepayment_type='percent',
+            guarantee_prepayment_percent_base='total', guarantee_prepayment_percent=40,
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1, total_price=Decimal('1000'),
+        )
+        resp = self.client.get(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.data['guarantee_notice'], {'required': True, 'amount': '400.00'})
+
+        rate_plan.guarantee_type = 'none'
+        rate_plan.save()
+
+        resp = self.client.get(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.data['guarantee_notice'], {'required': True, 'amount': '400.00'})
+
+    def test_booking_created_after_rate_plan_change_reflects_new_setting(self):
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        rate_plan.guarantee_type = 'prepayment'
+        rate_plan.guarantee_prepayment_type = 'fixed'
+        rate_plan.guarantee_prepayment_fixed_amount = Decimal('150')
+        rate_plan.save()
+
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1,
+        )
+        resp = self.client.get(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.data['guarantee_notice'], {'required': True, 'amount': '150.00'})
 
 
 class BookingCancellationRefundTests(APITestCase):

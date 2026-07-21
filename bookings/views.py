@@ -17,7 +17,7 @@ from .models import Guest, Booking, BookingGuest, BookingService
 from .serializers import (
     GuestSerializer, BookingSerializer,
     BookingGuestSerializer, BookingServiceSerializer, RecordManualPaymentSerializer,
-    RecordManualRefundSerializer,
+    RecordManualRefundSerializer, CancelBookingSerializer,
 )
 from .filters_api import BookingFilter, GuestFilter
 from .notifications import (
@@ -335,7 +335,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         return Response({'status': 'confirmed'})
 
     @extend_schema(
-        request=None,
+        request=CancelBookingSerializer,
         responses={200: inline_serializer('BookingCancelResponse', {
             'status': serializers.CharField(),
             'total_paid': serializers.DecimalField(max_digits=10, decimal_places=2),
@@ -366,8 +366,12 @@ class BookingViewSet(viewsets.ModelViewSet):
             raise ValidationError({
                 'detail': _('Бронь ожидает ответа от платёжного провайдера — отменить вручную нельзя')
             })
+        serializer = CancelBookingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         from .services import cancel_booking
-        booking, preview, refunded_payments = cancel_booking(booking, reason='owner')
+        booking, preview, refunded_payments = cancel_booking(
+            booking, reason='owner', comment=serializer.validated_data.get('comment')
+        )
         notify_guest_booking_canceled(booking)
         notify_owner_booking_canceled(booking)
         preview = {k: v for k, v in preview.items() if k != 'penalty_on_platform'}

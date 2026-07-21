@@ -1,4 +1,5 @@
 import random
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -174,6 +175,13 @@ class Booking(models.Model):
         help_text='Заполняется только при status=canceled — вручную владельцем/менеджером или '
                    'автоматически по таймауту оплаты (bookings.services.expire_unpaid_bookings)'
     )
+    cancellation_comment = models.TextField(
+        blank=True, null=True, verbose_name='Комментарий к отмене',
+        help_text='Необязательная заметка владельца/менеджера — почему бронь отменена (например '
+                   '«создана по ошибке»). Только для ручной отмены (POST /bookings/{id}/cancel/), '
+                   'чисто информационная — ни на что не влияет. Автоматическая отмена (expired/'
+                   'payment_failed) её не заполняет.'
+    )
     actual_check_in_at = models.DateTimeField(
         null=True, blank=True, verbose_name='Фактическое время заезда',
         help_text='Проставляется через POST /bookings/{id}/check_in/ — отметка ресепшена, '
@@ -184,6 +192,16 @@ class Booking(models.Model):
         help_text='Проставляется через POST /bookings/{id}/check_out/ — переводит бронь в completed'
     )
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
+    guarantee_required = models.BooleanField(
+        default=False, verbose_name='Гарантия требовалась при создании',
+        help_text='Снимок rate_plan.guarantee_type на момент СОЗДАНИЯ брони — не пересчитывается, '
+                   'если тариф потом изменят. Чисто информационное поле для владельца '
+                   '(см. bookings.utils.get_booking_guarantee_notice).'
+    )
+    guarantee_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name='Сумма гарантии при создании',
+        help_text='Актуальна только при guarantee_required=True'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -277,11 +295,18 @@ class Booking(models.Model):
         raise RuntimeError('Не удалось сгенерировать уникальный номер брони')
 
     def save(self, *args, **kwargs):
+        is_new = self.pk is None
         if not self.booking_number:
             self.booking_number = self.generate_booking_number()
         self.full_clean()
         if not self.total_price:
             self.total_price = self.calculate_total_price()
+        if is_new:
+            self.guarantee_required = bool(self.rate_plan_id and self.rate_plan.guarantee_type == 'prepayment')
+            self.guarantee_amount = (
+                self.rate_plan.calculate_guarantee_amount(self.unit, self.check_in, self.total_price)
+                if self.guarantee_required else Decimal('0')
+            )
         super().save(*args, **kwargs)
 
     def get_bookable_object(self):

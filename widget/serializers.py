@@ -441,8 +441,8 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
         ]
 
     def get_guarantee_notice(self, obj) -> dict | None:
-        from bookings.utils import get_guarantee_notice
-        return get_guarantee_notice(obj.rate_plan, obj.unit, obj.check_in, obj.total_price)
+        from bookings.utils import get_booking_guarantee_notice
+        return get_booking_guarantee_notice(obj)
 
     def get_paid_amount(self, obj) -> str:
         return str(obj.get_paid_amount())

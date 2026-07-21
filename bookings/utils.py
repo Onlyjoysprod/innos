@@ -361,6 +361,24 @@ def get_guarantee_notice(rate_plan, unit, check_in, total_price):
     return {'required': True, 'amount': str(amount)}
 
 
+def get_booking_guarantee_notice(booking):
+    """
+    Версия get_guarantee_notice() для уже СУЩЕСТВУЮЩЕЙ брони (Booking) — в
+    отличие от неё, читает не текущие настройки rate_plan, а снимок
+    guarantee_required/guarantee_amount, зафиксированный на самой броне в
+    момент создания (Booking.save()). Так поле остаётся стабильным, даже
+    если тариф впоследствии переключат на другой guarantee_type — прошлые
+    брони не должны задним числом "обрастать" или терять депозит, которого
+    на момент их создания не было (или наоборот).
+
+    Возвращает None, если гарантия на момент создания не требовалась,
+    иначе {"required": True, "amount": "..."}.
+    """
+    if not booking.guarantee_required:
+        return None
+    return {'required': True, 'amount': str(booking.guarantee_amount)}
+
+
 def get_eligible_rate_plans(unit, check_in, check_out, channel, guests_count=None):
     """
     Тарифы, подключённые к единице, доступные для указанного канала
