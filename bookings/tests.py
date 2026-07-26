@@ -1980,6 +1980,7 @@ class BookingOccupancyApiTests(APITestCase):
         self.assertEqual(occupied['guest_name'], guest.get_full_name())
         self.assertEqual(occupied['status'], 'confirmed')
         self.assertEqual(float(occupied['amount_due']), 1000.0)  # ничего не оплачено
+        self.assertTrue(occupied['guests_need_reconciliation'])  # у guest нет document_type/document_number
         self.assertIsNotNone(unit1_days['2026-08-03'])
         self.assertIsNone(unit1_days['2026-08-04'])  # check_out — уже свободно
 
@@ -2008,6 +2009,42 @@ class BookingOccupancyApiTests(APITestCase):
         self.assertEqual(resp.status_code, 200, resp.data)
         occupied = resp.data[self.unit1.id]['2026-08-02']
         self.assertEqual(float(occupied['amount_due']), 600.0)
+
+    def test_guests_need_reconciliation_false_when_fully_matched_and_documented(self):
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='Olga', last_name='Sidorova',
+            email='sidorova@test.local', phone='+79990003344',
+            middle_name='-', date_of_birth=date(1990, 1, 1), gender='female', citizenship='Россия',
+            document_type='passport_rf', document_number='1234 567890', document_issue_date=date(2015, 1, 1),
+        )
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        occupied = resp.data[self.unit1.id]['2026-08-02']
+        self.assertFalse(occupied['guests_need_reconciliation'])
+
+    def test_guests_need_reconciliation_true_when_registered_count_mismatches(self):
+        """guests_count=2, но заведён только 1 гость (с полными документами) — всё равно нужна сверка."""
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='Igor', last_name='Volkov',
+            email='volkov@test.local', phone='+79990007788',
+            document_type='passport_rf', document_number='1111 222222',
+        )
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
+            guests_count=2, is_manual=True, total_price=1000, status='confirmed',
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        occupied = resp.data[self.unit1.id]['2026-08-02']
+        self.assertTrue(occupied['guests_need_reconciliation'])
 
     def test_unit_ids_narrows_scope(self):
         resp = self.client.get(
@@ -2458,7 +2495,8 @@ class GuestRegistrationStatusTests(APITestCase):
 
         guest = Guest.objects.create(
             created_by=self.owner, first_name='A', last_name='B', email='reg2@test.local', phone='+79990000000',
-            document_type='passport_rf', document_number='123',
+            middle_name='-', date_of_birth=date(1990, 1, 1), gender='male', citizenship='Россия',
+            document_type='passport_rf', document_number='123', document_issue_date=date(2015, 1, 1),
         )
         BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
         BookingGuest.objects.create(booking=self.booking, child_age=5)
@@ -2475,12 +2513,31 @@ class GuestRegistrationStatusTests(APITestCase):
         for i in range(3):
             guest = Guest.objects.create(
                 created_by=self.owner, first_name=f'G{i}', last_name='B', email=f'reg3_{i}@test.local', phone='+79990000000',
-                document_type='passport_rf', document_number=f'00{i}',
+                middle_name='-', date_of_birth=date(1990, 1, 1), gender='male', citizenship='Россия',
+                document_type='passport_rf', document_number=f'00{i}', document_issue_date=date(2015, 1, 1),
             )
             BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=(i == 0))
 
         status_data = self._status()
         self.assertTrue(status_data['ready_for_registration'])
+
+    def test_not_ready_when_named_guest_missing_non_document_field(self):
+        """document_type/document_number заполнены и мест хватает, но не хватает другого поля (citizenship) — всё равно не готово."""
+        for i in range(3):
+            extra = {} if i == 0 else dict(citizenship='Россия')
+            guest = Guest.objects.create(
+                created_by=self.owner, first_name=f'G{i}', last_name='B', email=f'reg7_{i}@test.local',
+                phone='+79990000000', middle_name='-', date_of_birth=date(1990, 1, 1), gender='male',
+                document_type='passport_rf', document_number=f'00{i}', document_issue_date=date(2015, 1, 1),
+                **extra,  # у первого гостя (i=0) сознательно не заполнено citizenship
+            )
+            BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=(i == 0))
+
+        status_data = self._status()
+        self.assertEqual(status_data['registered_guests'], 3)
+        self.assertEqual(status_data['missing_guests'], 0)
+        self.assertEqual(status_data['guests_without_documents'], 1)
+        self.assertFalse(status_data['ready_for_registration'])
 
     def test_guest_data_matches_main_guest(self):
         guest = Guest.objects.create(
@@ -2491,6 +2548,43 @@ class GuestRegistrationStatusTests(APITestCase):
         resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
         self.assertEqual(resp.data['guest_data'], resp.data['main_guest'])
         self.assertEqual(resp.data['guest_data']['last_name'], 'B')
+
+    def test_guests_need_reconciliation_true_when_not_ready(self):
+        """Никого не завели — ready_for_registration=False → нужна сверка."""
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertTrue(resp.data['guests_need_reconciliation'])
+
+    def test_guests_need_reconciliation_false_when_fully_matched_and_documented(self):
+        for i in range(3):
+            guest = Guest.objects.create(
+                created_by=self.owner, first_name=f'G{i}', last_name='B', email=f'reg5_{i}@test.local',
+                phone='+79990000000', middle_name='-', date_of_birth=date(1990, 1, 1), gender='male',
+                citizenship='Россия', document_type='passport_rf', document_number=f'00{i}',
+                document_issue_date=date(2015, 1, 1),
+            )
+            BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=(i == 0))
+
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertFalse(resp.data['guests_need_reconciliation'])
+
+    def test_guests_need_reconciliation_true_when_overregistered(self):
+        """
+        guests_count=3, а заведено 4 (с полными данными) — missing_guests
+        капается по 0, поэтому ready_for_registration был бы True, но флаг
+        всё равно должен поймать несовпадение количества.
+        """
+        for i in range(4):
+            guest = Guest.objects.create(
+                created_by=self.owner, first_name=f'G{i}', last_name='B', email=f'reg6_{i}@test.local',
+                phone='+79990000000', middle_name='-', date_of_birth=date(1990, 1, 1), gender='male',
+                citizenship='Россия', document_type='passport_rf', document_number=f'00{i}',
+                document_issue_date=date(2015, 1, 1),
+            )
+            BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=(i == 0))
+
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertTrue(resp.data['guest_registration_status']['ready_for_registration'])  # сам по себе не ловит
+        self.assertTrue(resp.data['guests_need_reconciliation'])  # а сведённый флаг — ловит
 
 
 class GuestExtendedFieldsTests(APITestCase):

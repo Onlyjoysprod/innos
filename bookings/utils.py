@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from .models import Booking, BookingGuest
+from .models import Booking, BookingGuest, Guest
 
 CHANNEL_FIELDS = {
     'front_desk': 'available_front_desk',
@@ -558,7 +558,7 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     Возвращает {unit_id: {date_iso: booking_info}} — только даты, где юнит
     занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
     {"booking_id", "guest_name", "check_in", "check_out", "status",
-    "total_price", "paid_amount", "amount_due"}.
+    "total_price", "paid_amount", "amount_due", "guests_need_reconciliation"}.
     guest_name берётся так же, как BookingSerializer.get_main_guest()
     (основной гость через booking_guests.filter(is_main=True)); paid_amount/
     amount_due — как Booking.get_paid_amount()/get_amount_due() (оплачено
@@ -567,7 +567,17 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     вызову метода на каждую бронь отдельно — чтобы в "шахматке" можно было
     и красить ячейку по факту оплаты, и компактно показать "оплачено/итого"
     прямо в прямоугольнике брони, без N+1 по бронированиям.
+
+    guests_need_reconciliation — та же логика, что и
+    BookingSerializer.get_guest_registration_status() (см. её
+    ready_for_registration), сведённая к одному булеву флагу: True, если
+    число заведённых booking_guests не совпадает с заявленным guests_count
+    ЛИБО среди заведённых именных гостей (guest_id задан) у кого-то не
+    заполнены все поля из Guest.REGISTRATION_REQUIRED_FIELDS (данные для
+    передачи в МВД — единая форма для всех гостей, не только иностранных).
+    Тоже двумя batch-запросами на весь диапазон, без N+1 по бронированиям.
     """
+    from django.db.models import Count, Q, Sum, F
     from payments.models import Payment
 
     unit_ids = list(unit_ids)
@@ -589,7 +599,6 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     ).select_related('guest'):
         guest_name_by_booking[bg.booking_id] = bg.guest.get_full_name() if bg.guest_id else None
 
-    from django.db.models import Sum, F
     paid_by_booking = {
         row['booking_id']: row['total'] for row in
         Payment.objects.filter(
@@ -597,9 +606,41 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
         ).values('booking_id').annotate(total=Sum(F('amount') - F('refunded_amount')))
     }
 
+    # registered_guests_count — ВСЕ booking_guests (включая детей без
+    # своего профиля, guest_id=None), как обычный len(booking_guests) в
+    # get_guest_registration_status().
+    registered_count_by_booking = {
+        row['booking_id']: row['count'] for row in
+        BookingGuest.objects.filter(booking_id__in=booking_ids).values('booking_id').annotate(count=Count('id'))
+    }
+    # guests_without_documents — среди ИМЕННЫХ гостей (guest_id задан),
+    # кому не хватает данных для передачи в МВД — те же поля, что и в
+    # Guest.REGISTRATION_REQUIRED_FIELDS/is_registration_data_complete()
+    # (единая форма для всех гостей, не только иностранных). DateField не
+    # бывает пустой строкой в БД — для них проверяем только isnull, иначе
+    # СУБД упадёт на сравнении даты с ''.
+    date_fields = {'date_of_birth', 'document_issue_date'}
+    missing_data_q = Q()
+    for field in Guest.REGISTRATION_REQUIRED_FIELDS:
+        missing_data_q |= Q(**{f'guest__{field}__isnull': True})
+        if field not in date_fields:
+            missing_data_q |= Q(**{f'guest__{field}': ''})
+
+    missing_docs_by_booking = {
+        row['booking_id']: row['count'] for row in
+        BookingGuest.objects.filter(
+            booking_id__in=booking_ids, guest_id__isnull=False
+        ).filter(missing_data_q).values('booking_id').annotate(count=Count('id'))
+    }
+
     result = {}
     for booking in bookings:
         paid_amount = paid_by_booking.get(booking.id) or Decimal('0')
+        registered_count = registered_count_by_booking.get(booking.id, 0)
+        guests_need_reconciliation = (
+            (registered_count != booking.guests_count if booking.guests_count else False)
+            or missing_docs_by_booking.get(booking.id, 0) > 0
+        )
         info = {
             'booking_id': booking.id,
             'guest_name': guest_name_by_booking.get(booking.id),
@@ -609,6 +650,7 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
             'total_price': booking.total_price,
             'paid_amount': paid_amount,
             'amount_due': max(booking.total_price - paid_amount, Decimal('0')),
+            'guests_need_reconciliation': guests_need_reconciliation,
         }
         current = max(booking.check_in, start_date)
         last_day = min(booking.check_out - timedelta(days=1), end_date)

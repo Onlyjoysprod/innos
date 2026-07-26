@@ -30,7 +30,8 @@ class Guest(models.Model):
     gender = models.CharField(max_length=10, choices=GENDER_CHOICES, blank=True, null=True, verbose_name='Пол')
     citizenship = models.CharField(
         max_length=100, blank=True, null=True, verbose_name='Гражданство',
-        help_text='Страна гражданства — для уведомления о прибытии иностранного гражданина в МВД'
+        help_text='Страна гражданства — для передачи данных в МВД (требуется по всем гостям, не только '
+                   'иностранным — единая форма без разделения по гражданству)'
     )
     document_type = models.CharField(
         max_length=30, choices=DOCUMENT_TYPE_CHOICES, blank=True, null=True, verbose_name='Тип документа'
@@ -51,12 +52,27 @@ class Guest(models.Model):
             models.Index(fields=['phone']),
         ]
 
+    # Поля, обязательные не на уровне модели (бронь заводится по минимуму —
+    # имя/email/телефон, остальное добирается позже), а для готовности к
+    # передаче данных в МВД (см. BookingSerializer.get_guest_registration_status,
+    # bookings.utils.get_occupancy_by_unit). Единая форма для всех гостей,
+    # не только иностранных — гостю без отчества staff проставляет "-"
+    # вручную, здесь это просто непустое значение, как и остальные поля.
+    REGISTRATION_REQUIRED_FIELDS = [
+        'middle_name', 'date_of_birth', 'gender', 'citizenship',
+        'document_type', 'document_number', 'document_issue_date',
+    ]
+
     def __str__(self):
         return f"{self.last_name} {self.first_name} ({self.email})"
 
     def get_full_name(self):
         """Возвращает полное имя гостя"""
         return f"{self.last_name} {self.first_name}".strip()
+
+    def is_registration_data_complete(self):
+        """Готовы ли данные гостя к передаче в МВД — все REGISTRATION_REQUIRED_FIELDS заполнены."""
+        return all(getattr(self, field) for field in self.REGISTRATION_REQUIRED_FIELDS)
 
     def clean(self):
         if bool(self.document_type) != bool(self.document_number):

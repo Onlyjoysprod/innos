@@ -158,9 +158,17 @@ class BookingSerializer(serializers.ModelSerializer):
     # 👇 Добавляем поле для основного гостя (для чтения)
     main_guest = serializers.SerializerMethodField()
     guest_registration_status = serializers.SerializerMethodField(
-        help_text='Полнота состава гостей брони (для регистрации/уведомления МВД) — сколько гостей '
-                   'ожидается по guests_count, сколько заведено фактически (booking_guests) и у скольки '
-                   'из заведённых именных гостей не хватает данных документа.'
+        help_text='Полнота состава гостей брони (для передачи данных в МВД — по всем гостям, не только '
+                   'иностранным) — сколько гостей ожидается по guests_count, сколько заведено фактически '
+                   '(booking_guests) и у скольки из заведённых именных гостей не заполнены все нужные '
+                   'поля (см. Guest.REGISTRATION_REQUIRED_FIELDS).'
+    )
+    guests_need_reconciliation = serializers.SerializerMethodField(
+        help_text='Нужна ли сверка состава гостей — True, если число заведённых booking_guests не '
+                   'совпадает с guests_count, либо guest_registration_status.ready_for_registration '
+                   'ложно (не хватает гостей или документов). Та же логика, что и в '
+                   'bookings.utils.get_occupancy_by_unit (используется в /bookings/occupancy/ и в '
+                   'шахматке тарифа), сведённая для одной конкретной брони.'
     )
 
     class Meta:
@@ -177,13 +185,13 @@ class BookingSerializer(serializers.ModelSerializer):
             'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount', 'guarantee_notice', 'widget',
             'channel_connection', 'channel_name',
             'booking_guests', 'booking_services',
-            'main_guest', 'guest_data', 'guest_registration_status',
+            'main_guest', 'guest_data', 'guest_registration_status', 'guests_need_reconciliation',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
             'id', 'booking_number', 'source', 'cancellation_reason', 'cancellation_comment',
             'cancellation_requested_at', 'main_guest', 'guest_data',
-            'guest_registration_status', 'widget', 'channel_connection', 'channel_name',
+            'guest_registration_status', 'guests_need_reconciliation', 'widget', 'channel_connection', 'channel_name',
             'created_at', 'updated_at'
         ]
         extra_kwargs = {
@@ -268,17 +276,19 @@ class BookingSerializer(serializers.ModelSerializer):
         Не блокирует ни одно действие (check_in/confirm/cancel) — только
         информирует. missing_guests>0 — не хватает мест (booking_guests
         меньше guests_count); guests_without_documents — среди уже заведённых
-        ИМЕННЫХ гостей (guest_id задан) сколько без document_type/
-        document_number. Гость-ребёнок без профиля (guest=None, только
-        child_age) документов не имеет по конструкции и в этот счётчик не
-        попадает — у него просто нет Guest, чтобы документ туда положить.
+        ИМЕННЫХ гостей (guest_id задан) сколько не готовы к передаче в МВД,
+        см. Guest.is_registration_data_complete()/REGISTRATION_REQUIRED_FIELDS
+        (не только document_type/document_number — вся форма, единая для
+        всех гостей, не только иностранных). Гость-ребёнок без профиля
+        (guest=None, только child_age) в этот счётчик не попадает — у него
+        просто нет Guest, чтобы туда что-то положить.
         """
         booking_guests = list(obj.booking_guests.all())
         registered = len(booking_guests)
         expected = obj.guests_count
         named_guests = [bg.guest for bg in booking_guests if bg.guest_id]
         guests_without_documents = sum(
-            1 for guest in named_guests if not (guest.document_type and guest.document_number)
+            1 for guest in named_guests if not guest.is_registration_data_complete()
         )
         missing_guests = max(expected - registered, 0)
         return {
@@ -288,6 +298,18 @@ class BookingSerializer(serializers.ModelSerializer):
             'guests_without_documents': guests_without_documents,
             'ready_for_registration': missing_guests == 0 and guests_without_documents == 0,
         }
+
+    def get_guests_need_reconciliation(self, obj) -> bool:
+        """
+        Сведение guest_registration_status в один флаг — плюс отдельно ловит
+        случай registered_guests > guests_count (missing_guests в
+        guest_registration_status капается по 0 и такое не покажет, а
+        ready_for_registration в этом случае был бы True). Та же формула,
+        что и bookings.utils.get_occupancy_by_unit — там она же батчится на
+        много броней сразу для дашборда/шахматки, здесь — для одной брони.
+        """
+        status = self.get_guest_registration_status(obj)
+        return status['registered_guests'] != obj.guests_count or not status['ready_for_registration']
 
     def get_paid_amount(self, obj) -> str:
         return str(obj.get_paid_amount())

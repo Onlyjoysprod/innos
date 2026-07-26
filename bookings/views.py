@@ -566,6 +566,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                             'total_price': {'type': 'number'},
                             'paid_amount': {'type': 'number'},
                             'amount_due': {'type': 'number'},
+                            'guests_need_reconciliation': {'type': 'boolean'},
                         },
                     },
                 },

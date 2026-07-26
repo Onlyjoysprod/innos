@@ -429,7 +429,9 @@ class RatePlan(models.Model):
         каскадируется по цепочке derived_from (см.
         bookings.utils.get_child_nightly_price — для derived-тарифов она
         всегда None, ребёнок считается по цене взрослого). occupied — None
-        либо {booking_id, guest_name, check_in, check_out, status}.
+        либо словарь из bookings.utils.get_occupancy_by_unit (booking_id,
+        guest_name, check_in, check_out, status, total_price, paid_amount,
+        amount_due, guests_need_reconciliation).
         """
         from bookings.utils import get_occupancy_by_unit
 
