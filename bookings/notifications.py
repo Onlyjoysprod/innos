@@ -75,10 +75,11 @@ def notify_guest_booking_payment_failed(booking):
 
 def notify_support_service_fee_refund_needed(booking, refund_amount):
     """
-    Отмена слишком близко к заезду (см. bookings.services.cancel_booking,
-    core.constants.SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN) — автовозврат
-    сервисного сбора не запускается, письмо в поддержку с суммой к возврату,
-    чтобы обработать вручную.
+    Автовозврат сервисного сбора не запускается (см.
+    bookings.services.cancel_booking/get_cancellation_preview) — платёж уже
+    не свежий (иначе сработал бы "период на подумать" и возврат прошёл бы
+    сразу), а до заезда осталось меньше SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
+    дней — письмо в поддержку с суммой к возврату, чтобы обработать вручную.
     """
     from core.constants import SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN, SUPPORT_EMAIL
 
@@ -93,7 +94,33 @@ def notify_support_service_fee_refund_needed(booking, refund_amount):
             f'Booking ID: {booking.id}.'
         ),
         from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[SUPPORT_EMAIL],
+        recipient_list=SUPPORT_EMAIL,
+        fail_silently=True,
+    )
+
+
+def notify_support_channel_cancellation_requested(booking, comment=None):
+    """
+    Владелец запросил отмену брони source='channel' (см.
+    bookings.services.request_channel_booking_cancellation) — своего API
+    для синхронной отмены на стороне канала продаж ещё нет, письмо в
+    поддержку на ручную обработку: оформить возврат в самом канале, затем
+    отменить бронь здесь (суперпользователь, см. BookingViewSet.cancel).
+    """
+    from core.constants import SUPPORT_EMAIL
+
+    place = _place_name(booking)
+    comment_block = f'\nКомментарий владельца: {comment}\n' if comment else ''
+    send_mail(
+        subject=f'Запрос на отмену брони из канала продаж — {booking.booking_number}',
+        message=(
+            f'Бронь {booking.booking_number} («{place}», заезд {booking.check_in.isoformat()}) — '
+            f'источник: канал продаж. Владелец запросил отмену.\n'
+            f'{comment_block}\n'
+            f'Booking ID: {booking.id}.'
+        ),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=SUPPORT_EMAIL,
         fail_silently=True,
     )
 

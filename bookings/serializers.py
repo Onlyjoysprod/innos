@@ -145,6 +145,12 @@ class BookingSerializer(serializers.ModelSerializer):
                    '(POST /bookings/{id}/record_manual_refund/) — бухгалтерская пометка, не движение денег.'
     )
 
+    channel_name = serializers.SerializerMethodField(
+        help_text='Название канала продаж (SalesChannel.name), через который создана бронь — только для '
+                   'source=channel и только если у подключения (channel_connection) ещё не удалён сам канал. '
+                   'null для остальных источников.'
+    )
+
     unit_data = serializers.SerializerMethodField()
     booking_guests = BookingGuestSerializer(many=True, read_only=True)
     booking_services = BookingServiceSerializer(many=True, read_only=True)
@@ -164,18 +170,21 @@ class BookingSerializer(serializers.ModelSerializer):
             'guests', 'additional_service_ids', 'payment_type',
             'check_in', 'check_out', 'guests_count',
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price',
-            'status', 'cancellation_reason', 'cancellation_comment', 'comment',
+            'source', 'status', 'cancellation_reason', 'cancellation_comment', 'cancellation_requested_at', 'comment',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
             'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount', 'guarantee_notice', 'widget',
+            'channel_connection', 'channel_name',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data', 'guest_registration_status',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'booking_number', 'cancellation_reason', 'cancellation_comment', 'main_guest', 'guest_data',
-            'guest_registration_status', 'widget', 'created_at', 'updated_at'
+            'id', 'booking_number', 'source', 'cancellation_reason', 'cancellation_comment',
+            'cancellation_requested_at', 'main_guest', 'guest_data',
+            'guest_registration_status', 'widget', 'channel_connection', 'channel_name',
+            'created_at', 'updated_at'
         ]
         extra_kwargs = {
             # total_price обычно считается автоматически по выбранному
@@ -237,6 +246,12 @@ class BookingSerializer(serializers.ModelSerializer):
     @extend_schema_field(GuestSerializer(allow_null=True))
     def get_guest_data(self, obj):
         return self.get_main_guest(obj)
+
+    @extend_schema_field({'type': 'string', 'nullable': True})
+    def get_channel_name(self, obj):
+        if obj.channel_connection_id:
+            return obj.channel_connection.channel.name
+        return None
 
     @extend_schema_field({
         'type': 'object',

@@ -35,7 +35,7 @@ class HotelInline(admin.TabularInline):
 @admin.register(Tariff)
 class TariffAdmin(admin.ModelAdmin):
     list_display = [
-        'name', 'max_hotels', 'max_units', 'max_services',
+        'name', 'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels',
         'price', 'duration_days', 'is_trial', 'is_for_all', 'is_active'
     ]
     list_filter = ['is_active', 'is_trial', 'is_for_all']

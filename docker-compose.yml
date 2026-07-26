@@ -52,6 +52,49 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  celery-worker:
+    build: .
+    # Пустой entrypoint — иначе унаследовали бы docker-entrypoint.sh
+    # web-сервиса (migrate+collectstatic на каждом старте контейнера): три
+    # контейнера гонялись бы за миграциями одновременно. Их применяет
+    # только web, а celery-worker/celery-beat ждут (см. depends_on
+    # web: service_healthy ниже), пока это гарантированно не завершится.
+    entrypoint: []
+    command: celery -A innos worker --loglevel=info
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    volumes:
+      - media:/app/media
+    restart: unless-stopped
+
+  celery-beat:
+    build: .
+    entrypoint: []
+    command: celery -A innos beat --loglevel=info
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:

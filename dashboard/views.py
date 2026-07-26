@@ -15,7 +15,10 @@ from services.models import Service
 from bookings.models import Booking
 from bookings.serializers import BookingSerializer
 from payments.models import Payment
-from core.permissions import get_effective_hotels_queryset, get_effective_units_queryset, resolve_owner_for_write
+from core.permissions import (
+    get_effective_hotels_queryset, get_effective_units_queryset, resolve_owner_for_write, get_effective_owner,
+)
+from core.tz import local_today
 from .serializers import DashboardCalendarSerializer, DashboardStatsSerializer, UpcomingBookingsSerializer
 
 
@@ -277,7 +280,14 @@ class DashboardViewSet(viewsets.GenericViewSet):
         if days <= 0:
             raise ValidationError({'detail': _('days должен быть положительным числом')})
 
-        today = timezone.now().date()
+        # "Сегодня" — в часовом поясе владельца (а не UTC/глобальный
+        # TIME_ZONE). Дашборд агрегирует объекты владельца сразу по всем
+        # его отелям — если они физически в разных часовых поясах, это
+        # разумное упрощение для отчётного виджета (в отличие от
+        # check_in/check_out/автовозврата, где важен часовой пояс именно
+        # конкретного объекта, см. core.tz.local_today).
+        owner = get_effective_owner(request)
+        today = local_today(owner.timezone) if owner else timezone.now().date()
         horizon = today + timedelta(days=days)
 
         bookings_qs = Booking.objects.filter(

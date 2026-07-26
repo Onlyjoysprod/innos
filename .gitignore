@@ -18,6 +18,10 @@ __pycache__/
 media/
 staticfiles/
 
+# Celery beat — локальный файл состояния планировщика (последние времена
+# запуска задач), не код и не конфигурация
+celerybeat-schedule
+
 # IDE
 .vscode/
 .idea/

@@ -1190,7 +1190,11 @@ class BookingCancellationRefundTests(APITestCase):
 
     def test_single_platform_payment_refunded_minus_acquiring_fee(self):
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
-        payment = self._payment(booking, '5000', 'service_fee', provider=self.provider)
+        # paid_at в прошлом — иначе не пройдёт SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
+        # (свежий платёж не возвращается мгновенно, см. ServiceFeeRefundWindowTests).
+        payment = self._payment(
+            booking, '5000', 'service_fee', provider=self.provider, paid_at=timezone.now() - timedelta(days=2),
+        )
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
@@ -1209,11 +1213,16 @@ class BookingCancellationRefundTests(APITestCase):
     def test_two_service_fee_payments_penalty_not_doubled(self):
         """Два платежа через сервис по одной брони — штраф применяется один раз на бронь, не на каждый платёж."""
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=3000, price=Decimal('3750'))
+        # Оба платежа в прошлом — иначе не пройдёт SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
+        # (считается от самого позднего из них).
         deposit = self._payment(
             booking, '5000', 'service_fee', provider=self.free_provider,
-            paid_at=timezone.now() - timedelta(minutes=10),
+            paid_at=timezone.now() - timedelta(days=3),
         )
-        topup = self._payment(booking, '10000', 'service_fee', provider=self.free_provider)
+        topup = self._payment(
+            booking, '10000', 'service_fee', provider=self.free_provider,
+            paid_at=timezone.now() - timedelta(days=2),
+        )
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
@@ -1272,9 +1281,13 @@ class BookingCancellationRefundTests(APITestCase):
 
 class ServiceFeeRefundWindowTests(APITestCase):
     """
-    Автовозврат сервисного сбора при отмене — только если до заезда больше
-    SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN дней. Ближе к заезду —
-    возврат не запускается, письмо уходит в поддержку.
+    Автовозврат сервисного сбора при отмене:
+    - если с оплаты сбора прошло МЕНЬШЕ SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
+      суток ("период на подумать") — возврат сразу, независимо от дистанции
+      до заезда;
+    - иначе — возврат только если до заезда больше
+      SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN дней; ближе — не
+      запускается, письмо уходит в поддержку.
     """
 
     def setUp(self):
@@ -1289,7 +1302,11 @@ class ServiceFeeRefundWindowTests(APITestCase):
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
-    def _booking_with_service_fee(self, check_in):
+    def _booking_with_service_fee(self, check_in, paid_at=None):
+        # paid_at по умолчанию — в прошлом (не «только что»), чтобы тесты
+        # окна по check_in не зависели от второго, независимого условия
+        # (см. test_paid_too_recently_... — там наоборот, заезд далеко, а
+        # платёж свежий).
         check_out = check_in + timedelta(days=4)
         rate_plan = make_rate_plan_with_price(
             self.user, self.unit, check_in, check_out, Decimal('3750'),
@@ -1306,6 +1323,7 @@ class ServiceFeeRefundWindowTests(APITestCase):
         Payment.objects.create(
             user=self.user, booking=booking, provider=self.provider, amount=Decimal('5000'),
             payment_type='service_fee', status='paid', customer_email='g@test.local',
+            paid_at=paid_at or (timezone.now() - timedelta(days=2)),
         )
         return booking
 
@@ -1332,8 +1350,138 @@ class ServiceFeeRefundWindowTests(APITestCase):
 
         self.assertEqual(len(mail.outbox), 2)  # гостю про отмену + поддержке про возврат
         from core.constants import SUPPORT_EMAIL
-        support_mail = next(m for m in mail.outbox if SUPPORT_EMAIL in m.to)
+        support_mail = next(m for m in mail.outbox if set(SUPPORT_EMAIL) & set(m.to))
         self.assertIn(booking.booking_number, support_mail.subject)
+
+    def test_paid_very_recently_refunds_immediately_even_close_to_checkin(self):
+        """Заезд близко (<14 дней), но сбор оплачен только что — "период на подумать" пропускает проверку заезда."""
+        booking = self._booking_with_service_fee(date.today() + timedelta(days=5), paid_at=timezone.now())
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertTrue(resp.data['service_fee_refund_auto'])
+        self.assertEqual(len(resp.data['refunded_payment_ids']), 1)
+
+        payment = Payment.objects.get(booking=booking, payment_type='service_fee')
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(len(mail.outbox), 1)  # только письмо гостю про отмену, поддержка не при чём
+
+
+class ChannelBookingRestrictionsTests(APITestCase):
+    """
+    source=channel — статус и содержимое определяются каналом продаж, не
+    владельцем: правки полностью заблокированы (см.
+    bookings.services.assert_booking_editable), а "отмена" от обычного
+    владельца — это только запрос на почту поддержки, не реальная отмена
+    (см. request_channel_booking_cancellation). Суперпользователь отменяет
+    напрямую, без email-запроса (после того как сам обработал возврат в
+    канале — за пределами этого теста).
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('channel_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        # Как sales_channels.webhooks::channel_webhook создаёт входящие брони —
+        # напрямую status=confirmed, без rate_plan.
+        from sales_channels.models import SalesChannel, ChannelConnection
+        channel = SalesChannel.objects.create(
+            name='__test_yandex_travel__', slug='__test_yandex_travel__', is_active=True,
+        )
+        connection = ChannelConnection.objects.create(user=self.owner, channel=channel)
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 9, 1), check_out=date(2026, 9, 5),
+            guests_count=1, source='channel', is_manual=True, status='confirmed',
+            total_price=Decimal('10000'), channel_connection=connection,
+        )
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B', email='g@test.local', phone='+79990000000'
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_channel_name_exposed_in_api(self):
+        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['channel_name'], '__test_yandex_travel__')
+        self.assertEqual(resp.data['channel_connection'], self.booking.channel_connection_id)
+
+    def test_patch_rejected_for_channel_booking(self):
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking.id}/', data={'comment': 'x'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_add_guest_rejected_for_channel_booking(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/add_guest/', data={
+            'child_age': 5,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_confirm_rejected_for_channel_booking(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/confirm/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_record_manual_payment_rejected_for_channel_booking(self):
+        """Деньги по channel-брони идут через канал продаж, а не напрямую владельцу — фиксировать оплату здесь нельзя."""
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/record_manual_payment/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_record_manual_refund_rejected_for_channel_booking(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/record_manual_refund/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_editing_still_blocked_after_completed(self):
+        """
+        Блокировка редактирования channel-брони не завязана на статус —
+        держится и после complete_past_bookings/check_out (status=completed),
+        не только для confirmed/pending.
+        """
+        self.booking.status = 'completed'
+        self.booking.save(update_fields=['status'])
+
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking.id}/', data={'comment': 'x'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+        resp2 = self.client.post(f'/api/v1/bookings/{self.booking.id}/record_manual_payment/')
+        self.assertEqual(resp2.status_code, 400, resp2.data)
+
+    def test_cancellation_request_rejected_once_completed(self):
+        """Заезд/выезд по channel-брони уже состоялся — запрос на отмену больше не имеет смысла."""
+        self.booking.status = 'completed'
+        self.booking.save(update_fields=['status'])
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_cancel_only_requests_via_email_and_is_idempotent(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'cancellation_requested')
+        self.assertFalse(resp.data['already_requested'])
+        self.assertIsNotNone(resp.data['cancellation_requested_at'])
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')  # бронь НЕ отменена
+        self.assertIsNotNone(self.booking.cancellation_requested_at)
+        self.assertEqual(len(mail.outbox), 1)  # письмо в поддержку
+
+        # Повторный запрос — идемпотентно, письмо повторно не шлётся
+        resp2 = self.client.post(f'/api/v1/bookings/{self.booking.id}/cancel/')
+        self.assertEqual(resp2.status_code, 200, resp2.data)
+        self.assertTrue(resp2.data['already_requested'])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_superuser_cancel_actually_cancels_without_support_email(self):
+        admin = create_active_user('channel_admin', tariff=self.trial, is_superuser=True, is_staff=True)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(admin))
+        resp = self.client.post(
+            f'/api/v1/bookings/{self.booking.id}/cancel/', HTTP_X_ACT_AS_USER=str(self.owner.id),
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'canceled')
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'canceled')
+        # 1 письмо — гостю об отмене; поддержке НЕ пишем (нет service_fee платежей и это не email-запрос)
+        self.assertEqual(len(mail.outbox), 1)
 
 
 class RecordManualRefundTests(APITestCase):
@@ -1466,8 +1614,11 @@ class BookingCheckInCheckOutTests(APITestCase):
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        # check_out — в прошлом: тесты на успешное завершение брони не должны
+        # спотыкаться о проверку "нельзя выселить раньше даты выезда" ниже.
+        today = date.today()
         self.booking = Booking.objects.create(
-            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5),
+            unit=self.unit, check_in=today - timedelta(days=6), check_out=today - timedelta(days=2),
             guests_count=1, is_manual=True, total_price=1000, status='confirmed',
         )
 
@@ -1487,6 +1638,28 @@ class BookingCheckInCheckOutTests(APITestCase):
         self.assertIsNotNone(resp.data['actual_check_out_at'])
         self.assertEqual(resp.data['status'], 'completed')
 
+    def test_check_in_before_checkin_date_rejected(self):
+        """Дата заезда ещё не наступила — заселить нельзя."""
+        self.booking.check_in = date.today() + timedelta(days=3)
+        self.booking.check_out = date.today() + timedelta(days=7)
+        self.booking.save(update_fields=['check_in', 'check_out'])
+
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+        self.booking.refresh_from_db()
+        self.assertIsNone(self.booking.actual_check_in_at)
+
+    def test_check_in_on_checkin_date_itself_allowed(self):
+        """Проверка по дате, не по времени — заселить можно уже в саму дату заезда."""
+        self.booking.check_in = date.today()
+        self.booking.check_out = date.today() + timedelta(days=4)
+        self.booking.save(update_fields=['check_in', 'check_out'])
+
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['actual_check_in_at'])
+
     def test_double_check_in_rejected(self):
         self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
@@ -1495,6 +1668,117 @@ class BookingCheckInCheckOutTests(APITestCase):
     def test_check_out_requires_check_in_first(self):
         resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
         self.assertEqual(resp.status_code, 400)
+
+    def test_check_out_before_checkout_date_rejected(self):
+        """Дата выезда ещё не наступила — выселить нельзя, даже если гость уже заселён."""
+        self.booking.check_out = date.today() + timedelta(days=3)
+        self.booking.save(update_fields=['check_out'])
+
+        self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')
+        self.assertIsNone(self.booking.actual_check_out_at)
+
+    def test_check_out_on_checkout_date_itself_allowed(self):
+        """Проверка по дате, не по времени — выселить можно уже в саму дату выезда, а не только после неё."""
+        self.booking.check_out = date.today()
+        self.booking.save(update_fields=['check_out'])
+
+        self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'completed')
+
+    def test_undo_check_in_reverts_to_not_checked_in(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertIsNotNone(resp.data['actual_check_in_at'])
+
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/undo_check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNone(resp.data['actual_check_in_at'])
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'confirmed')
+
+        # После отката можно заселить заново
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['actual_check_in_at'])
+
+    def test_undo_check_in_requires_checked_in(self):
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/undo_check_in/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_undo_check_in_rejected_after_check_out(self):
+        self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+
+        resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/undo_check_in/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'completed')
+        self.assertIsNotNone(self.booking.actual_check_in_at)
+
+
+class TimezoneAwareCheckInOutTests(APITestCase):
+    """
+    check_in/check_out сравнивают дату заезда/выезда в часовом поясе
+    КОНКРЕТНОГО отеля (core.tz.local_today), не в UTC и не в глобальном
+    TIME_ZONE ('Europe/Moscow') — Россия покрывает 11 часовых зон, и отель,
+    например, во Владивостоке (UTC+10) "переходит на новые сутки" на 7
+    часов раньше Москвы (UTC+3) и на 10 часов раньше UTC.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('tz_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.user, name='H', address='A', city='Владивосток', country='RU',
+            timezone='Asia/Vladivostok',
+        )
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 7, 27), check_out=date(2026, 7, 31),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+
+    def test_check_in_allowed_when_already_next_day_in_hotel_timezone(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        # 20:00 UTC 26 июля: в Москве (TIME_ZONE проекта) ещё 26-е (23:00),
+        # а во Владивостоке (UTC+10) уже 06:00 27-го — дата заезда наступила
+        # там, но не в Москве/UTC. Контрольная проверка ниже подтверждает,
+        # что этот момент действительно "ещё 26-е" по Москве — старая
+        # реализация (timezone.now().date(), UTC) отклонила бы заселение.
+        frozen_now = datetime(2026, 7, 26, 20, 0, tzinfo=ZoneInfo('UTC'))
+        self.assertEqual(frozen_now.astimezone(ZoneInfo('Europe/Moscow')).date(), date(2026, 7, 26))
+        self.assertEqual(frozen_now.astimezone(ZoneInfo('Asia/Vladivostok')).date(), date(2026, 7, 27))
+
+        with patch('django.utils.timezone.now', return_value=frozen_now):
+            resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['actual_check_in_at'])
+
+    def test_check_out_still_rejected_before_checkout_date_in_hotel_timezone(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        # Тот же принцип, но проверяем, что проверка не стала "слишком
+        # щедрой" — 20:00 UTC 30 июля это 06:00 31-го во Владивостоке, ещё
+        # не сама дата выезда (31 июля наступает там в 14:00 UTC 30-го).
+        frozen_now = datetime(2026, 7, 30, 10, 0, tzinfo=ZoneInfo('UTC'))
+        self.assertEqual(frozen_now.astimezone(ZoneInfo('Asia/Vladivostok')).date(), date(2026, 7, 30))
+
+        with patch('django.utils.timezone.now', return_value=frozen_now):
+            self.client.post(f'/api/v1/bookings/{self.booking.id}/check_in/')
+            resp = self.client.post(f'/api/v1/bookings/{self.booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 400, resp.data)
 
 
 class CompletePastBookingsCommandTests(APITestCase):
@@ -2082,6 +2366,12 @@ class BookingSurvivesPriceRemovalAfterCreationTests(APITestCase):
         confirm_resp = self.client.post(f'/api/v1/bookings/{booking.id}/confirm/')
         self.assertEqual(confirm_resp.status_code, 200, confirm_resp.data)
         self._clear_price()
+
+        # Дата заезда по брони (2026-09-01) в будущем относительно "сегодня" —
+        # для этого теста дата не важна (проверяем переживание удаления цены,
+        # не проверку "не раньше даты заезда"), поэтому сдвигаем на сегодня.
+        booking.check_in = date.today()
+        booking.save(update_fields=['check_in'])
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/check_in/')
         self.assertEqual(resp.status_code, 200, resp.data)

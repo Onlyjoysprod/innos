@@ -47,7 +47,8 @@ class GuestAdmin(admin.ModelAdmin):
 class BookingAdmin(admin.ModelAdmin):
     list_display = [
         'id', 'booking_number', 'get_bookable', 'get_owner', 'guest', 'check_in', 'check_out',
-        'guests_count', 'total_price', 'is_manual', 'source', 'colored_status', 'created_at'
+        'guests_count', 'total_price', 'is_manual', 'source', 'get_channel', 'colored_status',
+        'cancellation_requested_at', 'created_at'
     ]
     list_filter = [
         'status', 'source', 'is_manual', 'check_in', 'check_out', 'created_at',
@@ -60,7 +61,8 @@ class BookingAdmin(admin.ModelAdmin):
     ]
     list_display_links = ['id']
     readonly_fields = [
-        'booking_number', 'total_price', 'actual_check_in_at', 'actual_check_out_at', 'created_at', 'updated_at'
+        'booking_number', 'total_price', 'actual_check_in_at', 'actual_check_out_at',
+        'cancellation_requested_at', 'created_at', 'updated_at'
     ]
     ordering = ['-created_at']
     inlines = [BookingGuestInline, BookingServiceInline]
@@ -68,15 +70,18 @@ class BookingAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('Бронирование', {
-            'fields': ('booking_number', 'unit', 'guest', 'check_in', 'check_out', 'guests_count', 'source', 'is_manual')
+            'fields': (
+                'booking_number', 'unit', 'guest', 'check_in', 'check_out', 'guests_count',
+                'source', 'channel_connection', 'is_manual',
+            )
         }),
         ('Финансы', {
             'fields': ('total_price',)
         }),
         ('Статус', {
             'fields': (
-                'status', 'cancellation_reason', 'cancellation_comment', 'actual_check_in_at',
-                'actual_check_out_at', 'comment',
+                'status', 'cancellation_reason', 'cancellation_comment', 'cancellation_requested_at',
+                'actual_check_in_at', 'actual_check_out_at', 'comment',
             )
         }),
         ('Системная информация', {
@@ -96,6 +101,11 @@ class BookingAdmin(admin.ModelAdmin):
         return obj.unit.user.username if obj.unit.user else "-"
 
     get_owner.short_description = 'Владелец'
+
+    def get_channel(self, obj):
+        return obj.channel_connection.channel.name if obj.channel_connection_id else "-"
+
+    get_channel.short_description = 'Канал продаж'
 
     def get_status_color(self, obj):
         colors = {

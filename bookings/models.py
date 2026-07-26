@@ -61,7 +61,13 @@ class Guest(models.Model):
     def clean(self):
         if bool(self.document_type) != bool(self.document_number):
             raise ValidationError(_('document_type и document_number — оба или ни одного'))
-        today = timezone.now().date()
+        # created_by (если задан) — всегда владелец аккаунта, не менеджер
+        # (см. GuestViewSet.perform_create: created_by=resolve_owner_for_write),
+        # поэтому его timezone и есть эффективный часовой пояс — без
+        # дополнительного обращения к effective_owner.
+        from core.tz import local_today
+        tz_name = self.created_by.timezone if self.created_by_id else timezone.get_current_timezone_name()
+        today = local_today(tz_name)
         if self.date_of_birth and self.date_of_birth > today:
             raise ValidationError({'date_of_birth': _('Дата рождения не может быть в будущем')})
         if self.document_issue_date and self.document_issue_date > today:
@@ -163,6 +169,13 @@ class Booking(models.Model):
         related_name='bookings', verbose_name='Виджет',
         help_text='Через какой конкретно виджет создана бронь (только для source=widget)'
     )
+    channel_connection = models.ForeignKey(
+        'sales_channels.ChannelConnection', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='bookings', verbose_name='Подключение канала продаж',
+        help_text='Через какое конкретно подключение (и, соответственно, через какой канал — '
+                   'Яндекс.Путешествия и т.п.) создана бронь (только для source=channel), см. '
+                   'sales_channels.webhooks.channel_webhook'
+    )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='Статус')
     CANCELLATION_REASON_CHOICES = [
         ('owner', 'Отменено владельцем/менеджером'),
@@ -181,6 +194,13 @@ class Booking(models.Model):
                    '«создана по ошибке»). Только для ручной отмены (POST /bookings/{id}/cancel/), '
                    'чисто информационная — ни на что не влияет. Автоматическая отмена (expired/'
                    'payment_failed) её не заполняет.'
+    )
+    cancellation_requested_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Запрошена отмена (канал продаж)',
+        help_text='Только для source=channel — владелец запросил отмену (гость обратился к нему '
+                   'напрямую), см. bookings.services.request_channel_booking_cancellation. Сама бронь '
+                   'при этом ещё НЕ отменена — поддержка обрабатывает запрос вручную (возврат в канале, '
+                   'затем отмена здесь суперпользователем).'
     )
     actual_check_in_at = models.DateTimeField(
         null=True, blank=True, verbose_name='Фактическое время заезда',

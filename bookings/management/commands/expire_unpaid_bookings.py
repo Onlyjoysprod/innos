@@ -10,11 +10,12 @@ class Command(BaseCommand):
     оплату (или должен был бы), но не оплатил вовремя. См.
     bookings.services.expire_unpaid_bookings для полной логики.
 
-    В отличие от complete_past_bookings (раз в сутки), рассчитана на частый
-    запуск через cron — таймауты провайдеров измеряются в минутах, а не
-    днях, и даты нужно освобождать быстро:
-
-        */5 * * * * /path/to/venv/bin/python manage.py expire_unpaid_bookings
+    В отличие от complete_past_bookings (раз в сутки), запускается часто —
+    таймауты провайдеров измеряются в минутах, а не днях, и даты нужно
+    освобождать быстро. Запуск — через Celery Beat, раз в 5 минут (см.
+    bookings.tasks.expire_unpaid_bookings, расписание — CELERY_BEAT_SCHEDULE
+    в innos/settings.py); саму команду по-прежнему можно вызвать и вручную
+    для отладки.
     """
     help = 'Отменяет неоплаченные брони с истёкшим таймаутом провайдера'
 

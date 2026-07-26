@@ -3,7 +3,7 @@ import json
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.testing_utils import make_trial_tariff, create_active_user
+from accounts.testing_utils import make_trial_tariff, make_tariff, create_active_user
 from hotels.models import Hotel
 from units.models import Unit
 from bookings.models import Booking
@@ -71,6 +71,32 @@ class ChannelWebhookTests(APITestCase):
         self.assertEqual(booking.source, 'channel')
         self.assertTrue(booking.is_manual)
         self.assertEqual(booking.unit_id, self.unit.id)
+        self.assertEqual(booking.channel_connection_id, self.connection.id)
+
+
+class ChannelConnectionTariffLimitTests(APITestCase):
+    """Лимит подключений каналов продаж — по тарифу владельца, как max_hotels/max_units."""
+
+    def setUp(self):
+        self.channel_a = SalesChannel.objects.create(name='Channel A', slug='__limit_test_a__', is_active=True)
+        self.channel_b = SalesChannel.objects.create(name='Channel B', slug='__limit_test_b__', is_active=True)
+
+    def test_trial_tariff_has_no_channels_by_default(self):
+        user = create_active_user('channel_limit_trial', tariff=make_trial_tariff())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+        resp = self.client.post('/api/v1/channel-connections/', data={'channel': self.channel_a.id}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_limit_allows_up_to_max_then_rejects(self):
+        tariff = make_tariff('__channel_limit_test__', max_sales_channels=1)
+        user = create_active_user('channel_limit_user', tariff=tariff)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(user))
+
+        r1 = self.client.post('/api/v1/channel-connections/', data={'channel': self.channel_a.id}, format='json')
+        self.assertEqual(r1.status_code, 201, r1.data)
+
+        r2 = self.client.post('/api/v1/channel-connections/', data={'channel': self.channel_b.id}, format='json')
+        self.assertEqual(r2.status_code, 400, r2.data)
 
 
 class FakeIncomingBookingHandler:

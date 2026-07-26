@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 from datetime import timedelta
 from pathlib import Path
+from celery.schedules import crontab
 from dotenv import load_dotenv
 import os
 
@@ -211,6 +212,36 @@ LANGUAGES = [
     ('en', 'English'),
 ]
 LOCALE_PATHS = [BASE_DIR / 'locale']
+
+# Celery — воркер и планировщик (beat) для периодических задач (см.
+# innos/celery.py, bookings/tasks.py, accounts/tasks.py). По умолчанию
+# использует тот же REDIS_URL, что и channel layer выше (без REDIS_URL —
+# локальный dev-редис на 6379/0); задать отдельный брокер под прод —
+# через CELERY_BROKER_URL в .env, если нужно развести Celery и
+# Channels по разным БД Redis.
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL') or REDIS_URL or 'redis://localhost:6379/0'
+CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', CELERY_BROKER_URL)
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_TASK_TRACK_STARTED = True
+
+# Периодические задачи — раньше были рассчитаны на внешний cron (см.
+# докстринги bookings/management/commands/{complete_past_bookings,
+# expire_unpaid_bookings}.py, accounts/management/commands/check_subscriptions.py),
+# которого по факту нигде не было настроено. Расписание и каданс — оттуда же.
+CELERY_BEAT_SCHEDULE = {
+    'expire-unpaid-bookings': {
+        'task': 'bookings.tasks.expire_unpaid_bookings',
+        'schedule': crontab(minute='*/5'),
+    },
+    'complete-past-bookings': {
+        'task': 'bookings.tasks.complete_past_bookings',
+        'schedule': crontab(hour=3, minute=0),
+    },
+    'check-subscriptions': {
+        'task': 'accounts.tasks.check_subscriptions',
+        'schedule': crontab(hour=3, minute=0),
+    },
+}
 
 # Форматы даты и времени
 DATE_FORMAT = 'd.m.Y'  # 18.06.2026

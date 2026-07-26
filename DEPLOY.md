@@ -2,8 +2,9 @@
 
 Коротко: `docker compose up -d --build` на VPS с Docker и предварительно
 заполненным `.env`. Приложение (Django + daphne, ASGI — HTTP и WebSocket
-на одном порту) поднимается вместе с PostgreSQL и Redis в отдельных
-контейнерах.
+на одном порту) поднимается вместе с PostgreSQL, Redis и Celery
+(`celery-worker` + `celery-beat`, на том же образе, что и `web`) в
+отдельных контейнерах.
 
 ## Первый деплой
 
@@ -53,6 +54,15 @@ Django-процессом (WhiteNoise и `django.views.static.serve` соотв�
 через один порт 8000. Понадобится только при заметном трафике/объёме
 файлов — тогда можно перенести `/media/` на nginx (том `media` общий с
 хостом) или на S3-совместимое хранилище, не трогая остальной код.
+
+## Периодические задачи (Celery Beat)
+
+`celery-beat` по расписанию из `CELERY_BEAT_SCHEDULE` (`innos/settings.py`)
+ставит в очередь задачи, которые выполняет `celery-worker` — сейчас это
+`expire_unpaid_bookings` (каждые 5 минут), `complete_past_bookings` и
+`check_subscriptions` (раз в сутки, 03:00 по `TIME_ZONE`). Оба сервиса
+разворачиваются автоматически вместе с `web` — отдельно ничего настраивать
+не нужно. Логи — `docker compose logs -f celery-worker celery-beat`.
 
 ## Бэкапы
 

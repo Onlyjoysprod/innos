@@ -13,10 +13,10 @@ class Command(BaseCommand):
     и создаёт платёж на продление для тех, у кого включено автопродление.
     Не отвечает за саму блокировку (она вычисляется на лету через
     User.has_active_subscription() и core.permissions.HasActiveSubscription) —
-    только за уведомления и запуск автопродления. Рассчитан на ежедневный
-    запуск через внешний cron:
-
-        0 3 * * * /path/to/venv/bin/python manage.py check_subscriptions
+    только за уведомления и запуск автопродления. Ежедневный запуск — через
+    Celery Beat (см. accounts.tasks.check_subscriptions, расписание —
+    CELERY_BEAT_SCHEDULE в innos/settings.py); саму команду по-прежнему
+    можно вызвать и вручную для отладки.
 
     Автопродление создаёт Payment(payment_type='subscription') так же, как
     ручной вызов /api/tariffs/{id}/subscribe/ — реально спишет деньги только

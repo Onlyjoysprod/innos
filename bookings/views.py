@@ -24,6 +24,7 @@ from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
 )
+from .services import assert_booking_editable
 from core.permissions import (
     IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write, get_effective_owner,
     get_effective_units_queryset,
@@ -95,17 +96,10 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         """
-        Пока бронь awaiting_payment (ждём ответа от провайдера по уже
-        запущенному платежу) — никакие правки владельца недопустимы: провайдер
-        может провести платёж на цену/состав, зафиксированные на момент его
-        создания, и любое изменение брони в это окно (даты, тариф, гости,
-        услуги) создаёт рассинхронизацию с уже запущенным платежом. Та же
-        логика, что уже действует для confirm/cancel/record_manual_payment.
+        Правки владельца недопустимы, пока бронь awaiting_payment или
+        source=channel — см. bookings.services.assert_booking_editable.
         """
-        if serializer.instance.status == 'awaiting_payment':
-            raise ValidationError({
-                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
-            })
+        assert_booking_editable(serializer.instance)
         serializer.save()
 
     @extend_schema(
@@ -120,10 +114,7 @@ class BookingViewSet(viewsets.ModelViewSet):
     def add_guest(self, request, pk=None):
         """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
         booking = self.get_object()
-        if booking.status == 'awaiting_payment':
-            raise ValidationError({
-                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
-            })
+        assert_booking_editable(booking)
         guest_id = request.data.get('guest_id')
         child_age = request.data.get('child_age')
         is_main = request.data.get('is_main', False)
@@ -185,10 +176,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         любого гостя (включая ребёнка без своего профиля) по booking_guest_id.
         """
         booking = self.get_object()
-        if booking.status == 'awaiting_payment':
-            raise ValidationError({
-                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
-            })
+        assert_booking_editable(booking)
         guest_id = request.data.get('guest_id')
         booking_guest_id = request.data.get('booking_guest_id')
 
@@ -237,10 +225,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         например, разовый комплимент гостю.
         """
         booking = self.get_object()
-        if booking.status == 'awaiting_payment':
-            raise ValidationError({
-                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
-            })
+        assert_booking_editable(booking)
         service_id = request.data.get('service_id')
         quantity = request.data.get('quantity', 1)
         price_override = request.data.get('price_override')
@@ -293,10 +278,7 @@ class BookingViewSet(viewsets.ModelViewSet):
     def remove_service(self, request, pk=None):
         """Удалить услугу из бронирования — симметрично вычитает уже начисленную за неё сумму из total_price."""
         booking = self.get_object()
-        if booking.status == 'awaiting_payment':
-            raise ValidationError({
-                'detail': _('Бронь ожидает ответа от платёжного провайдера — изменить её нельзя')
-            })
+        assert_booking_editable(booking)
         service_id = request.data.get('service_id')
 
         if not service_id:
@@ -355,11 +337,21 @@ class BookingViewSet(viewsets.ModelViewSet):
         Отменить бронирование (только из pending/confirmed — awaiting_payment
         вручную отменить нельзя, см. ниже). Если по брони оплачен сервисный
         сбор платформы и до заезда ещё больше SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
-        дней (service_fee_refund_auto=true) — сразу запускает автоматический
-        возврат через эквайринг на сумму refund_via_platform. Иначе (слишком
-        близко к заезду) — автовозврат не запускается, письмо уходит в
-        поддержку, refunded_payment_ids будет пустым — см.
+        дней, а сам сбор оплачен не только что (service_fee_refund_auto=true)
+        — сразу запускает автоматический возврат через эквайринг на сумму
+        refund_via_platform. Иначе — автовозврат не запускается, письмо
+        уходит в поддержку, refunded_payment_ids будет пустым — см.
         bookings.services.cancel_booking.
+
+        source=channel — особый случай: статус такой брони подчинён каналу
+        продаж, у нас нет своего API для синхронной отмены на его стороне.
+        Обычный владелец этим же действием НЕ отменяет бронь, а только
+        запускает запрос на отмену (письмо в поддержку, идемпотентно — см.
+        bookings.services.request_channel_booking_cancellation), ответ —
+        {'status': 'cancellation_requested', ...}. Реальную отмену для
+        source=channel проводит только суперпользователь (после того как
+        поддержка вручную оформила возврат в самом канале) — тогда это
+        действие ведёт себя как обычно.
         """
         booking = self.get_object()
         if booking.status == 'awaiting_payment':
@@ -368,9 +360,20 @@ class BookingViewSet(viewsets.ModelViewSet):
             })
         serializer = CancelBookingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        comment = serializer.validated_data.get('comment')
+
+        if booking.source == 'channel' and not request.user.is_superuser:
+            from .services import request_channel_booking_cancellation
+            booking, is_new_request = request_channel_booking_cancellation(booking, comment=comment)
+            return Response({
+                'status': 'cancellation_requested',
+                'cancellation_requested_at': booking.cancellation_requested_at,
+                'already_requested': not is_new_request,
+            })
+
         from .services import cancel_booking
         booking, preview, refunded_payments = cancel_booking(
-            booking, reason='owner', comment=serializer.validated_data.get('comment')
+            booking, reason='owner', comment=comment
         )
         notify_guest_booking_canceled(booking)
         notify_owner_booking_canceled(booking)
@@ -394,26 +397,60 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def check_in(self, request, pk=None):
-        """Отметить фактическое заселение гостя (только для подтверждённой брони)."""
+        """
+        Отметить фактическое заселение гостя (только для подтверждённой
+        брони). Не раньше даты заезда по брони (booking.check_in) —
+        сравнение только по дате в часовом поясе объекта размещения (см.
+        core.tz.local_today), время заезда/выезда не учитывается, как и в
+        check_out.
+        """
         from django.utils import timezone
+        from core.tz import local_today
         booking = self.get_object()
         if booking.status != 'confirmed':
             raise ValidationError({'detail': _('Заселить можно только подтверждённую бронь')})
         if booking.actual_check_in_at:
             raise ValidationError({'detail': _('Гость уже заселён')})
+        if local_today(booking.unit.get_effective('timezone')) < booking.check_in:
+            raise ValidationError({'detail': _('Нельзя отметить заселение раньше даты заезда по брони')})
         booking.actual_check_in_at = timezone.now()
         booking.save()
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
+    def undo_check_in(self, request, pk=None):
+        """
+        Отменить отметку заселения (откат «Заселён» → «Не заселён») — на
+        случай ошибки на ресепшене. Доступно, только пока гость ещё не
+        выселен: после check_out бронь уже completed, откат назад не
+        предусмотрен (см. bookings/views.py::BookingViewSet.check_out).
+        """
+        booking = self.get_object()
+        if not booking.actual_check_in_at:
+            raise ValidationError({'detail': _('Гость и так не заселён')})
+        if booking.actual_check_out_at:
+            raise ValidationError({'detail': _('Гость уже выселен — отменить заселение нельзя')})
+        booking.actual_check_in_at = None
+        booking.save()
+        return Response(BookingSerializer(booking, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
     def check_out(self, request, pk=None):
-        """Отметить фактическое выселение гостя и завершить бронь."""
+        """
+        Отметить фактическое выселение гостя и завершить бронь. Не раньше
+        даты выезда по брони (booking.check_out) — сравнение только по
+        дате в часовом поясе объекта размещения (см. core.tz.local_today),
+        время заезда/выезда не учитывается.
+        """
         from django.utils import timezone
+        from core.tz import local_today
         booking = self.get_object()
         if not booking.actual_check_in_at:
             raise ValidationError({'detail': _('Гость ещё не заселён')})
         if booking.actual_check_out_at:
             raise ValidationError({'detail': _('Гость уже выселен')})
+        if local_today(booking.unit.get_effective('timezone')) < booking.check_out:
+            raise ValidationError({'detail': _('Нельзя отметить выселение раньше даты выезда по брони')})
         booking.actual_check_out_at = timezone.now()
         booking.status = 'completed'
         booking.save()
@@ -644,8 +681,13 @@ class BookingViewSet(viewsets.ModelViewSet):
         доплату остатка после внесённой предоплаты (или после брони вовсе
         без оплаты). amount не обязателен — по умолчанию весь текущий
         остаток (amount_due).
+
+        source=channel — недоступно (см. assert_booking_editable): деньги
+        по такой брони идут через канал продаж, а не напрямую владельцу,
+        отмечать их здесь нечего.
         """
         booking = self.get_object()
+        assert_booking_editable(booking)
         serializer = RecordManualPaymentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -666,8 +708,12 @@ class BookingViewSet(viewsets.ModelViewSet):
         минус штраф по правилам аннуляции тарифа); можно передать 0
         (ничего не возвращать) или любую сумму вплоть до всей полученной —
         см. bookings.services.record_manual_refund.
+
+        source=channel — недоступно (см. assert_booking_editable): деньги
+        владелец гостю напрямую не возвращает, это дело канала продаж.
         """
         booking = self.get_object()
+        assert_booking_editable(booking)
         serializer = RecordManualRefundSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 

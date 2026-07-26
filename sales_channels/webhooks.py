@@ -63,6 +63,7 @@ def channel_webhook(request, channel_slug, public_key):
         source='channel',
         is_manual=True,
         status='confirmed',
+        channel_connection=connection,
     )
     BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 

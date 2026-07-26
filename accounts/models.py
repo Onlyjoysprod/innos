@@ -47,6 +47,13 @@ class Tariff(models.Model):
         verbose_name='Максимум менеджеров',
         help_text='Сколько сотрудников-менеджеров может завести владелец на этом тарифе'
     )
+    max_sales_channels = models.PositiveIntegerField(
+        default=0,
+        verbose_name='Максимум подключений каналов продаж',
+        help_text='Сколько подключений к каналам продаж (sales_channels.ChannelConnection) может '
+                   'завести владелец на этом тарифе — 0 означает, что каналы продаж на тарифе '
+                   'недоступны вовсе. См. sales_channels.views.ChannelConnectionViewSet.perform_create.'
+    )
 
     # Дополнительные возможности
     is_active = models.BooleanField(default=True, verbose_name='Активен')
