@@ -121,8 +121,17 @@ def create_subscription_payment(user, tariff, provider=None):
         tariff=tariff,
         provider=provider,
         amount=tariff.price,
+        # Тариф платформы всегда в валюте владельца, не тихий дефолт модели
+        # (Payment.currency default='RUB') — сейчас платформа одновалютная,
+        # но так это не разъедется незаметно, если появится вторая валюта.
+        currency=user.currency,
         payment_type='subscription',
         customer_email=user.email,
+        # Плательщик тут — сам владелец аккаунта (оплата тарифа платформе
+        # напрямую, не через гостя) — customer_name не приходит с фронта для
+        # этого флоу (нет формы для его ввода), поэтому подставляем сами,
+        # чтобы в списке платежей не было пусто.
+        customer_name=user.get_full_name() or user.company_name or user.username,
         status='created',
     )
     payment.calculate_commission()

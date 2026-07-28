@@ -42,6 +42,10 @@ class UnitSerializer(serializers.ModelSerializer):
         help_text='Значения полей с учётом наследования от отеля (для единиц отеля) '
                    'или собственные значения (для самостоятельных единиц)'
     )
+    currency = serializers.SerializerMethodField(
+        help_text='Валюта цен юнита — accounts.User.currency владельца (obj.user: hotel.user либо owner, '
+                   'не своё поле — валюта account-wide, переопределения на юните/отеле нет)'
+    )
 
     class Meta:
         model = Unit
@@ -50,7 +54,7 @@ class UnitSerializer(serializers.ModelSerializer):
             'adult_capacity', 'child_capacity', 'area', 'floor', 'is_active',
             *Unit.OVERRIDE_FIELDS,
             'child_price_age_from', 'child_price_age_to',
-            'effective',
+            'effective', 'currency',
             'main_image', 'media_count', 'media_url',
             'created_at', 'updated_at',
         ]
@@ -93,6 +97,9 @@ class UnitSerializer(serializers.ModelSerializer):
     }))
     def get_effective(self, obj):
         return {field: obj.get_effective(field) for field in Unit.OVERRIDE_FIELDS}
+
+    def get_currency(self, obj) -> str:
+        return obj.user.currency
 
     def get_main_image(self, obj) -> str | None:
         uploads = obj.get_effective_uploads()

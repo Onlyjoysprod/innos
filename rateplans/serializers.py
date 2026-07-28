@@ -78,10 +78,14 @@ class RatePlanUnitSerializer(serializers.ModelSerializer):
 
 
 class RatePlanPeriodSerializer(serializers.ModelSerializer):
+    currency = serializers.SerializerMethodField(
+        help_text='Валюта price/child_price — accounts.User.currency владельца тарифа'
+    )
+
     class Meta:
         model = RatePlanPeriod
         fields = [
-            'id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'child_price',
+            'id', 'rate_plan_unit', 'start_date', 'end_date', 'price', 'child_price', 'currency',
             'is_active', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -94,6 +98,9 @@ class RatePlanPeriodSerializer(serializers.ModelSerializer):
             return
         owner = get_effective_owner(request)
         self.fields['rate_plan_unit'].queryset = RatePlanUnit.objects.filter(rate_plan__owner=owner)
+
+    def get_currency(self, obj) -> str:
+        return obj.rate_plan_unit.rate_plan.owner.currency
 
     def create(self, validated_data):
         return set_price_period(

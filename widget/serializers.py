@@ -426,8 +426,17 @@ class WidgetBookingPayRequestSerializer(serializers.Serializer):
 class WidgetBookingResultSerializer(serializers.ModelSerializer):
     """Что видит гость по своей брони (по guest_access_token)."""
     unit_name = serializers.CharField(source='unit.name', read_only=True)
-    paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
-    amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
+    paid_amount = serializers.SerializerMethodField(
+        help_text='Сколько уже оплачено владельцу напрямую (payment_type=manual, Payment.status=paid)'
+    )
+    service_fee_paid_amount = serializers.SerializerMethodField(
+        help_text='Сколько оплачено сервисным сбором (payment_type=service_fee) — отдельно от paid_amount, '
+                   'но тоже часть total_price и вычитается при расчёте amount_due.'
+    )
+    amount_due = serializers.SerializerMethodField(
+        help_text='Остаток к оплате (total_price минус paid_amount и service_fee_paid_amount вместе)'
+    )
+    currency = serializers.SerializerMethodField(help_text='Валюта сумм — accounts.User.currency владельца юнита')
     guarantee_notice = serializers.SerializerMethodField(
         help_text='null — гарантия тарифом не настроена. {"required": true, "amount": "..."} — эту сумму '
                    'гость вносит ЛИЧНО владельцу при подтверждении брони, через сервис не списывается.'
@@ -437,7 +446,8 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
         model = Booking
         fields = [
             'id', 'booking_number', 'guest_access_token', 'unit_name', 'check_in', 'check_out',
-            'guests_count', 'total_price', 'status', 'paid_amount', 'amount_due', 'guarantee_notice', 'created_at'
+            'guests_count', 'total_price', 'status', 'paid_amount', 'service_fee_paid_amount',
+            'amount_due', 'currency', 'guarantee_notice', 'created_at'
         ]
 
     def get_guarantee_notice(self, obj) -> dict | None:
@@ -447,5 +457,11 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
     def get_paid_amount(self, obj) -> str:
         return str(obj.get_paid_amount())
 
+    def get_service_fee_paid_amount(self, obj) -> str:
+        return str(obj.get_service_fee_paid_amount())
+
     def get_amount_due(self, obj) -> str:
         return str(obj.get_amount_due())
+
+    def get_currency(self, obj) -> str:
+        return obj.unit.user.currency

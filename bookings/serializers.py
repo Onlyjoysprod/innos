@@ -129,8 +129,22 @@ class BookingSerializer(serializers.ModelSerializer):
                    'POST /bookings/{id}/record_manual_payment/. Передавать имеет смысл только когда '
                    'оплата владельцу уже фактически получена в момент создания брони.'
     )
-    paid_amount = serializers.SerializerMethodField(help_text='Сколько уже оплачено (Payment.status=paid)')
-    amount_due = serializers.SerializerMethodField(help_text='Остаток к оплате (total_price минус paid_amount)')
+    paid_amount = serializers.SerializerMethodField(
+        help_text='Сколько оплачено владельцу напрямую (payment_type=manual, Payment.status=paid). '
+                   'Сервисный сбор сюда не входит — см. service_fee_paid_amount отдельно.'
+    )
+    amount_due = serializers.SerializerMethodField(
+        help_text='Остаток к оплате — total_price минус paid_amount И service_fee_paid_amount вместе'
+    )
+    service_fee_paid_amount = serializers.SerializerMethodField(
+        help_text='Оплаченный сервисный сбор (payment_type=service_fee) — отдельно от paid_amount '
+                   '(который строго про manual-платежи владельцу напрямую). Тоже часть total_price и '
+                   'учитывается при расчёте amount_due, просто на фронте показывается отдельной строкой.'
+    )
+    currency = serializers.SerializerMethodField(
+        help_text='Валюта сумм брони (total_price/paid_amount/amount_due и т.п.) — accounts.User.currency '
+                   'владельца юнита, не своё поле брони.'
+    )
     overpaid_amount = serializers.SerializerMethodField(
         help_text='Переплата (paid_amount минус total_price, если > 0) — например, после уменьшения '
                    'цены при редактировании брони (сняли гостя/услугу, сократили даты). Только для '
@@ -182,7 +196,8 @@ class BookingSerializer(serializers.ModelSerializer):
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
-            'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount', 'guarantee_notice', 'widget',
+            'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount',
+            'service_fee_paid_amount', 'owner_settlement_amount_at_cancellation', 'currency', 'guarantee_notice', 'widget',
             'channel_connection', 'channel_name',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_data', 'guest_registration_status', 'guests_need_reconciliation',
@@ -190,7 +205,7 @@ class BookingSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id', 'booking_number', 'source', 'cancellation_reason', 'cancellation_comment',
-            'cancellation_requested_at', 'main_guest', 'guest_data',
+            'cancellation_requested_at', 'owner_settlement_amount_at_cancellation', 'main_guest', 'guest_data',
             'guest_registration_status', 'guests_need_reconciliation', 'widget', 'channel_connection', 'channel_name',
             'created_at', 'updated_at'
         ]
@@ -316,6 +331,12 @@ class BookingSerializer(serializers.ModelSerializer):
 
     def get_amount_due(self, obj) -> str:
         return str(obj.get_amount_due())
+
+    def get_service_fee_paid_amount(self, obj) -> str:
+        return str(obj.get_service_fee_paid_amount())
+
+    def get_currency(self, obj) -> str:
+        return obj.unit.user.currency
 
     def get_overpaid_amount(self, obj) -> str:
         return str(obj.get_overpaid_amount())
@@ -506,6 +527,23 @@ class BookingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'total_price': _('Для ручной брони без тарифа нужно указать итоговую цену явно')}
             )
+
+        # total_price не может стать меньше уже оплаченного сервисного сбора
+        # (payment_type=service_fee) — это деньги, реально прошедшие через
+        # платформу, а не вычитаемые из total_price (см. Booking.get_paid_amount).
+        # Проверяем только явную установку total_price владельцем — авто-пересчёт
+        # в update() ниже сам подстраховывается тем же порогом.
+        if self.instance is not None and 'total_price' in data:
+            from django.db.models import Sum
+            service_fee_paid = self.instance.payments.filter(
+                status='paid', payment_type='service_fee'
+            ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+            if data['total_price'] < service_fee_paid:
+                raise serializers.ValidationError({
+                    'total_price': _(
+                        'Итоговая сумма не может быть меньше уже оплаченного сервисного сбора (%(fee)s)'
+                    ) % {'fee': service_fee_paid}
+                })
 
         # Ранний заезд/поздний выезд — доплата считается по правилам
         # выбранного тарифа, поэтому без тарифа запрос не имеет смысла.
@@ -699,10 +737,12 @@ class BookingSerializer(serializers.ModelSerializer):
         (bookings.views.BookingViewSet), здесь их текущая сумма просто
         добавляется поверх заново посчитанной цены проживания.
 
-        Уже оплаченный сервисный сбор (Payment.payment_type=service_fee,
-        см. Payment._process_booking_service_fee) точно так же просто
-        учитывается заново — иначе resize/смена тарифа после оплаты сбора
-        молча вернула бы total_price к полной (недисконтированной) сумме.
+        total_price никогда не пересчитывается ниже уже оплаченного
+        сервисного сбора (Payment.payment_type=service_fee) — он часть
+        total_price, а не вычитается из неё (см. Payment._process_booking_service_fee/
+        Booking.get_paid_amount), так что resize/смена тарифа после оплаты
+        сбора не может молча увести total_price в состояние, будто гость
+        должен меньше, чем уже фактически прошло через платформу.
         """
         from decimal import Decimal
         from django.db.models import Sum, F
@@ -758,7 +798,7 @@ class BookingSerializer(serializers.ModelSerializer):
             ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
 
             booking.total_price = max(
-                base_price + extra_fees + services_total - service_fee_paid, Decimal('0')
+                base_price + extra_fees + services_total, service_fee_paid
             )
             booking.save(update_fields=['total_price', 'early_checkin_fee', 'late_checkout_fee'])
 

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django.core.management.base import BaseCommand
 from accounts.models import Tariff, User, Transaction
 from hotels.models import Hotel
@@ -9,7 +10,7 @@ from payments.models import PaymentProvider, Payment, PlatformCommission
 from sales_channels.models import SalesChannel
 from django.contrib.auth import get_user_model
 from django.utils import timezone
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 User = get_user_model()
 
@@ -41,6 +42,10 @@ class Command(BaseCommand):
 
         # 6. Создаём тестовые платежи
         self.seed_test_payments()
+
+        # 7. Несколько броней с оплаченным сервисным сбором на каждый месяц
+        # до конца года — для помесячной статистики (дашборд/список платежей)
+        self.seed_monthly_service_fee_bookings()
 
         self.stdout.write(self.style.SUCCESS('All data seeded successfully!'))
 
@@ -663,7 +668,9 @@ class Command(BaseCommand):
             return
 
         # 1. Сервисный сбор платформы за бронирование (оплачен) — единственный
-        # вид платежа, реально проходящий через наш эквайринг.
+        # вид платежа, реально проходящий через наш эквайринг. total_price
+        # брони не трогаем — сбор входит в неё как часть, а не вычитается
+        # (см. Booking.get_paid_amount).
         payment = Payment.objects.create(
             user=user,
             booking=booking,
@@ -732,6 +739,74 @@ class Command(BaseCommand):
         manual_payment.calculate_commission()
         manual_payment.save()
         self.stdout.write(self.style.SUCCESS(f'  Manual (direct) payment created: {manual_payment}'))
+
+    def seed_monthly_service_fee_bookings(self):
+        """
+        Несколько ручных броней (is_manual=True — total_price задаётся
+        напрямую, без привязки к тарифу/шахматке цен, чтобы не зависеть от
+        покрытия ценой в конкретном месяце) с оплаченным сервисным сбором на
+        каждый месяц от текущего до конца года — реалистичный разброс по
+        датам для помесячной статистики (дашборд/список платежей), а не всё
+        одним днём. total_price не уменьшаем — сбор входит в неё как часть,
+        а не вычитается (см. Booking.get_paid_amount).
+        """
+        user = User.objects.filter(username='test').first()
+        if not user:
+            self.stdout.write(self.style.WARNING('  Test user not found, skipping monthly service fee bookings'))
+            return
+
+        hotel = Hotel.objects.filter(user=user).first()
+        unit = hotel.units.first() if hotel else None
+        if not unit:
+            self.stdout.write(self.style.WARNING('  No unit found, skipping monthly service fee bookings'))
+            return
+
+        provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
+        if not provider:
+            self.stdout.write(
+                self.style.WARNING('  Payment provider not found, skipping monthly service fee bookings'))
+            return
+
+        guest, _ = Guest.objects.get_or_create(
+            email='monthly_seed@example.com',
+            defaults=dict(
+                created_by=user, first_name='Помесячный', last_name='Гость',
+                phone='+7 999 555-00-00',
+            )
+        )
+
+        rack_rate = Decimal('15000')
+        fee_amount = Decimal('750')
+
+        year = timezone.now().year
+        current_month = timezone.now().month
+        created_count = 0
+        for month in range(current_month, 13):
+            for i in range(3):
+                check_in = date(year, month, 5 + i * 8)
+                check_out = check_in + timedelta(days=3)
+                booking = Booking.objects.create(
+                    unit=unit, check_in=check_in, check_out=check_out, guests_count=2,
+                    is_manual=True, total_price=rack_rate, status='confirmed',
+                    comment='Демо-бронь для помесячной статистики (seed_all)',
+                )
+                BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+
+                paid_at = timezone.make_aware(datetime(year, month, 5 + i * 8, 12, 0))
+                payment = Payment.objects.create(
+                    user=user, booking=booking, provider=provider, amount=fee_amount,
+                    payment_type='service_fee', status='paid',
+                    customer_email=guest.email, customer_name=guest.get_full_name(), customer_phone=guest.phone,
+                    paid_at=paid_at,
+                )
+                payment.calculate_commission()
+                payment.save()
+
+                created_count += 1
+
+        self.stdout.write(self.style.SUCCESS(
+            f'  {created_count} monthly service-fee bookings created ({current_month}-12/{year})'
+        ))
 
     def seed_test_user_1(self):
         """Создание первого тестового пользователя с отелем и апартаментами"""

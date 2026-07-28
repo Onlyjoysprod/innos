@@ -420,8 +420,12 @@ class RatePlan(models.Model):
         для юнита вне тарифа не считаем — это не про сам тариф).
 
         Возвращает {unit_id: {date_iso: {...}}}, где день:
-        {price, child_price, period_id, sales_closed, checkin_closed,
+        {price, child_price, currency, period_id, sales_closed, checkin_closed,
         early_checkin_allowed, late_checkout_allowed, restriction_id, occupied}.
+        currency — accounts.User.currency владельца тарифа (self.owner.currency),
+        одна и та же для всех дней/юнитов ответа (валюта account-wide, не
+        переопределяется по юниту/дню) — продублирована в каждом дне, а не
+        вынесена одним полем на весь ответ, чтобы не менять форму {unit_id: {день}}.
         period_id — id RatePlanPeriod, только для тарифов с price_mode='manual'
         (у derived нет своего периода — цена не редактируется на этом тарифе
         напрямую). child_price — по той же причине и тем же правилам, что и
@@ -431,7 +435,7 @@ class RatePlan(models.Model):
         всегда None, ребёнок считается по цене взрослого). occupied — None
         либо словарь из bookings.utils.get_occupancy_by_unit (booking_id,
         guest_name, check_in, check_out, status, total_price, paid_amount,
-        amount_due, guests_need_reconciliation).
+        service_fee_paid_amount, amount_due, currency, guests_need_reconciliation).
         """
         from bookings.utils import get_occupancy_by_unit
 
@@ -468,8 +472,9 @@ class RatePlan(models.Model):
             all_dates.append(current)
             current += timedelta(days=1)
 
+        currency = self.owner.currency
         empty_day = {
-            'price': None, 'child_price': None, 'period_id': None,
+            'price': None, 'child_price': None, 'currency': currency, 'period_id': None,
             'sales_closed': False, 'checkin_closed': False,
             'early_checkin_allowed': False, 'late_checkout_allowed': False,
             'restriction_id': None, 'occupied': None,
@@ -503,6 +508,7 @@ class RatePlan(models.Model):
                 unit_result[date_iso] = {
                     'price': price,
                     'child_price': child_price,
+                    'currency': currency,
                     'period_id': period_id,
                     'sales_closed': restriction_row.sales_closed if restriction_row else False,
                     'checkin_closed': restriction_row.checkin_closed if restriction_row else False,

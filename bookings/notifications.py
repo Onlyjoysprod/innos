@@ -73,32 +73,6 @@ def notify_guest_booking_payment_failed(booking):
     )
 
 
-def notify_support_service_fee_refund_needed(booking, refund_amount):
-    """
-    Автовозврат сервисного сбора не запускается (см.
-    bookings.services.cancel_booking/get_cancellation_preview) — платёж уже
-    не свежий (иначе сработал бы "период на подумать" и возврат прошёл бы
-    сразу), а до заезда осталось меньше SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
-    дней — письмо в поддержку с суммой к возврату, чтобы обработать вручную.
-    """
-    from core.constants import SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN, SUPPORT_EMAIL
-
-    place = _place_name(booking)
-    send_mail(
-        subject=f'Требуется ручной возврат сервисного сбора — бронь {booking.booking_number}',
-        message=(
-            f'Бронь {booking.booking_number} («{place}», заезд {booking.check_in.isoformat()}) отменена '
-            f'менее чем за {SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN} дней до заезда — автоматический '
-            f'возврат сервисного сбора не запущен.\n\n'
-            f'Сумма к возврату: {refund_amount} {booking.unit.user.currency}.\n'
-            f'Booking ID: {booking.id}.'
-        ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=SUPPORT_EMAIL,
-        fail_silently=True,
-    )
-
-
 def notify_support_channel_cancellation_requested(booking, comment=None):
     """
     Владелец запросил отмену брони source='channel' (см.

@@ -1010,15 +1010,14 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertEqual(resp.data['status'], 'pending')
 
-    def test_service_fee_payment_moves_awaiting_payment_to_pending_and_discounts_total_price(self):
+    def test_service_fee_payment_moves_awaiting_payment_to_pending_and_counts_as_paid(self):
         """
         Сервисный сбор — не оплата проживания: успешный платёж снимает
         awaiting_payment, но НЕ подтверждает бронь (в confirmed переводит
-        только владелец вручную). Сумма сбора вычитается из total_price —
-        гость в сумме платит total_price целиком (часть нам, остаток
-        владельцу), а не total_price + сбор сверху; amount_due/paid_amount
-        по-прежнему считают только payment_type=manual, их эта логика не
-        трогает вовсе.
+        только владелец вручную). total_price не меняется (сбор — часть
+        рэковой цены, не вычитается из неё); paid_amount — строго про manual
+        (тут его нет), оплаченный сбор виден отдельно в
+        get_service_fee_paid_amount(), amount_due считает обе части вместе.
         """
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
         booking = Booking.objects.create(
@@ -1034,9 +1033,10 @@ class BookingAwaitingPaymentStatusTests(APITestCase):
 
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'pending')
-        self.assertEqual(booking.total_price, Decimal('900'))  # 1000 - 100 (сбор)
-        self.assertEqual(booking.get_amount_due(), Decimal('900'))
-        self.assertEqual(booking.get_paid_amount(), Decimal('0'))  # владелец пока ничего не получил
+        self.assertEqual(booking.total_price, Decimal('1000'))  # рэковая цена, сбор не вычитается
+        self.assertEqual(booking.get_paid_amount(), Decimal('0'))  # paid_amount — только manual
+        self.assertEqual(booking.get_service_fee_paid_amount(), Decimal('100'))
+        self.assertEqual(booking.get_amount_due(), Decimal('900'))  # 1000 - (0 + 100)
 
     def test_record_manual_payment_rejected_while_awaiting_payment(self):
         rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
@@ -1121,9 +1121,13 @@ class BookingGuaranteeNoticeSnapshotTests(APITestCase):
 
 class BookingCancellationRefundTests(APITestCase):
     """
-    Отмена брони: разделение денег «через сервис» / «напрямую владельцу»,
-    штраф за отмену, невозвратная комиссия эквайринга, отсутствие
-    автовозврата для ручных броней.
+    Отмена брони: разделение денег «через сервис» / «напрямую владельцу».
+    Сервисный сбор возвращается гостю ВСЕГДА целиком (штраф за отмену тарифа
+    и комиссия эквайринга сейчас на это никак не влияют — см.
+    bookings.services.get_cancellation_preview/Payment.process_refund) —
+    штраф касается только денег, уже полученных владельцем напрямую
+    (manual_paid), и остаётся чисто информационной подсказкой для владельца.
+    Отсутствие автовозврата для ручных броней — тоже проверяется здесь.
     """
 
     def setUp(self):
@@ -1188,7 +1192,7 @@ class BookingCancellationRefundTests(APITestCase):
         manual_payment.refresh_from_db()
         self.assertEqual(manual_payment.status, 'paid')  # не тронут — это не наша транзакция
 
-    def test_single_platform_payment_refunded_minus_acquiring_fee(self):
+    def test_single_platform_payment_refunded_in_full(self):
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
         # paid_at в прошлом — иначе не пройдёт SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
         # (свежий платёж не возвращается мгновенно, см. ServiceFeeRefundWindowTests).
@@ -1199,19 +1203,20 @@ class BookingCancellationRefundTests(APITestCase):
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(float(resp.data['penalty_amount']), 0.0)
-        self.assertEqual(float(resp.data['acquiring_fee_amount']), 100.0)  # 2% от 5000
-        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertEqual(float(resp.data['acquiring_fee_amount']), 0.0)  # временно отключено
+        self.assertEqual(float(resp.data['refund_via_platform']), 5000.0)
         self.assertEqual(float(resp.data['owner_settlement_amount']), 0.0)
         self.assertEqual(resp.data['refunded_payment_ids'], [payment.id])
 
         payment.refresh_from_db()
         self.assertEqual(payment.status, 'refunded')
         self.assertEqual(payment.refund_penalty_amount, 0)
-        self.assertEqual(payment.refund_provider_fee_amount, 100)
-        self.assertEqual(payment.refund_amount, 4900)
+        self.assertEqual(payment.refund_provider_fee_amount, 0)
+        self.assertEqual(payment.refund_amount, 5000)
 
-    def test_two_service_fee_payments_penalty_not_doubled(self):
-        """Два платежа через сервис по одной брони — штраф применяется один раз на бронь, не на каждый платёж."""
+    def test_two_service_fee_payments_both_refunded_in_full(self):
+        """Два платежа через сервис по одной брони — оба возвращаются целиком, штраф по тарифу
+        (без manual-денег) их не касается вовсе."""
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=3000, price=Decimal('3750'))
         # Оба платежа в прошлом — иначе не пройдёт SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
         # (считается от самого позднего из них).
@@ -1226,43 +1231,45 @@ class BookingCancellationRefundTests(APITestCase):
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
-        # total_paid=15000, штраф=3000 (капается по total_paid, тут не капается) →
-        # refund_via_platform=12000, а не 15000-3000-3000=9000 (задвоенный штраф)
-        self.assertEqual(float(resp.data['refund_via_platform']), 12000.0)
+        # manual_paid=0 → penalty_amount капается в 0, штраф тарифа (3000) сервисного сбора не касается.
+        self.assertEqual(float(resp.data['penalty_amount']), 0.0)
+        self.assertEqual(float(resp.data['refund_via_platform']), 15000.0)
 
         deposit.refresh_from_db()
         topup.refresh_from_db()
         self.assertEqual(deposit.status, 'refunded')
         self.assertEqual(topup.status, 'refunded')
-        # Штраф целиком ушёл в первый (более ранний) платёж
-        self.assertEqual(deposit.refund_amount, 2000)
+        self.assertEqual(deposit.refund_amount, 5000)
         self.assertEqual(topup.refund_amount, 10000)
 
     def test_service_fee_plus_manual_cash_owner_settlement(self):
         """Сервисный сбор 5000 через эквайринг + 10000 наличными за проживание — при отмене без штрафа
-        гость должен получить назад 4900 через эквайринг, а 10000 наличными владелец возвращает сам."""
+        гость должен получить назад 5000 через эквайринг целиком, а 10000 наличными владелец возвращает сам."""
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
         deposit = self._payment(booking, '5000', 'service_fee', provider=self.provider)
         cash = self._payment(booking, '10000', 'manual', provider=None)
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
-        self.assertEqual(float(resp.data['acquiring_fee_amount']), 100.0)
-        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertEqual(float(resp.data['acquiring_fee_amount']), 0.0)
+        self.assertEqual(float(resp.data['refund_via_platform']), 5000.0)
         self.assertEqual(float(resp.data['owner_settlement_amount']), 10000.0)
 
         cash.refresh_from_db()
         self.assertEqual(cash.status, 'paid')  # наличные — не наша транзакция, не трогаем
 
-    def test_penalty_larger_than_manual_eats_into_platform_amount(self):
+    def test_penalty_larger_than_manual_does_not_touch_platform_amount(self):
+        """Штраф по тарифу больше, чем manual_paid, — раньше остаток «съедал» сервисный сбор,
+        теперь штраф капается по manual_paid и сервисного сбора вообще не касается."""
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=5000)
         deposit = self._payment(booking, '5000', 'service_fee', provider=self.free_provider)
         cash = self._payment(booking, '3000', 'manual', provider=None)
 
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['penalty_amount']), 3000.0)  # капается по manual_paid=3000, не по 5000
         self.assertEqual(float(resp.data['owner_settlement_amount']), 0.0)  # штраф съел все наличные
-        self.assertEqual(float(resp.data['refund_via_platform']), 3000.0)  # и ещё 2000 из депозита
+        self.assertEqual(float(resp.data['refund_via_platform']), 5000.0)  # сервисный сбор не тронут
 
     def test_cancellation_preview_does_not_mutate_state(self):
         booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=0)
@@ -1270,13 +1277,33 @@ class BookingCancellationRefundTests(APITestCase):
 
         resp = self.client.get(f'/api/v1/bookings/{booking.id}/cancellation_preview/')
         self.assertEqual(resp.status_code, 200, resp.data)
-        self.assertEqual(float(resp.data['refund_via_platform']), 4900.0)
+        self.assertEqual(float(resp.data['refund_via_platform']), 5000.0)
         self.assertNotIn('penalty_on_platform', resp.data)
 
         booking.refresh_from_db()
         payment.refresh_from_db()
         self.assertEqual(booking.status, 'confirmed')
         self.assertEqual(payment.status, 'paid')
+
+        # cancellation_preview — не отмена, снэпшот на отмену не проставляется.
+        self.assertIsNone(booking.owner_settlement_amount_at_cancellation)
+
+    def test_owner_settlement_amount_snapshotted_at_cancellation(self):
+        """owner_settlement_amount_at_cancellation фиксируется РОВНО на момент отмены и не
+        пересчитывается позже — в отличие от cancellation_preview, который живой."""
+        booking = self._non_manual_booking(penalty_type='fixed', penalty_amount=300)
+        self._payment(booking, '1000', 'manual', provider=None)
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['owner_settlement_amount']), 700.0)
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.owner_settlement_amount_at_cancellation, Decimal('700'))
+
+        # Отдаётся и через обычный GET брони (а не только в разовом ответе cancel/).
+        get_resp = self.client.get(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(float(get_resp.data['owner_settlement_amount_at_cancellation']), 700.0)
 
 
 class ServiceFeeRefundWindowTests(APITestCase):
@@ -1338,7 +1365,9 @@ class ServiceFeeRefundWindowTests(APITestCase):
         self.assertEqual(payment.status, 'refunded')
         self.assertEqual(len(mail.outbox), 1)  # только письмо гостю про отмену, поддержка не при чём
 
-    def test_close_to_checkin_skips_auto_refund_and_notifies_support(self):
+    def test_close_to_checkin_skips_auto_refund_without_notifying_support(self):
+        """Автовозврат не запускается — но письмо в поддержку больше не шлём (слишком частый
+        случай), владелец сам инициирует возврат через POST /payments/{id}/refund/."""
         booking = self._booking_with_service_fee(date.today() + timedelta(days=5))
         resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
         self.assertEqual(resp.status_code, 200, resp.data)
@@ -1348,10 +1377,7 @@ class ServiceFeeRefundWindowTests(APITestCase):
         payment = Payment.objects.get(booking=booking, payment_type='service_fee')
         self.assertEqual(payment.status, 'paid')  # не тронут — обрабатывается вручную
 
-        self.assertEqual(len(mail.outbox), 2)  # гостю про отмену + поддержке про возврат
-        from core.constants import SUPPORT_EMAIL
-        support_mail = next(m for m in mail.outbox if set(SUPPORT_EMAIL) & set(m.to))
-        self.assertIn(booking.booking_number, support_mail.subject)
+        self.assertEqual(len(mail.outbox), 1)  # только письмо гостю про отмену
 
     def test_paid_very_recently_refunds_immediately_even_close_to_checkin(self):
         """Заезд близко (<14 дней), но сбор оплачен только что — "период на подумать" пропускает проверку заезда."""
@@ -1553,6 +1579,30 @@ class RecordManualRefundTests(APITestCase):
         self.assertEqual(float(resp.data['manual_refunded_amount']), 450.0)
         self.assertEqual(float(resp.data['paid_amount']), 550.0)
 
+    def test_partial_refund_keeps_payment_status_paid(self):
+        """Частичный возврат (450 из 1000) — деньги ещё частично у владельца, статус платежа
+        остаётся 'paid', refunded_at всё равно проставляется."""
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '450'}, format='json'
+        )
+        payment = booking.payments.get(payment_type='manual')
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.refunded_amount, Decimal('450'))
+        self.assertIsNotNone(payment.refunded_at)
+
+    def test_full_refund_flips_payment_status_to_refunded(self):
+        """Возврат на всю сумму платежа — статус переключается на 'refunded' (единообразие
+        с возвратом через POST /payments/{id}/refund/, см. Payment.process_refund)."""
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '1000'}, format='json'
+        )
+        payment = booking.payments.get(payment_type='manual')
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(payment.refunded_amount, Decimal('1000'))
+        self.assertIsNotNone(payment.refunded_at)
+
     def test_amount_exceeding_manual_paid_rejected(self):
         booking = self._booking_with_manual_payment(penalty_amount=0)
         resp = self.client.post(
@@ -1605,6 +1655,48 @@ class RecordManualRefundTests(APITestCase):
         self.assertEqual(rest.status_code, 200, rest.data)
         self.assertEqual(float(rest.data['manual_refunded_amount']), 1000.0)
         self.assertEqual(float(rest.data['paid_amount']), 0.0)
+
+
+class BookingTotalPriceEditGuardTests(APITestCase):
+    """
+    total_price не может быть установлен владельцем ниже уже оплаченного
+    сервисного сбора — эти деньги реально прошли через платформу, а не
+    вычитаются из total_price (см. Booking.get_paid_amount).
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('price_guard_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 9, 1), check_out=date(2026, 9, 3),
+            guests_count=1, is_manual=True, total_price=Decimal('1000'), status='confirmed',
+        )
+        provider = PaymentProvider.objects.create(name='Test', slug='__test_price_guard_provider__', is_active=True)
+        Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=Decimal('300'), payment_type='service_fee',
+            status='paid', provider=provider, customer_email='guest@test.local',
+        )
+
+    def test_total_price_below_service_fee_paid_rejected(self):
+        resp = self.client.patch(
+            f'/api/v1/bookings/{self.booking.id}/', data={'total_price': '200'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_total_price_equal_to_service_fee_paid_accepted(self):
+        resp = self.client.patch(
+            f'/api/v1/bookings/{self.booking.id}/', data={'total_price': '300'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_total_price_above_service_fee_paid_accepted(self):
+        resp = self.client.patch(
+            f'/api/v1/bookings/{self.booking.id}/', data={'total_price': '5000'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
 
 
 class BookingCheckInCheckOutTests(APITestCase):

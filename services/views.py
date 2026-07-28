@@ -2,6 +2,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
+from core.pagination import ConfigurablePageSizePagination
 from core.permissions import IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write, get_effective_owner
 from .models import Service
 from .serializers import ServiceSerializer
@@ -12,6 +13,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
     queryset = Service.objects.none()
     serializer_class = ServiceSerializer
     permission_classes = [IsAuthenticated, IsOwnerOrReadOnly, HasActiveSubscription]
+    pagination_class = ConfigurablePageSizePagination
 
     def get_queryset(self):
         if self.request.user.is_superuser:

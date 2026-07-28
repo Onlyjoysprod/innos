@@ -218,6 +218,19 @@ class Booking(models.Model):
                    'при этом ещё НЕ отменена — поддержка обрабатывает запрос вручную (возврат в канале, '
                    'затем отмена здесь суперпользователем).'
     )
+    owner_settlement_amount_at_cancellation = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name='Сумма к возврату гостю по правилам тарифа (на момент отмены)',
+        help_text='Снэпшот get_cancellation_preview(booking)["owner_settlement_amount"] РОВНО в момент '
+                   'реальной отмены (см. bookings.services.cancel_booking) — сколько владелец ДОЛЖЕН БЫЛ '
+                   'вернуть гостю по правилам аннуляции тарифа на ту дату. Заполняется только при '
+                   'status=canceled, null для остальных статусов. Не пересчитывается позже (дни до заезда '
+                   'и т.п. на момент отмены уже не совпадают с текущими — живой пересчёт постфактум дал бы '
+                   'неверную цифру, тот же принцип, что и у guarantee_notice-снэпшота при создании брони). '
+                   'Не путать с manual_refunded_amount — сколько владелец ФАКТИЧЕСКИ отметил как '
+                   'возвращённое (см. record_manual_refund) — это может отличаться, владелец не обязан '
+                   'следовать этой сумме буквально.'
+    )
     actual_check_in_at = models.DateTimeField(
         null=True, blank=True, verbose_name='Фактическое время заезда',
         help_text='Проставляется через POST /bookings/{id}/check_in/ — отметка ресепшена, '
@@ -354,21 +367,14 @@ class Booking(models.Model):
 
     def get_paid_amount(self):
         """
-        Сколько уже реально оплачено за ПРОЖИВАНИЕ (Payment.status=paid,
-        payment_type='manual'), за вычетом того, что владелец уже вернул
-        гостю сам (Payment.refunded_amount — бухгалтерская пометка, см.
-        bookings.services.record_manual_refund). Стоимость номера всегда
-        между гостем и владельцем напрямую, платформа её никогда не
-        касается (см. payments.services.get_booking_service_fee_amount —
-        единственное, что платформа берёт через своего провайдера, это
-        отдельный сервисный сбор, который в total_price/amount_due не
-        входит вовсе).
+        Оплачено владельцу напрямую (manual) — то же самое, что
+        get_manual_paid_amount(), просто под именем, которое ожидает API
+        (BookingSerializer.paid_amount). Оплаченный сервисный сбор сюда
+        НЕ входит — он часть total_price, но не paid_amount, см. отдельно
+        get_service_fee_paid_amount(). get_amount_due()/get_overpaid_amount()
+        учитывают обе части вместе.
         """
-        from decimal import Decimal
-        from django.db.models import Sum, F
-        return self.payments.filter(
-            status='paid', payment_type='manual'
-        ).aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or Decimal('0')
+        return self.get_manual_paid_amount()
 
     def get_manual_paid_amount(self):
         """Оплачено владельцу напрямую (мимо сервиса), за вычетом уже возвращённого им самим."""
@@ -377,6 +383,22 @@ class Booking(models.Model):
         return self.payments.filter(
             status='paid', payment_type='manual'
         ).aggregate(s=Sum(F('amount') - F('refunded_amount')))['s'] or Decimal('0')
+
+    def get_service_fee_paid_amount(self):
+        """
+        Оплаченный сервисный сбор (Payment.status=paid, payment_type='service_fee') —
+        входит в get_paid_amount() (учитывается платформой на общих основаниях
+        с manual-деньгами), но пригождается и отдельно — чисто информационно,
+        чтобы фронт мог показать, какая часть paid_amount ушла именно сбором.
+        Уже возвращённый сбор сюда не попадает — возврат переводит статус в
+        'refunded', а не 'paid' (см. Payment.process_refund), так что
+        refunded_amount для него отдельно вычитать не нужно.
+        """
+        from decimal import Decimal
+        from django.db.models import Sum
+        return self.payments.filter(
+            status='paid', payment_type='service_fee'
+        ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
 
     def get_manual_refunded_amount(self):
         """Сколько владелец уже отметил как возвращённое гостю напрямую (см. record_manual_refund)."""
@@ -387,19 +409,27 @@ class Booking(models.Model):
         ).aggregate(s=Sum('refunded_amount'))['s'] or Decimal('0')
 
     def get_amount_due(self):
-        """Остаток к оплате — total_price за вычетом уже оплаченного, не меньше 0."""
+        """
+        Остаток к оплате — total_price за вычетом уже оплаченного, не меньше 0.
+        Учитывает ОБЕ части: paid_amount (manual) и оплаченный сервисный сбор —
+        хотя на фронте они показываются раздельно, гость не должен доплачивать
+        то, что уже прошло через сбор.
+        """
         from decimal import Decimal
-        return max(self.total_price - self.get_paid_amount(), Decimal('0'))
+        settled = self.get_paid_amount() + self.get_service_fee_paid_amount()
+        return max(self.total_price - settled, Decimal('0'))
 
     def get_overpaid_amount(self):
         """
-        Переплата — оплачено больше, чем сейчас стоит бронь (total_price
-        уменьшился после редактирования: сняли гостя/услугу, сократили даты).
-        Не возвращается автоматически — только для отображения владельцу
-        ("к возврату"), возврат — отдельное явное действие.
+        Переплата — оплачено больше (manual + сервисный сбор вместе), чем
+        сейчас стоит бронь (total_price уменьшился после редактирования:
+        сняли гостя/услугу, сократили даты). Не возвращается автоматически —
+        только для отображения владельцу ("к возврату"), возврат — отдельное
+        явное действие.
         """
         from decimal import Decimal
-        return max(self.get_paid_amount() - self.total_price, Decimal('0'))
+        settled = self.get_paid_amount() + self.get_service_fee_paid_amount()
+        return max(settled - self.total_price, Decimal('0'))
 
 
 class BookingGuest(models.Model):

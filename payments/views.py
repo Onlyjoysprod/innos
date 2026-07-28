@@ -1,16 +1,32 @@
 # payments/views.py
 
 from django.utils.translation import gettext_lazy as _
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
+from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from core.permissions import IsAccountOwner, get_effective_owner
 from .models import Payment, PaymentProvider
 from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
 from .filters_api import PaymentFilter
+
+
+class CSVRenderer(BaseRenderer):
+    """
+    Только для декларации content-type в OpenAPI-схеме (см. PaymentViewSet.export)
+    — сам экшен возвращает готовый HttpResponse напрямую, минуя рендереры DRF,
+    так что render() здесь никогда реально не вызывается.
+    """
+    media_type = 'text/csv'
+    format = 'csv'
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        return data
 
 
 class PaymentViewSet(viewsets.ModelViewSet):
@@ -42,7 +58,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
         payment = serializer.save()
         return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=False, methods=['get'])
+    @extend_schema(request=None, responses={200: OpenApiTypes.BINARY})
+    @action(detail=False, methods=['get'], renderer_classes=[CSVRenderer])
     def export(self, request):
         """CSV-выгрузка платежей с учётом текущих фильтров/прав (те же query-параметры, что и у списка)."""
         import csv
@@ -65,6 +82,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
             ])
         return response
 
+    @extend_schema(request=None, responses={200: PaymentSerializer})
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):
         """Повторно создать платёж у провайдера (если статус created или failed)."""
@@ -84,6 +102,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
         return Response(PaymentSerializer(payment).data)
 
+    @extend_schema(request=None, responses={200: PaymentSerializer})
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
         """
@@ -98,28 +117,81 @@ class PaymentViewSet(viewsets.ModelViewSet):
         payment.save()
         return Response(PaymentSerializer(payment).data)
 
+    @extend_schema(request=None, responses={200: PaymentSerializer})
     @action(detail=True, methods=['post'])
     def refund(self, request, pk=None):
         """
-        Вернуть деньги гостю за оплаченный сервисный сбор. Пока поддерживается
-        только для service_fee (единственный вид платежа, реально проходящий
-        через наш эквайринг) — возврат оплаты подписки семантически сложнее
-        (нужно ли отзывать уже выданные дни доступа?) и не входил в исходный
-        запрос, поэтому явно отклоняется, а не обрабатывается молча неправильно.
+        Вернуть деньги гостю. Для manual (оплата проживания напрямую
+        владельцу — например, платёж завели по ошибке) — свободно доступно
+        владельцу, это просто бухгалтерская пометка, без реального возврата
+        денег через провайдера (владелец и получал их не через платформу).
+
+        Для service_fee — НЕДОСТУПНО владельцу вообще: это деньги, которые
+        платформа сама приняла через свой эквайринг, реальный возврат —
+        только на стороне платформы (суперпользователь/поддержка), у
+        владельца нет права им управлять. Владельцу для этого случая — см.
+        POST /payments/{id}/request_refund/ (заявка в поддержку, доступна
+        только для уже отменённой брони).
+
+        Возврат оплаты подписки/баланса семантически сложнее (нужно ли
+        отзывать уже выданные дни доступа?) и не входил в исходный запрос,
+        поэтому явно отклоняется, а не обрабатывается молча неправильно.
 
         status=refund_pending тоже допустим — это повторная попытка после
         того, как предыдущий вызов не получил success от обработчика (сеть
-        подвела/провайдер отказал) — см. Payment.process_refund().
+        подвела/провайдер отказал) — актуально только для service_fee, см.
+        Payment.process_refund().
         """
         payment = self.get_object()
         if payment.status not in ('paid', 'refund_pending'):
             raise ValidationError({
                 'detail': _('Вернуть можно только оплаченный платёж или повторить незавершённый возврат')
             })
-        if payment.payment_type != 'service_fee':
-            raise ValidationError({'detail': _('Возврат пока поддерживается только для сервисного сбора')})
+        if payment.payment_type == 'service_fee':
+            if not request.user.is_superuser:
+                raise PermissionDenied(
+                    _('Возврат сервисного сбора выполняет платформа, владельцу недоступно напрямую. '
+                      'Оставьте заявку через POST /payments/{id}/request_refund/.')
+                )
+        elif payment.payment_type != 'manual':
+            raise ValidationError({
+                'detail': _('Возврат пока поддерживается только для сервисного сбора и оплаты проживания напрямую')
+            })
 
         payment.process_refund()
+        return Response(PaymentSerializer(payment).data)
+
+    @extend_schema(request=None, responses={200: PaymentSerializer})
+    @action(detail=True, methods=['post'])
+    def request_refund(self, request, pk=None):
+        """
+        Владелец оставляет заявку на возврат сервисного сбора — реальный
+        возврат через провайдера ему недоступен (см. PaymentViewSet.refund),
+        поэтому это только письмо в поддержку на ручную обработку. Доступно
+        ТОЛЬКО для уже отменённой брони (booking.status='canceled') — пока
+        бронь активна, вопрос о возврате не стоит вовсе.
+
+        Идемпотентно (как bookings.services.request_channel_booking_cancellation):
+        повторный вызов на уже запрошенном платеже письмо повторно не шлёт,
+        просто возвращает текущее состояние — чтобы повторные клики владельца
+        не заваливали почту поддержки дублями.
+        """
+        payment = self.get_object()
+        if payment.payment_type != 'service_fee':
+            raise ValidationError({'detail': _('Заявка на возврат доступна только для сервисного сбора')})
+        if payment.status != 'paid':
+            raise ValidationError({'detail': _('Заявку можно оставить только по оплаченному платежу')})
+        if not payment.booking_id or payment.booking.status != 'canceled':
+            raise ValidationError({'detail': _('Заявка на возврат доступна только для уже отменённой брони')})
+
+        if not payment.refund_requested_at:
+            from django.utils import timezone
+            from .notifications import notify_support_service_fee_refund_requested
+
+            payment.refund_requested_at = timezone.now()
+            payment.save(update_fields=['refund_requested_at'])
+            notify_support_service_fee_refund_requested(payment)
+
         return Response(PaymentSerializer(payment).data)
 
 

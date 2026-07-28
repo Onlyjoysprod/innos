@@ -18,16 +18,18 @@ class PaymentProviderSerializer(serializers.ModelSerializer):
 class PaymentSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
     booking = serializers.PrimaryKeyRelatedField(read_only=True)
+    booking_number = serializers.CharField(source='booking.booking_number', read_only=True, default=None)
     tariff = serializers.PrimaryKeyRelatedField(read_only=True)
     provider = PaymentProviderSerializer(read_only=True)
 
     class Meta:
         model = Payment
         fields = [
-            'id', 'user', 'booking', 'tariff', 'provider',
-            'amount', 'commission', 'amount_after_commission',
+            'id', 'user', 'booking', 'booking_number', 'tariff', 'provider',
+            'amount', 'currency', 'commission', 'amount_after_commission',
             'price_adjustment_type', 'price_adjustment_value', 'base_amount',
-            'refund_penalty_amount', 'refund_provider_fee_amount', 'refund_amount',
+            'refund_penalty_amount', 'refund_provider_fee_amount', 'refund_amount', 'refund_requested_at',
+            'refunded_amount', 'refunded_at',
             'payment_type', 'status', 'external_id', 'external_status',
             'payment_url', 'payment_token', 'customer_email',
             'customer_name', 'customer_phone', 'metadata',
@@ -123,6 +125,18 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
             if not provider:
                 raise serializers.ValidationError({"detail": _("Нет активного провайдера по умолчанию")})
             validated_data['provider'] = provider
+
+        # customer_name необязателен на входе (фронт может его не прислать) —
+        # это пополнение баланса владельцем самого себя, а не гостем, поэтому
+        # при пропуске подставляем самого владельца, чтобы поле не было пустым.
+        if not validated_data.get('customer_name'):
+            validated_data['customer_name'] = user.get_full_name() or user.company_name or user.username
+
+        # currency не приходит с фронта (баланс пополняется в валюте самого
+        # владельца, выбирать её незачем) — явно из профиля, а не тихий
+        # дефолт модели (Payment.currency default='RUB'), который бы молча
+        # разошёлся с валютой владельца, если она когда-нибудь станет не RUB.
+        validated_data['currency'] = user.currency
 
         payment = Payment.objects.create(**validated_data, status='created')
         payment.calculate_commission()

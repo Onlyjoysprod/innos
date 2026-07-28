@@ -558,15 +558,19 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     Возвращает {unit_id: {date_iso: booking_info}} — только даты, где юнит
     занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
     {"booking_id", "guest_name", "check_in", "check_out", "status",
-    "total_price", "paid_amount", "amount_due", "guests_need_reconciliation"}.
+    "total_price", "paid_amount", "service_fee_paid_amount", "amount_due",
+    "currency", "guests_need_reconciliation"}.
     guest_name берётся так же, как BookingSerializer.get_main_guest()
-    (основной гость через booking_guests.filter(is_main=True)); paid_amount/
-    amount_due — как Booking.get_paid_amount()/get_amount_due() (оплачено
-    напрямую владельцу минус возвращённое, total_price минус paid_amount, не
-    меньше 0), но одним batch-запросом на все брони диапазона сразу, а не по
-    вызову метода на каждую бронь отдельно — чтобы в "шахматке" можно было
-    и красить ячейку по факту оплаты, и компактно показать "оплачено/итого"
-    прямо в прямоугольнике брони, без N+1 по бронированиям.
+    (основной гость через booking_guests.filter(is_main=True)); paid_amount —
+    только manual (оплачено напрямую владельцу минус возвращённое, как
+    Booking.get_paid_amount()/get_manual_paid_amount()); service_fee_paid_amount —
+    отдельно, оплаченный сервисный сбор (Booking.get_service_fee_paid_amount());
+    amount_due — total_price минус ОБЕ части вместе, не меньше 0 (как
+    Booking.get_amount_due()). Всё одним batch-запросом на весь диапазон
+    сразу, а не по вызову метода на каждую бронь отдельно — чтобы в
+    "шахматке" можно было и красить ячейку по факту оплаты, и компактно
+    показать "оплачено/итого" прямо в прямоугольнике брони, без N+1 по
+    бронированиям.
 
     guests_need_reconciliation — та же логика, что и
     BookingSerializer.get_guest_registration_status() (см. её
@@ -593,17 +597,37 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
 
     booking_ids = [b.id for b in bookings]
 
+    # currency — привязана к владельцу (accounts.User.currency), не к самому
+    # юниту (Unit.user — property, hotel.user либо owner, не поле БД, ORM
+    # join'ом не достать) — один batch-запрос на все юниты диапазона, чтобы
+    # не дёргать booking.unit.user на каждой брони по отдельности (N+1).
+    from units.models import Unit
+    currency_by_unit = {
+        unit.id: unit.user.currency
+        for unit in Unit.objects.filter(id__in=unit_ids).select_related('hotel__user', 'owner')
+    }
+
     guest_name_by_booking = {}
     for bg in BookingGuest.objects.filter(
         booking_id__in=booking_ids, is_main=True
     ).select_related('guest'):
         guest_name_by_booking[bg.booking_id] = bg.guest.get_full_name() if bg.guest_id else None
 
-    paid_by_booking = {
+    # paid_amount (только manual, за вычетом уже возвращённого) и
+    # service_fee_paid_amount — раздельно, та же логика, что и в
+    # Booking.get_paid_amount()/get_service_fee_paid_amount(), продублирована
+    # здесь одним batch-запросом на весь диапазон вместо N+1 по бронированиям.
+    manual_paid_by_booking = {
         row['booking_id']: row['total'] for row in
         Payment.objects.filter(
             booking_id__in=booking_ids, status='paid', payment_type='manual',
         ).values('booking_id').annotate(total=Sum(F('amount') - F('refunded_amount')))
+    }
+    service_fee_paid_by_booking = {
+        row['booking_id']: row['total'] for row in
+        Payment.objects.filter(
+            booking_id__in=booking_ids, status='paid', payment_type='service_fee',
+        ).values('booking_id').annotate(total=Sum('amount'))
     }
 
     # registered_guests_count — ВСЕ booking_guests (включая детей без
@@ -635,7 +659,8 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
 
     result = {}
     for booking in bookings:
-        paid_amount = paid_by_booking.get(booking.id) or Decimal('0')
+        paid_amount = manual_paid_by_booking.get(booking.id) or Decimal('0')
+        service_fee_paid_amount = service_fee_paid_by_booking.get(booking.id) or Decimal('0')
         registered_count = registered_count_by_booking.get(booking.id, 0)
         guests_need_reconciliation = (
             (registered_count != booking.guests_count if booking.guests_count else False)
@@ -649,7 +674,9 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
             'status': booking.status,
             'total_price': booking.total_price,
             'paid_amount': paid_amount,
-            'amount_due': max(booking.total_price - paid_amount, Decimal('0')),
+            'service_fee_paid_amount': service_fee_paid_amount,
+            'amount_due': max(booking.total_price - paid_amount - service_fee_paid_amount, Decimal('0')),
+            'currency': currency_by_unit.get(booking.unit_id),
             'guests_need_reconciliation': guests_need_reconciliation,
         }
         current = max(booking.check_in, start_date)

@@ -16,12 +16,13 @@ class HotelSerializer(serializers.ModelSerializer):
                    'наследования от владельца (см. Hotel.get_effective()) — валюта берётся '
                    'из профиля владельца целиком (User.currency), переопределения на отеле нет.'
     )
+    currency = serializers.SerializerMethodField(help_text='Валюта цен отеля — accounts.User.currency владельца')
 
     class Meta:
         model = Hotel
         fields = [
             'id', 'user', 'name', 'description', 'property_type', 'star_rating', 'website',
-            'timezone', 'language', 'check_in_time', 'check_out_time', 'effective',
+            'timezone', 'language', 'check_in_time', 'check_out_time', 'effective', 'currency',
             'phone', 'email', 'country', 'postal_code', 'city', 'address',
             'city_latin', 'address_latin', 'latitude', 'longitude',
             'child_price_age_from', 'child_price_age_to',
@@ -50,6 +51,9 @@ class HotelSerializer(serializers.ModelSerializer):
     def get_effective(self, obj):
         from core.constants import INHERIT_FROM_OWNER_FIELDS
         return {field: obj.get_effective(field) for field in sorted(INHERIT_FROM_OWNER_FIELDS)}
+
+    def get_currency(self, obj) -> str:
+        return obj.user.currency
 
     def get_main_image(self, obj) -> str | None:
         main_media = obj.uploads.filter(is_main=True, media_type='image').first()

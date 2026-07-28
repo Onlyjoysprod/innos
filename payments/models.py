@@ -259,13 +259,25 @@ class Payment(models.Model):
     )
     refunded_amount = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal('0'), verbose_name='Возвращено гостю напрямую',
-        help_text='Только для payment_type=manual — сколько из amount владелец лично вернул гостю '
-                   '(обычно при отмене брони, по правилам аннуляции тарифа или на своё усмотрение). '
-                   'Чисто бухгалтерская пометка — платформа никакие деньги не переводит и не '
-                   'проверяет, реально ли владелец это сделал, см. bookings.services.record_manual_refund. '
-                   'Не путать с refund_penalty_amount/refund_amount — те для process_refund() и '
-                   'применимы только к payment_type=service_fee (единственное, что реально проходит '
-                   'через наш эквайринг).'
+        help_text='Для payment_type=manual — сколько из amount владелец лично вернул гостю (обычно при '
+                   'отмене брони, по правилам аннуляции тарифа, на своё усмотрение, либо возврат целиком '
+                   'через POST /payments/{id}/refund/, если платёж завели по ошибке). Чисто бухгалтерская '
+                   'пометка — платформа никакие деньги не переводит и не проверяет, реально ли владелец '
+                   'это сделал, см. bookings.services.record_manual_refund. Для payment_type=service_fee '
+                   'заполняется тем же process_refund(), но там это часть реального возврата через эквайринг.'
+    )
+    refunded_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Дата последнего возврата',
+        help_text='Когда в последний раз менялось refunded_amount (record_manual_refund/process_refund) — '
+                   'для построения истории возвратов по датам без второй записи-платежа на ту же сумму.'
+    )
+    refund_requested_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Запрошен возврат (сервисный сбор)',
+        help_text='Владелец запросил возврат сервисного сбора через POST /payments/{id}/request_refund/ '
+                   '(доступно только для уже отменённой брони, см. PaymentViewSet.request_refund) — сама '
+                   'заявка ничего не возвращает, только письмо в поддержку на ручную обработку. Реальный '
+                   'возврат сервисного сбора владельцу недоступен вообще (см. PaymentViewSet.refund) — '
+                   'только суперпользователю/поддержке. Идемпотентно: повторный запрос письмо не дублирует.'
     )
     payment_type = models.CharField(
         max_length=20,
@@ -353,33 +365,27 @@ class Payment(models.Model):
 
     def calculate_commission(self):
         """
-        Комиссия эквайринга (PaymentProvider.commission_percent/commission_fixed) —
-        единственное, что здесь удерживается. Комиссии платформы отдельно
-        больше не считаем ни с одного платежа: для service_fee вся сумма и
-        так целиком собственный сбор платформы — она уже посчитана через
-        PlatformCommission.calculate_commission(total_price) при создании
-        платежа (см. payments.services.get_booking_service_fee_amount),
+        Комиссия эквайринга (PaymentProvider.commission_percent/commission_fixed)
+        временно не фиксируется ни на одном платеже (бизнес-решение) — всегда 0,
+        `amount_after_commission` равен полной сумме. Прежняя формула для
+        service_fee (единственного типа, где она реально была не нулевой)
+        оставлена закомментированной ниже для быстрого включения обратно.
+        Комиссии платформы отдельно не считаем ни с одного платежа: для
+        service_fee вся сумма и так целиком собственный сбор платформы — она
+        уже посчитана через PlatformCommission.calculate_commission(total_price)
+        при создании платежа (см. payments.services.get_booking_service_fee_amount),
         считать её ещё раз здесь было бы задвоением. Стоимость проживания
         (payment_type=manual) платформа не касается вовсе, поэтому и с неё
         никакой комиссии не берёт.
         """
-        if self.payment_type in ('subscription', 'balance', 'manual'):
-            # Оплата тарифа/баланса — владелец платит напрямую платформе, не
-            # через гостя. manual — деньги за проживание вообще мимо
-            # платформы, комиссия здесь неприменима ни в одном случае.
-            self.commission = Decimal('0')
-            self.amount_after_commission = self.amount
-            return self.amount_after_commission
-
-        provider_commission = Decimal('0')
-        if self.provider:
-            provider_commission = (
-                    self.amount * (self.provider.commission_percent / 100) +
-                    self.provider.commission_fixed
-            )
-
-        self.commission = provider_commission
-        self.amount_after_commission = self.amount - self.commission
+        # provider_commission = Decimal('0')
+        # if self.payment_type not in ('subscription', 'balance', 'manual') and self.provider:
+        #     provider_commission = (
+        #             self.amount * (self.provider.commission_percent / 100) +
+        #             self.provider.commission_fixed
+        #     )
+        self.commission = Decimal('0')
+        self.amount_after_commission = self.amount
 
         return self.amount_after_commission
 
@@ -427,27 +433,31 @@ class Payment(models.Model):
                 data={'payment_id': self.id},
             )
 
-    def process_refund(self, penalty_amount=None):
+    def process_refund(self):
         """
-        Возвращает деньги гостю через провайдера, у которого была принята
-        оплата (сейчас это только payment_type=service_fee — единственный
-        вид платежа, который вообще проходит через наш эквайринг). Деньги
-        гостя не проходят через баланс платформы, поэтому Transaction здесь
-        не создаётся.
+        Возвращает деньги гостю. Для payment_type=manual (оплата проживания
+        напрямую владельцу, мимо платформы — например, если платёж завели по
+        ошибке) — никакого эквайринга нет, поэтому просто синхронно
+        помечаем как возвращённый, без похода к провайдеру; статус сразу
+        'refunded', без промежуточного refund_pending (реального внешнего
+        шага, который мог бы не завершиться мгновенно, тут не существует).
+        `Booking.get_paid_amount()` после этого сам пересчитается корректно —
+        она фильтрует payment_type='manual' по status='paid', а возвращённый
+        платёж туда уже не попадает.
 
-        penalty_amount — штраф за отмену. Если не передан явно, считается по
-        правилам аннуляции тарифа брони (bookings.utils.calculate_cancellation_penalty)
-        на текущий момент — это старое поведение, для ручного возврата одного
-        платежа (POST /payments/{id}/refund/). Явно передаётся при оркестрации
-        возврата по всей брони сразу несколькими платежами
-        (bookings.services._refund_service_fee_payments) — там штраф на бронь
-        считается один раз и распределяется по платежам, а не пересчитывается
-        заново на каждый (иначе задвоился бы при 2+ платежах через сервис).
+        Для payment_type=service_fee — возврат через провайдера, у которого
+        была принята оплата (единственный вид платежа, который вообще
+        проходит через наш эквайринг). Деньги гостя не проходят через баланс
+        платформы, поэтому Transaction здесь не создаётся.
 
-        Комиссия эквайринга (PaymentProvider.commission_percent/commission_fixed —
-        та же, что уже списывается при оплате через Payment.calculate_commission())
-        не возвращается провайдером — удерживается из суммы возврата отдельно
-        от штрафа и сохраняется в refund_provider_fee_amount для отчётности.
+        Возврат всегда на полную сумму платежа: штраф за отмену брони
+        (bookings.utils.calculate_cancellation_penalty) — это про деньги
+        владельца за проживание, к сервисному сбору отношения не имеет
+        (см. bookings.services.get_cancellation_preview) и здесь больше не
+        учитывается. Комиссия эквайринга (PaymentProvider.commission_percent/
+        commission_fixed) тоже временно не учитывается — бизнес-решение,
+        формула оставлена ниже закомментированной для быстрого включения
+        обратно, если понадобится.
 
         Статус сразу после инициации — refund_pending (сохраняется в БД до
         обращения к провайдеру, а не только в памяти — реальный провайдер
@@ -461,11 +471,7 @@ class Payment(models.Model):
         Повторный вызов на платеже, уже находящемся в refund_pending (сеть
         подвела в прошлый раз, провайдер явно отказал и т.п.), — штатный
         способ повторить попытку: суммы возврата НЕ пересчитываются заново
-        (используются уже сохранённые refund_penalty_amount/
-        refund_provider_fee_amount/refund_amount), penalty_amount на этот
-        вызов игнорируется — иначе при штрафе, зависящем от текущего
-        момента (calculate_cancellation_penalty), повтор мог бы посчитать
-        другую сумму, чем была согласована и показана владельцу в превью.
+        (используются уже сохранённые refund_provider_fee_amount/refund_amount).
 
         Сетевой сбой/исключение при обращении к обработчику не пробрасывается
         наружу — платёж остаётся в refund_pending, вызывающий код (например
@@ -476,24 +482,30 @@ class Payment(models.Model):
         from decimal import Decimal
         from .handlers import get_handler
 
+        if self.payment_type == 'manual':
+            from django.utils import timezone
+            self.refunded_amount = self.amount
+            self.refunded_at = timezone.now()
+            self.refund_penalty_amount = Decimal('0')
+            self.refund_provider_fee_amount = Decimal('0')
+            self.refund_amount = self.amount
+            self.status = 'refunded'
+            self.save()
+            return
+
         if self.status != 'refund_pending':
-            if penalty_amount is None:
-                penalty_amount = Decimal('0')
-                if self.booking_id:
-                    from bookings.utils import calculate_cancellation_penalty
-                    penalty_amount = min(calculate_cancellation_penalty(self.booking), self.amount)
-
+            # Комиссия эквайринга временно не учитывается при возврате (бизнес-решение).
+            # Прежняя формула — раскомментировать, чтобы вернуть удержание:
+            # provider_fee_amount = Decimal('0')
+            # if self.provider_id:
+            #     provider_fee_amount = (
+            #         self.amount * (self.provider.commission_percent / 100) + self.provider.commission_fixed
+            #     )
             provider_fee_amount = Decimal('0')
-            if self.provider_id:
-                provider_fee_amount = (
-                    self.amount * (self.provider.commission_percent / 100) + self.provider.commission_fixed
-                )
-            # Штраф + комиссия эквайринга вместе не могут превышать сумму платежа.
-            provider_fee_amount = min(provider_fee_amount, max(self.amount - penalty_amount, Decimal('0')))
 
-            self.refund_penalty_amount = penalty_amount
+            self.refund_penalty_amount = Decimal('0')
             self.refund_provider_fee_amount = provider_fee_amount
-            self.refund_amount = max(self.amount - penalty_amount - provider_fee_amount, Decimal('0'))
+            self.refund_amount = max(self.amount - provider_fee_amount, Decimal('0'))
             self.status = 'refund_pending'
             self.save()
 
@@ -567,19 +579,13 @@ class Payment(models.Model):
         бронь по-прежнему должен владелец — так же, как ручную бронь или
         бронь с guarantee_type=none.
 
-        Сумма сбора вычитается из total_price брони — гость в сумме платит
-        ровно total_price (часть нам как сбор, остаток — владельцу
-        напрямую), а не total_price + сбор сверху. Иначе бронь через виджет
-        обходилась бы гостю дороже, чем звонок владельцу напрямую (тот же
-        принцип, что и у обычной комиссии OTA — комиссия вычитается из
-        суммы, которую получает объект размещения, не добавляется гостю).
-        amount_due/get_paid_amount() при этом не трогаем вовсе — они
-        по-прежнему считают только payment_type=manual (что владелец
-        реально получил); здесь речь только о том, сколько ВСЕГО должен
-        гость. Применяется один раз — гейт по awaiting_payment защищает от
-        повторного вычитания при повторном вебхуке/ретрае.
+        total_price брони НЕ уменьшаем — это полная (рэковая) цена, сервисный
+        сбор входит в неё как часть, а не вычитается из неё. Сколько из
+        total_price уже покрыто — целиком забота Booking.get_paid_amount(),
+        которая учитывает и оплаченный сервисный сбор, и manual-платежи
+        владельцу напрямую. Применяется один раз — гейт по awaiting_payment
+        защищает от повторного перевода статуса при повторном вебхуке/ретрае.
         """
         if self.booking and self.booking.status == 'awaiting_payment':
             self.booking.status = 'pending'
-            self.booking.total_price = max(self.booking.total_price - self.amount, Decimal('0'))
             self.booking.save()

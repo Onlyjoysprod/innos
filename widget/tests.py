@@ -195,9 +195,11 @@ class WidgetBookingFlowTests(APITestCase):
         """
         Сервисный сбор — не оплата проживания: успешный платёж снимает
         awaiting_payment, но переводит бронь в pending (не confirmed).
-        Сумма сбора вычитается из total_price (гость платит total_price
-        целиком: часть нам как сбор, остаток — владельцу напрямую), поэтому
-        amount_due после оплаты сбора уменьшается на ту же сумму.
+        total_price остаётся полной (рэковой) ценой — сбор в неё входит, не
+        вычитается; paid_amount при этом строго про manual (тут его нет — 0),
+        оплаченный сбор виден отдельно в get_service_fee_paid_amount(), а
+        amount_due (total_price минус ОБЕ части) всё равно уменьшается на
+        сумму сбора.
         """
         self._set_owner_service_fee_commission()
         booking_id, token = self._create_booking()
@@ -229,7 +231,10 @@ class WidgetBookingFlowTests(APITestCase):
         booking.refresh_from_db()
         self.assertEqual(payment.status, 'paid')
         self.assertEqual(booking.status, 'pending')
-        self.assertEqual(booking.total_price, Decimal('2700'))  # 3000 - 300 (сбор)
+        self.assertEqual(booking.total_price, Decimal('3000'))  # рэковая цена, сбор не вычитается
+        self.assertEqual(booking.get_paid_amount(), Decimal('0'))  # paid_amount — только manual
+        self.assertEqual(booking.get_service_fee_paid_amount(), Decimal('300'))
+        self.assertEqual(booking.get_amount_due(), Decimal('2700'))  # 3000 - (0 + 300)
         self.assertEqual(booking.get_amount_due(), Decimal('2700'))
 
     def test_pay_requires_correct_token(self):

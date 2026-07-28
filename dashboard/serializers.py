@@ -68,6 +68,7 @@ class RevenueSerializer(serializers.Serializer):
     service_fee_collected = serializers.DecimalField(max_digits=12, decimal_places=2)
     service_fee_collected_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
     service_fee_pending = serializers.DecimalField(max_digits=12, decimal_places=2)
+    currency = serializers.CharField(help_text='Валюта всех сумм выше — accounts.User.currency владельца')
 
 
 class OccupancySerializer(serializers.Serializer):

@@ -304,6 +304,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
                         'properties': {
                             'price': {'type': 'number', 'nullable': True},
                             'child_price': {'type': 'number', 'nullable': True},
+                            'currency': {'type': 'string'},
                             'period_id': {'type': 'integer', 'nullable': True},
                             'sales_closed': {'type': 'boolean'},
                             'checkin_closed': {'type': 'boolean'},
@@ -320,7 +321,9 @@ class RatePlanViewSet(viewsets.ModelViewSet):
                                     'status': {'type': 'string'},
                                     'total_price': {'type': 'number'},
                                     'paid_amount': {'type': 'number'},
+                                    'service_fee_paid_amount': {'type': 'number'},
                                     'amount_due': {'type': 'number'},
+                                    'currency': {'type': 'string'},
                                 },
                             },
                         },

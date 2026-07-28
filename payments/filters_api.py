@@ -9,6 +9,7 @@ class PaymentFilter(filters.FilterSet):
     payment_type = filters.ChoiceFilter(field_name='payment_type', choices=Payment.PAYMENT_TYPES)
     status = filters.ChoiceFilter(field_name='status', choices=Payment.PAYMENT_STATUS)
     booking_id = filters.NumberFilter(field_name='booking__id')
+    booking_number = filters.CharFilter(field_name='booking__booking_number', lookup_expr='icontains')
     tariff_id = filters.NumberFilter(field_name='tariff__id')
     provider_id = filters.NumberFilter(field_name='provider__id')
     created_after = filters.DateTimeFilter(field_name='created_at', lookup_expr='gte')
@@ -19,6 +20,6 @@ class PaymentFilter(filters.FilterSet):
     class Meta:
         model = Payment
         fields = [
-            'payment_type', 'status', 'booking_id', 'tariff_id', 'provider_id',
+            'payment_type', 'status', 'booking_id', 'booking_number', 'tariff_id', 'provider_id',
             'created_after', 'created_before', 'paid_after', 'paid_before',
         ]

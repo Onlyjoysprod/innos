@@ -306,6 +306,7 @@ class RefundTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('refund_owner', tariff=self.trial)
         self.manager = create_manager_user(self.owner, 'refund_manager')
+        self.superuser = create_active_user('refund_superuser', tariff=self.trial, is_superuser=True)
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_refund_provider__',
             defaults=dict(name='Refund Test Provider', config={}, is_active=True, is_default=True,
@@ -322,9 +323,12 @@ class RefundTests(APITestCase):
         defaults.update(kwargs)
         return Payment.objects.create(**defaults)
 
-    def test_owner_can_refund_paid_booking_payment(self):
+    def test_superuser_can_refund_service_fee_payment(self):
+        """Реальный возврат сервисного сбора через провайдера — только суперпользователь/поддержка."""
         payment = self._payment()
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
+        )
 
         resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.assertEqual(resp.status_code, 200, resp.data)
@@ -332,6 +336,29 @@ class RefundTests(APITestCase):
 
         payment.refresh_from_db()
         self.assertEqual(payment.status, 'refunded')
+
+    def test_owner_cannot_refund_service_fee_payment(self):
+        """Владельцу недоступен реальный возврат сервисного сбора — это деньги платформы,
+        не его; для владельца есть только request_refund (заявка в поддержку)."""
+        payment = self._payment()
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 403, resp.data)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+
+    def test_owner_can_refund_manual_payment(self):
+        """manual — деньги владельца, он управляет ими свободно, без ограничений."""
+        payment = self._payment(payment_type='manual', provider=None)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+        self.assertEqual(float(resp.data['refunded_amount']), 1000.0)
+        self.assertIsNotNone(resp.data['refunded_at'])
 
     def test_cannot_refund_unpaid_payment(self):
         payment = self._payment(status='pending')
@@ -357,22 +384,28 @@ class RefundTests(APITestCase):
     def test_refund_does_not_touch_balance(self):
         payment = self._payment()
         before = self.owner.balance
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
+        )
 
         self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.balance, before)
 
-    def test_refund_without_booking_has_no_penalty(self):
+    def test_refund_without_booking_is_full_amount(self):
         payment = self._payment(booking=None)
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
+        )
 
         resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(float(resp.data['refund_penalty_amount']), 0.0)
         self.assertEqual(float(resp.data['refund_amount']), 1000.0)
 
-    def test_refund_applies_full_cancellation_penalty_after_free_window(self):
+    def test_refund_ignores_cancellation_penalty_even_after_free_window(self):
+        """Штраф за отмену тарифа (даже вне бесплатного окна) больше не влияет на возврат
+        сервисного сбора — это деньги владельца, а не платформы, см. get_cancellation_preview."""
         from django.utils import timezone
         from datetime import timedelta
         from accounts.testing_utils import make_rate_plan_with_price
@@ -388,30 +421,9 @@ class RefundTests(APITestCase):
             check_out=check_in + timedelta(days=3), guests_count=1,
         )
         payment = self._payment(booking=booking, amount=3000)
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
-
-        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
-        self.assertEqual(resp.status_code, 200, resp.data)
-        self.assertEqual(float(resp.data['refund_penalty_amount']), 3000.0)
-        self.assertEqual(float(resp.data['refund_amount']), 0.0)
-
-    def test_refund_within_free_cancellation_window_no_penalty(self):
-        from django.utils import timezone
-        from datetime import timedelta
-        from accounts.testing_utils import make_rate_plan_with_price
-        from bookings.models import Booking
-
-        check_in = (timezone.now() + timedelta(days=10)).date()
-        rate_plan = make_rate_plan_with_price(
-            self.owner, self.unit, check_in, check_in + timedelta(days=3), 1000,
-            free_cancellation_days_before=5, cancellation_penalty_type='full',
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
         )
-        booking = Booking.objects.create(
-            unit=self.unit, rate_plan=rate_plan, check_in=check_in,
-            check_out=check_in + timedelta(days=3), guests_count=1,
-        )
-        payment = self._payment(booking=booking, amount=3000)
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
 
         resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.assertEqual(resp.status_code, 200, resp.data)
@@ -429,15 +441,104 @@ class RefundTests(APITestCase):
         payment.refresh_from_db()
         self.assertEqual(payment.status, 'refund_pending')
 
-        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
+        )
         resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(resp.data['status'], 'refunded')
         # Сумма возврата, посчитанная при первой (неудачной) попытке, не пересчитывается заново.
         self.assertEqual(float(resp.data['refund_amount']), 3000.0)
 
-        payment.refresh_from_db()
-        self.assertEqual(payment.status, 'refunded')
+
+class RequestServiceFeeRefundTests(APITestCase):
+    """
+    POST /payments/{id}/request_refund/ — владелец оставляет заявку в
+    поддержку на возврат сервисного сбора (сам возврат ему недоступен, см.
+    RefundTests.test_owner_cannot_refund_service_fee_payment). Доступно
+    только для уже отменённой брони.
+    """
+
+    def setUp(self):
+        from accounts.testing_utils import create_manager_user
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('req_refund_owner', tariff=self.trial)
+        self.manager = create_manager_user(self.owner, 'req_refund_manager')
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_request_refund_provider__',
+            defaults=dict(name='Request Refund Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        self.booking = Booking.objects.create(
+            unit=self.unit, check_in='2026-09-01', check_out='2026-09-03',
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+        )
+        self.payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider, amount=100,
+            payment_type='service_fee', status='paid', customer_email='guest@test.local',
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_rejected_while_booking_not_canceled(self):
+        resp = self.client.post(f'/api/v1/payments/{self.payment.id}/request_refund/')
+        self.assertEqual(resp.status_code, 400)
+        self.payment.refresh_from_db()
+        self.assertIsNone(self.payment.refund_requested_at)
+
+    def test_succeeds_once_booking_canceled(self):
+        from django.core import mail
+        self.booking.status = 'canceled'
+        self.booking.save(update_fields=['status'])
+
+        resp = self.client.post(f'/api/v1/payments/{self.payment.id}/request_refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIsNotNone(resp.data['refund_requested_at'])
+        # Заявка — не сам возврат, статус платежа не меняется.
+        self.assertEqual(resp.data['status'], 'paid')
+
+        self.payment.refresh_from_db()
+        self.assertIsNotNone(self.payment.refund_requested_at)
+        self.assertEqual(len(mail.outbox), 1)
+        from core.constants import SUPPORT_EMAIL
+        self.assertTrue(set(SUPPORT_EMAIL) & set(mail.outbox[0].to))
+
+    def test_idempotent_does_not_resend_email(self):
+        from django.core import mail
+        self.booking.status = 'canceled'
+        self.booking.save(update_fields=['status'])
+
+        first = self.client.post(f'/api/v1/payments/{self.payment.id}/request_refund/')
+        self.assertEqual(first.status_code, 200, first.data)
+        first_requested_at = first.data['refund_requested_at']
+
+        second = self.client.post(f'/api/v1/payments/{self.payment.id}/request_refund/')
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertEqual(second.data['refund_requested_at'], first_requested_at)
+        self.assertEqual(len(mail.outbox), 1)  # не задвоилось
+
+    def test_rejected_for_manual_payment(self):
+        self.booking.status = 'canceled'
+        self.booking.save(update_fields=['status'])
+        manual_payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=500, payment_type='manual',
+            status='paid', customer_email='guest@test.local',
+        )
+        resp = self.client.post(f'/api/v1/payments/{manual_payment.id}/request_refund/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_manager_cannot_request_refund(self):
+        self.booking.status = 'canceled'
+        self.booking.save(update_fields=['status'])
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.manager))
+
+        resp = self.client.post(f'/api/v1/payments/{self.payment.id}/request_refund/')
+        self.assertEqual(resp.status_code, 403)
 
 
 class BookingPaidAmountTests(APITestCase):
@@ -484,12 +585,41 @@ class BookingPaidAmountTests(APITestCase):
         )
         self.assertEqual(self.booking.get_amount_due(), Decimal('0'))
 
-    def test_service_fee_payment_does_not_count_toward_paid_amount(self):
-        """Сервисный сбор — не оплата проживания, в paid_amount/amount_due не учитывается вовсе."""
+    def test_service_fee_payment_counts_toward_amount_due_separately_from_paid_amount(self):
+        """Сервисный сбор — часть total_price, но отдельно от paid_amount (только manual);
+        get_amount_due() всё равно учитывает обе части вместе."""
         Payment.objects.create(
             user=self.owner, booking=self.booking, amount=150, payment_type='service_fee',
             status='paid', customer_email='guest@test.local',
         )
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))  # paid_amount — только manual
+        self.assertEqual(self.booking.get_service_fee_paid_amount(), Decimal('150'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('850'))  # 1000 - (0 + 150)
+
+    def test_refunded_service_fee_does_not_count_toward_amount_due(self):
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=150, payment_type='service_fee',
+            status='refunded', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_service_fee_paid_amount(), Decimal('0'))
+        self.assertEqual(self.booking.get_amount_due(), Decimal('1000'))
+
+    def test_manual_payment_refund_reduces_paid_amount(self):
+        """Возврат manual-платежа (например, заведённого по ошибке) — paid_amount брони
+        пересчитывается сам, без отдельного кода (см. Payment.process_refund)."""
+        payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, amount=400, payment_type='manual',
+            status='paid', customer_email='guest@test.local',
+        )
+        self.assertEqual(self.booking.get_paid_amount(), Decimal('400'))
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.refunded_amount, Decimal('400'))
         self.assertEqual(self.booking.get_paid_amount(), Decimal('0'))
         self.assertEqual(self.booking.get_amount_due(), Decimal('1000'))
 
@@ -681,7 +811,11 @@ class RecordAdditionalManualPaymentTests(APITestCase):
 
 
 class ProcessRefundAcquiringFeeTests(APITestCase):
-    """Payment.process_refund() — штраф явным параметром + невозвратная комиссия эквайринга."""
+    """
+    Payment.process_refund() — возврат сервисного сбора всегда на полную сумму:
+    штраф за отмену тарифа и комиссия эквайринга (временно отключена, см.
+    docstring метода) на возврат не влияют вовсе.
+    """
 
     def setUp(self):
         from hotels.models import Hotel
@@ -701,66 +835,32 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
             unit=self.unit, rate_plan=self.rate_plan, source='widget',
             check_in='2026-09-01', check_out='2026-09-05', guests_count=1,
         )
+        # Комиссия здесь заведомо ненулевая — проверяем, что это НЕ влияет на возврат.
         PaymentProvider.objects.get_or_create(
             slug='__test_refund_fee_provider__',
             defaults=dict(name='Refund Fee Provider', config={}, is_active=True, is_default=True,
                           commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='')
         )
         self.provider = PaymentProvider.objects.get(slug='__test_refund_fee_provider__')
-        PaymentProvider.objects.get_or_create(
-            slug='__test_refund_zero_fee_provider__',
-            defaults=dict(name='Refund Zero Fee Provider', config={}, is_active=True, is_default=False,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
-        )
-        self.zero_fee_provider = PaymentProvider.objects.get(slug='__test_refund_zero_fee_provider__')
 
-    def test_explicit_penalty_amount_used_as_is(self):
-        """penalty_amount передан явно — не пересчитывается по правилам тарифа (penalty=0 у тарифа)."""
+    def test_refund_is_full_amount_despite_nonzero_provider_commission(self):
         payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
-            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
-        )
-        payment.process_refund(penalty_amount=Decimal('1500'))
-        self.assertEqual(payment.status, 'refunded')
-        self.assertEqual(payment.refund_penalty_amount, Decimal('1500'))
-        self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))
-        self.assertEqual(payment.refund_amount, Decimal('2500'))
-
-    def test_default_recomputes_penalty_from_tariff(self):
-        """penalty_amount=None (старое поведение) — считает по правилам тарифа брони (тут 0)."""
-        payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            user=self.owner, booking=self.booking, provider=self.provider,
             amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         payment.process_refund()
+        self.assertEqual(payment.status, 'refunded')
         self.assertEqual(payment.refund_penalty_amount, Decimal('0'))
+        self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))
         self.assertEqual(payment.refund_amount, Decimal('4000'))
-
-    def test_acquiring_fee_deducted_from_refund(self):
-        payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
-        )
-        payment.process_refund(penalty_amount=Decimal('0'))
-        self.assertEqual(payment.refund_provider_fee_amount, Decimal('80'))  # 2% от 4000
-        self.assertEqual(payment.refund_amount, Decimal('3920'))
-
-    def test_penalty_plus_fee_never_exceed_amount(self):
-        payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.provider,
-            amount=Decimal('100'), payment_type='service_fee', status='paid', customer_email='g@test.local',
-        )
-        payment.process_refund(penalty_amount=Decimal('100'))
-        self.assertEqual(payment.refund_provider_fee_amount, Decimal('0'))  # штраф уже съел всё
-        self.assertEqual(payment.refund_amount, Decimal('0'))
 
     def test_successful_handler_transitions_to_refunded(self):
         """TestPaymentHandler (handler_class='') всегда success=True — минуя refund_pending за один вызов."""
         payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            user=self.owner, booking=self.booking, provider=self.provider,
             amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
-        payment.process_refund(penalty_amount=Decimal('0'))
+        payment.process_refund()
         self.assertEqual(payment.status, 'refunded')
 
     def test_failed_handler_leaves_payment_in_refund_pending(self):
@@ -773,13 +873,13 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.return_value = {'success': False}
-            payment.process_refund(penalty_amount=Decimal('0'))
+            payment.process_refund()
 
         self.assertEqual(payment.status, 'refund_pending')
         payment.refresh_from_db()
         self.assertEqual(payment.status, 'refund_pending')
         # Суммы возврата уже посчитаны и сохранены — не ждут повторной инициации.
-        self.assertEqual(payment.refund_amount, Decimal('3920'))
+        self.assertEqual(payment.refund_amount, Decimal('4000'))
 
     def test_handler_exception_does_not_propagate_leaves_refund_pending(self):
         """Сетевой сбой/исключение при обращении к обработчику — платёж остаётся refund_pending,
@@ -792,30 +892,27 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.side_effect = ConnectionError('timeout')
-            payment.process_refund(penalty_amount=Decimal('0'))  # не должно поднять исключение
+            payment.process_refund()  # не должно поднять исключение
 
         self.assertEqual(payment.status, 'refund_pending')
-        self.assertEqual(payment.refund_amount, Decimal('3920'))
+        self.assertEqual(payment.refund_amount, Decimal('4000'))
 
-    def test_retry_reuses_stored_amounts_ignores_new_penalty_amount(self):
-        """Повторный вызов на уже refund_pending платеже игнорирует переданный penalty_amount —
-        использует то, что было посчитано и показано владельцу при первой попытке."""
+    def test_retry_reuses_stored_amounts(self):
+        """Повторный вызов на уже refund_pending платеже не пересчитывает суммы заново."""
         from unittest.mock import patch
 
         payment = Payment.objects.create(
-            user=self.owner, booking=self.booking, provider=self.zero_fee_provider,
+            user=self.owner, booking=self.booking, provider=self.provider,
             amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
         with patch('payments.handlers.get_handler') as mock_get_handler:
             mock_get_handler.return_value.refund_payment.return_value = {'success': False}
-            payment.process_refund(penalty_amount=Decimal('1000'))
-        self.assertEqual(payment.refund_amount, Decimal('3000'))
+            payment.process_refund()
+        self.assertEqual(payment.refund_amount, Decimal('4000'))
 
-        # Другой penalty_amount при повторе — игнорируется, старая сумма остаётся в силе.
-        payment.process_refund(penalty_amount=Decimal('4000'))
+        payment.process_refund()
         self.assertEqual(payment.status, 'refunded')
-        self.assertEqual(payment.refund_amount, Decimal('3000'))
-        self.assertEqual(payment.refund_penalty_amount, Decimal('1000'))
+        self.assertEqual(payment.refund_amount, Decimal('4000'))
 
 
 class PaymentCreateSerializerRestrictedToBalanceAndSubscriptionTests(APITestCase):

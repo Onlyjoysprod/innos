@@ -214,6 +214,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
             'service_fee_pending': service_fee_payments.filter(
                 status='pending'
             ).aggregate(s=Sum('amount'))['s'] or 0,
+            'currency': user.currency,
         }
 
         expires_at = user.subscription_expires_at

@@ -306,6 +306,10 @@ class BookingViewSet(viewsets.ModelViewSet):
             booking.save(update_fields=['total_price'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @extend_schema(
+        request=None,
+        responses={200: inline_serializer('BookingConfirmResponse', {'status': serializers.CharField()})},
+    )
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
         """Подтвердить бронирование (только из статуса pending)"""
@@ -339,9 +343,10 @@ class BookingViewSet(viewsets.ModelViewSet):
         сбор платформы и до заезда ещё больше SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
         дней, а сам сбор оплачен не только что (service_fee_refund_auto=true)
         — сразу запускает автоматический возврат через эквайринг на сумму
-        refund_via_platform. Иначе — автовозврат не запускается, письмо
-        уходит в поддержку, refunded_payment_ids будет пустым — см.
-        bookings.services.cancel_booking.
+        refund_via_platform. Иначе — автовозврат не запускается (без письма
+        в поддержку), refunded_payment_ids будет пустым — владелец при
+        необходимости сам инициирует возврат через POST /payments/{id}/refund/,
+        см. bookings.services.cancel_booking.
 
         source=channel — особый случай: статус такой брони подчинён каналу
         продаж, у нас нет своего API для синхронной отмены на его стороне.
@@ -395,6 +400,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         preview = {k: v for k, v in get_cancellation_preview(booking).items() if k != 'penalty_on_platform'}
         return Response(preview)
 
+    @extend_schema(request=None, responses={200: BookingSerializer})
     @action(detail=True, methods=['post'])
     def check_in(self, request, pk=None):
         """
@@ -417,6 +423,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.save()
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
+    @extend_schema(request=None, responses={200: BookingSerializer})
     @action(detail=True, methods=['post'])
     def undo_check_in(self, request, pk=None):
         """
@@ -434,6 +441,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.save()
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
+    @extend_schema(request=None, responses={200: BookingSerializer})
     @action(detail=True, methods=['post'])
     def check_out(self, request, pk=None):
         """
@@ -565,7 +573,9 @@ class BookingViewSet(viewsets.ModelViewSet):
                             'status': {'type': 'string'},
                             'total_price': {'type': 'number'},
                             'paid_amount': {'type': 'number'},
+                            'service_fee_paid_amount': {'type': 'number'},
                             'amount_due': {'type': 'number'},
+                            'currency': {'type': 'string'},
                             'guests_need_reconciliation': {'type': 'boolean'},
                         },
                     },
