@@ -29,6 +29,11 @@ class BookingFilter(filters.FilterSet):
     check_in_before = filters.DateFilter(field_name='check_in', lookup_expr='lte')
     check_out_after = filters.DateFilter(field_name='check_out', lookup_expr='gte')
     check_out_before = filters.DateFilter(field_name='check_out', lookup_expr='lte')
+    # created_at — DateTimeField (в отличие от check_in/check_out), поэтому сравнение
+    # через date__gte/date__lte, а не просто gte/lte — иначе lte с датой обрежет по
+    # полуночи и исключит брони, созданные позже полуночи в последний день диапазона.
+    created_at_after = filters.DateFilter(field_name='created_at', lookup_expr='date__gte')
+    created_at_before = filters.DateFilter(field_name='created_at', lookup_expr='date__lte')
     hotel_id = filters.NumberFilter(field_name='unit__hotel__id')
     unit_id = filters.NumberFilter(field_name='unit__id')
     guest_id = filters.NumberFilter(field_name='guest__id')
@@ -40,6 +45,7 @@ class BookingFilter(filters.FilterSet):
         fields = [
             'status', 'check_in_after', 'check_in_before',
             'check_out_after', 'check_out_before',
+            'created_at_after', 'created_at_before',
             'hotel_id', 'unit_id', 'guest_id'
         ]
 

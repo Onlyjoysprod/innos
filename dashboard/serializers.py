@@ -49,30 +49,76 @@ class BookingCountsSerializer(serializers.Serializer):
 
 class RevenueSerializer(serializers.Serializer):
     """
-    manual_bookings_total/manual_bookings_this_month — реальный доход
-    ВЛАДЕЛЬЦА за проживание (Payment, payment_type=manual — оплата гостем
-    напрямую владельцу, мимо платформы; см.
-    payments.services.record_manual_booking_payment/
-    record_additional_manual_payment). Платформа стоимость проживания
-    никогда не касается — не важно, создана бронь вручную или через виджет.
+    manual_bookings_* — реальный доход ВЛАДЕЛЬЦА за проживание (Payment,
+    payment_type=manual — оплата гостем напрямую владельцу, мимо платформы;
+    см. payments.services.record_manual_booking_payment/
+    record_additional_manual_payment/_create_manual_payment). Платформа
+    стоимость проживания никогда не касается — не важно, создана бронь
+    вручную или через виджет.
 
-    service_fee_collected/service_fee_collected_this_month/service_fee_pending —
-    это НЕ доход владельца, а собственная выручка ПЛАТФОРМЫ: сервисный сбор,
-    который гость платит через виджет за сам факт бронирования (Payment,
-    payment_type=service_fee — единственное, что реально проходит через наш
-    эквайринг). Показывается отдельно, намеренно не складывается с
-    manual_bookings_total — разные, не связанные друг с другом деньги.
+    service_fee_* /service_fee_pending — это НЕ доход владельца, а
+    собственная выручка ПЛАТФОРМЫ: сервисный сбор, который гость платит
+    через виджет за сам факт бронирования (Payment, payment_type=service_fee —
+    единственное, что реально проходит через наш эквайринг). Показывается
+    отдельно, намеренно не складывается с manual_bookings_* — разные, не
+    связанные друг с другом деньги.
+
+    Для каждого из двух потоков (manual/service_fee) — три среза, и total, и
+    this_month:
+    - *_gross_* — всё когда-либо реально оплаченное (Payment.paid_at не
+      пуст), включая то, что потом было возвращено (полностью или частично) —
+      по paid_at.
+    - *_refunded_* — Payment.refunded_amount, по refunded_at (не по текущему
+      статусу платежа) — чтобы возврат учитывался в месяце, когда он реально
+      произошёл, а не задним числом "стирал" сумму из месяца оплаты.
+    - manual_bookings_*/service_fee_collected(_this_month) — net = gross -
+      refunded. *_this_month — это НЕ "сколько из оплаченного в том месяце
+      осталось сейчас" (эта цифра "плыла" бы при возврате позже даты
+      оплаты), а кассовый метод: приток минус отток за календарный месяц.
     """
-    manual_bookings_total = serializers.DecimalField(max_digits=12, decimal_places=2)
-    manual_bookings_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
-    service_fee_collected = serializers.DecimalField(max_digits=12, decimal_places=2)
-    service_fee_collected_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_gross_total = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_gross_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_refunded_total = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_refunded_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    manual_bookings_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, help_text='Net = manual_bookings_gross_total - manual_bookings_refunded_total.'
+    )
+    manual_bookings_this_month = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Net за календарный месяц из параметра ?month=YYYY-MM запроса /dashboard/stats/, '
+                   'либо за текущий месяц, если параметр не передан.'
+    )
+    service_fee_gross_total = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_gross_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_refunded_total = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_refunded_this_month = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_collected = serializers.DecimalField(
+        max_digits=12, decimal_places=2, help_text='Net = service_fee_gross_total - service_fee_refunded_total.'
+    )
+    service_fee_collected_this_month = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Net за календарный месяц из параметра ?month=YYYY-MM запроса /dashboard/stats/, '
+                   'либо за текущий месяц, если параметр не передан.'
+    )
     service_fee_pending = serializers.DecimalField(max_digits=12, decimal_places=2)
+    amount_due_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Остаток к оплате (Booking.get_amount_due()) по всем действующим (не canceled) '
+                   'бронях владельца — «живая» текущая сумма, не зависит от параметра month.'
+    )
     currency = serializers.CharField(help_text='Валюта всех сумм выше — accounts.User.currency владельца')
 
 
 class OccupancySerializer(serializers.Serializer):
-    """Занятость доступных пользователю юнитов за ближайшее окно (horizon_days)."""
+    """
+    Занятость доступных пользователю юнитов. Единственный блок сводки,
+    который подстраивается под параметр ?month=YYYY-MM запроса
+    /dashboard/stats/: без него — скользящее окно "сегодня + days дней
+    вперёд" (режим "за всё время" на фронте), с ним — весь указанный
+    календарный месяц целиком (прошлый/будущий — не важно). horizon_days —
+    длина этого периода в днях (либо days из запроса, либо число дней в
+    выбранном месяце).
+    """
     percent = serializers.FloatField()
     occupied_unit_nights = serializers.IntegerField()
     total_unit_nights = serializers.IntegerField()
@@ -100,6 +146,10 @@ class DashboardStatsSerializer(serializers.Serializer):
     balance = serializers.DecimalField(max_digits=10, decimal_places=2)
     counts = ResourceCountsSerializer()
     bookings = BookingCountsSerializer()
+    bookings_this_month = BookingCountsSerializer(
+        help_text='Брони, СОЗДАННЫЕ (created_at) за календарный месяц из параметра ?month=YYYY-MM, '
+                   'либо за текущий месяц, если параметр не передан. В отличие от bookings — не all-time.'
+    )
     revenue = RevenueSerializer()
     occupancy = OccupancySerializer()
     warnings = DashboardWarningsSerializer()

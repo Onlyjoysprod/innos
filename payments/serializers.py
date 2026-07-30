@@ -19,13 +19,14 @@ class PaymentSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
     booking = serializers.PrimaryKeyRelatedField(read_only=True)
     booking_number = serializers.CharField(source='booking.booking_number', read_only=True, default=None)
+    booking_status = serializers.CharField(source='booking.status', read_only=True, default=None)
     tariff = serializers.PrimaryKeyRelatedField(read_only=True)
     provider = PaymentProviderSerializer(read_only=True)
 
     class Meta:
         model = Payment
         fields = [
-            'id', 'user', 'booking', 'booking_number', 'tariff', 'provider',
+            'id', 'user', 'booking', 'booking_number', 'booking_status', 'tariff', 'provider',
             'amount', 'currency', 'commission', 'amount_after_commission',
             'price_adjustment_type', 'price_adjustment_value', 'base_amount',
             'refund_penalty_amount', 'refund_provider_fee_amount', 'refund_amount', 'refund_requested_at',

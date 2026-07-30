@@ -27,6 +27,10 @@ class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
 
 class RatePlanSerializer(serializers.ModelSerializer):
     unit_ids = serializers.SerializerMethodField()
+    currency = serializers.SerializerMethodField(
+        help_text='Валюта денежных полей тарифа (early_checkin_fixed_amount, late_checkout_fixed_amount, '
+                   'cancellation_penalty_amount и т.д.) — accounts.User.currency владельца тарифа'
+    )
 
     class Meta:
         model = RatePlan
@@ -46,7 +50,7 @@ class RatePlanSerializer(serializers.ModelSerializer):
             'available_front_desk', 'available_booking_engine', 'available_ota',
             'use_child_pricing',
             'restrict_to_managers', 'allowed_managers',
-            'is_active', 'unit_ids', 'created_at', 'updated_at',
+            'is_active', 'unit_ids', 'currency', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
@@ -68,6 +72,9 @@ class RatePlanSerializer(serializers.ModelSerializer):
 
     def get_unit_ids(self, obj) -> list[int]:
         return list(obj.rate_plan_units.values_list('unit_id', flat=True))
+
+    def get_currency(self, obj) -> str:
+        return obj.owner.currency
 
 
 class RatePlanUnitSerializer(serializers.ModelSerializer):

@@ -436,7 +436,6 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
     amount_due = serializers.SerializerMethodField(
         help_text='Остаток к оплате (total_price минус paid_amount и service_fee_paid_amount вместе)'
     )
-    currency = serializers.SerializerMethodField(help_text='Валюта сумм — accounts.User.currency владельца юнита')
     guarantee_notice = serializers.SerializerMethodField(
         help_text='null — гарантия тарифом не настроена. {"required": true, "amount": "..."} — эту сумму '
                    'гость вносит ЛИЧНО владельцу при подтверждении брони, через сервис не списывается.'
@@ -462,6 +461,3 @@ class WidgetBookingResultSerializer(serializers.ModelSerializer):
 
     def get_amount_due(self, obj) -> str:
         return str(obj.get_amount_due())
-
-    def get_currency(self, obj) -> str:
-        return obj.unit.user.currency

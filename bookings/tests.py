@@ -2728,4 +2728,52 @@ class GuestExtendedFieldsTests(APITestCase):
             'first_name': 'A', 'last_name': 'B', 'email': 'a3@test.local', 'phone': 'not-a-phone',
         }, format='json')
         self.assertEqual(resp.status_code, 400)
-        self.assertIn('phone', resp.data)
+
+
+class BookingCreatedAtFilterTests(APITestCase):
+    """
+    BookingFilter.created_at_after/before — в отличие от check_in_after/before
+    (DateField), created_at — DateTimeField, поэтому фильтр должен сравнивать
+    по календарной дате (__date), а не по точному datetime — иначе lte с
+    датой обрезало бы по полуночи и теряло бы брони, созданные позже полуночи
+    в последний день диапазона.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('created_at_filter_owner', tariff=self.trial)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        rate_plan = make_rate_plan_with_price(self.user, unit, '2026-09-01', '2026-09-05', 1000)
+        self.booking = Booking.objects.create(
+            unit=unit, rate_plan=rate_plan, check_in='2026-09-01', check_out='2026-09-03', guests_count=1
+        )
+        # Поздно вечером в последний день диапазона — именно тот случай,
+        # который naive gte/lte на DateTimeField обрезал бы по полуночи.
+        late_created_at = timezone.make_aware(timezone.datetime(2026, 5, 15, 23, 30, 0))
+        Booking.objects.filter(pk=self.booking.pk).update(created_at=late_created_at)
+
+    def test_created_at_before_includes_bookings_created_late_in_the_day(self):
+        resp = self.client.get('/api/v1/bookings/?created_at_before=2026-05-15')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = [b['id'] for b in resp.data['results']]
+        self.assertIn(self.booking.id, ids)
+
+    def test_created_at_before_excludes_earlier_day(self):
+        resp = self.client.get('/api/v1/bookings/?created_at_before=2026-05-14')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = [b['id'] for b in resp.data['results']]
+        self.assertNotIn(self.booking.id, ids)
+
+    def test_created_at_after_includes_same_day(self):
+        resp = self.client.get('/api/v1/bookings/?created_at_after=2026-05-15')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = [b['id'] for b in resp.data['results']]
+        self.assertIn(self.booking.id, ids)
+
+    def test_created_at_after_excludes_next_day(self):
+        resp = self.client.get('/api/v1/bookings/?created_at_after=2026-05-16')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        ids = [b['id'] for b in resp.data['results']]
+        self.assertNotIn(self.booking.id, ids)

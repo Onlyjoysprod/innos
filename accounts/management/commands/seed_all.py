@@ -396,7 +396,7 @@ class Command(BaseCommand):
         ))
 
     def create_hotel_data(self, user, hotel_name, city, units_data, services_data, guests_data, booking_data,
-                           standard_plan, discount_plan):
+                           standard_plan, discount_plan, pay_in_full=True):
         """
         Вспомогательный метод для создания отеля с данными
         """
@@ -534,10 +534,19 @@ class Command(BaseCommand):
             f'  Booking created: {booking} (total: {booking.total_price} ₽)'
         ))
 
+        # Оплата напрямую владельцу (мимо сервиса) на полную сумму — без этого
+        # бронь числилась бы confirmed, но полностью неоплаченной (amount_due
+        # = total_price), что не бьётся со статусом на витрине. pay_in_full=False
+        # только для брони, которую дальше донастраивает seed_test_payments()
+        # (сервисный сбор + свой manual) — иначе получилось бы задвоение.
+        if pay_in_full:
+            from payments.services import record_manual_booking_payment
+            record_manual_booking_payment(booking, payment_type='full')
+
         return hotel
 
     def create_standalone_unit_data(self, user, unit_name, city, base_price, adult_capacity, services_data, guests_data,
-                                     booking_data, standard_plan, discount_plan):
+                                     booking_data, standard_plan, discount_plan, pay_in_full=True):
         """
         Вспомогательный метод для создания самостоятельной единицы (без отеля) с данными
         """
@@ -646,6 +655,15 @@ class Command(BaseCommand):
             f'  Booking for standalone unit created: {booking} (total: {booking.total_price} ₽)'
         ))
 
+        # См. комментарий в create_hotel_data — без оплаты бронь была бы
+        # confirmed, но полностью неоплаченной. pay_in_full=False только для
+        # брони, которую дальше донастраивает seed_test_payments() — она же
+        # Booking.objects.first() на тот момент (Meta.ordering=-created_at,
+        # т.е. последняя из уже созданных на момент вызова).
+        if pay_in_full:
+            from payments.services import record_manual_booking_payment
+            record_manual_booking_payment(booking, payment_type='full')
+
         return unit
 
     def seed_test_payments(self):
@@ -655,9 +673,13 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('  Test user not found, skipping payments'))
             return
 
-        # Берём первого гостя и бронирование
+        # Берём первого гостя и бронирование ВЛАДЕЛЬЦА user (не Booking.objects.first() —
+        # Booking.Meta.ordering = -created_at, так что это была бы ПОСЛЕДНЯЯ созданная
+        # бронь вообще, которая на момент вызова этого метода могла принадлежать
+        # ДРУГОМУ пользователю — тогда платёж записывался бы под user, а бронь под
+        # чужим отелем, задваивая/путая чужую выручку).
         guest = Guest.objects.first()
-        booking = Booking.objects.first()
+        booking = Booking.objects.filter(unit__hotel__user=user).order_by('id').first()
         if not guest or not booking:
             self.stdout.write(self.style.WARNING('  Guest or booking not found, skipping payments'))
             return
@@ -724,11 +746,14 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f'  Pending service fee payment created: {pending_payment}'))
 
         # 4. Оплата проживания напрямую владельцу (мимо платформы) — типичный
-        # случай для любой брони, не только ручной.
+        # случай для любой брони, не только ручной. Сервисный сбор (750,
+        # см. п.1) тоже засчитывается в total_price (см. Booking.get_amount_due) —
+        # поэтому manual берём остатком, а не всей total_price поверх сбора,
+        # иначе бронь оказалась бы переплачена.
         manual_payment = Payment.objects.create(
             user=user,
             booking=booking,
-            amount=15000,
+            amount=booking.total_price - 750,
             payment_type='manual',
             status='paid',
             customer_email='customer@example.com',
@@ -742,14 +767,41 @@ class Command(BaseCommand):
 
     def seed_monthly_service_fee_bookings(self):
         """
-        Несколько ручных броней (is_manual=True — total_price задаётся
-        напрямую, без привязки к тарифу/шахматке цен, чтобы не зависеть от
-        покрытия ценой в конкретном месяце) с оплаченным сервисным сбором на
-        каждый месяц от текущего до конца года — реалистичный разброс по
-        датам для помесячной статистики (дашборд/список платежей), а не всё
-        одним днём. total_price не уменьшаем — сбор входит в неё как часть,
-        а не вычитается (см. Booking.get_paid_amount).
+        Демо-брони (is_manual=True — total_price задаётся напрямую, без
+        привязки к тарифу/шахматке цен, чтобы не зависеть от покрытия ценой
+        в конкретном месяце) на каждый месяц от текущего до конца года — по
+        6 штук: тройка «виджетная» (source=widget, с оплаченным сервисным
+        сбором) и тройка «ручная» (source=owner, вообще без сервисного
+        сбора — как будто гость рассчитался с владельцем напрямую, мимо
+        сервиса). Внутри каждой тройки — три стадии одной и той же истории:
+        - pending — ожидает подтверждения владельцем, ничего не оплачено;
+        - confirmed — подтверждена, но доход владельца ещё не получен
+          (у виджетной тройки сбор уже оплачен — это и есть то, что вывело
+          её из pending, — а вот доля владельца ещё нет);
+        - confirmed + полностью оплачена — доход владельца получен
+          полностью (доп. остаток через record_additional_manual_payment
+          для виджетной, вся сумма через record_manual_booking_payment для
+          ручной).
+        Сервисный сбор (750) засчитывается в total_price (см.
+        Booking.get_amount_due) — доход владельца добираем ОСТАТКОМ
+        (rack_rate - fee_amount), а не отдельной total_price поверх сбора,
+        иначе бронь была бы переплачена.
+
+        На ТЕКУЩИЙ месяц полностью оплаченная бронь в каждой тройке
+        донастраивается дальше — через настоящие сервисные функции (а не
+        напрямую Payment.objects.create(status='refunded'), чтобы
+        refunded_amount/refunded_at были согласованы с dashboard.revenue,
+        см. payments.models.Payment.process_refund):
+        - виджетная — отменена, сервисный сбор возвращён (bookings.services.
+          cancel_booking + Payment.process_refund — авто-возврат в
+          cancel_booking здесь не сработает, чек-ин уже в прошлом
+          относительно даты сидирования, поэтому возврат довершаем явно),
+          часть дохода владельца возвращена гостю (record_manual_refund);
+        - ручная — уже завершена (заезд/выезд фактически произошли).
         """
+        from payments.services import record_additional_manual_payment, record_manual_booking_payment
+        from bookings.services import cancel_booking, record_manual_refund
+
         user = User.objects.filter(username='test').first()
         if not user:
             self.stdout.write(self.style.WARNING('  Test user not found, skipping monthly service fee bookings'))
@@ -777,35 +829,74 @@ class Command(BaseCommand):
 
         rack_rate = Decimal('15000')
         fee_amount = Decimal('750')
+        stages = ['pending', 'confirmed_unpaid', 'confirmed_paid']
 
         year = timezone.now().year
         current_month = timezone.now().month
         created_count = 0
         for month in range(current_month, 13):
-            for i in range(3):
-                check_in = date(year, month, 5 + i * 8)
-                check_out = check_in + timedelta(days=3)
-                booking = Booking.objects.create(
-                    unit=unit, check_in=check_in, check_out=check_out, guests_count=2,
-                    is_manual=True, total_price=rack_rate, status='confirmed',
-                    comment='Демо-бронь для помесячной статистики (seed_all)',
-                )
-                BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+            for has_fee in (True, False):
+                group_label = 'с сервисным сбором' if has_fee else 'без сервисного сбора (ручная)'
+                for stage_index, stage in enumerate(stages):
+                    day = 2 + (0 if has_fee else 12) + stage_index * 4
+                    check_in = date(year, month, day)
+                    check_out = check_in + timedelta(days=3)
+                    status = 'pending' if stage == 'pending' else 'confirmed'
+                    booking = Booking.objects.create(
+                        unit=unit, check_in=check_in, check_out=check_out, guests_count=2,
+                        is_manual=True, total_price=rack_rate, status=status,
+                        source='widget' if has_fee else 'owner',
+                        comment=f'Демо-бронь для помесячной статистики (seed_all) — {group_label}, {stage}',
+                    )
+                    BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 
-                paid_at = timezone.make_aware(datetime(year, month, 5 + i * 8, 12, 0))
-                payment = Payment.objects.create(
-                    user=user, booking=booking, provider=provider, amount=fee_amount,
-                    payment_type='service_fee', status='paid',
-                    customer_email=guest.email, customer_name=guest.get_full_name(), customer_phone=guest.phone,
-                    paid_at=paid_at,
-                )
-                payment.calculate_commission()
-                payment.save()
+                    if stage != 'pending':
+                        paid_at = timezone.make_aware(datetime(year, month, day, 12, 0))
 
-                created_count += 1
+                        if has_fee:
+                            fee_payment = Payment.objects.create(
+                                user=user, booking=booking, provider=provider, amount=fee_amount,
+                                payment_type='service_fee', status='paid',
+                                customer_email=guest.email, customer_name=guest.get_full_name(),
+                                customer_phone=guest.phone, paid_at=paid_at,
+                            )
+                            fee_payment.calculate_commission()
+                            fee_payment.save()
+
+                        if stage == 'confirmed_paid':
+                            if has_fee:
+                                manual_payment = record_additional_manual_payment(
+                                    booking, amount=rack_rate - fee_amount
+                                )
+                            else:
+                                manual_payment = record_manual_booking_payment(booking, payment_type='full')
+                            # paid_at по умолчанию = timezone.now() (реальное "сейчас" сидирования) —
+                            # переносим на дату брони, иначе весь доход владельца окажется в одном
+                            # месяце (когда реально запускался seed), а не размазан по месяцам брони.
+                            Payment.objects.filter(pk=manual_payment.pk).update(paid_at=paid_at)
+
+                            if month == current_month:
+                                if has_fee:
+                                    cancel_booking(booking, reason='owner', comment='Гость передумал')
+                                    for service_fee_payment in booking.payments.filter(
+                                        payment_type='service_fee', status='paid'
+                                    ):
+                                        service_fee_payment.process_refund()
+                                    record_manual_refund(booking, amount=Decimal('5000'))
+                                else:
+                                    booking.actual_check_in_at = timezone.make_aware(
+                                        datetime(year, month, day, 14, 0)
+                                    )
+                                    booking.actual_check_out_at = timezone.make_aware(
+                                        datetime(year, month, check_out.day, 12, 0)
+                                    )
+                                    booking.status = 'completed'
+                                    booking.save()
+
+                    created_count += 1
 
         self.stdout.write(self.style.SUCCESS(
-            f'  {created_count} monthly service-fee bookings created ({current_month}-12/{year})'
+            f'  {created_count} monthly demo bookings created ({current_month}-12/{year})'
         ))
 
     def seed_test_user_1(self):
@@ -922,7 +1013,9 @@ class Command(BaseCommand):
                 }
             }
 
-            hotel = self.create_hotel_data(user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan)
+            hotel = self.create_hotel_data(
+                user, **hotel_data, standard_plan=standard_plan, discount_plan=discount_plan, pay_in_full=False
+            )
             self.create_child_pricing_test_rate_plan(user, hotel)
 
             # Создаём апартаменты

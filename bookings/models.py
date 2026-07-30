@@ -6,7 +6,7 @@ from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from core.constants import DOCUMENT_TYPE_CHOICES, GENDER_CHOICES
+from core.constants import CURRENCY_CHOICES, DOCUMENT_TYPE_CHOICES, GENDER_CHOICES
 from core.validators import validate_phone
 
 User = get_user_model()
@@ -174,6 +174,12 @@ class Booking(models.Model):
         help_text='Считается автоматически по правилам тарифа (read-only)'
     )
     total_price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Итоговая цена')
+    currency = models.CharField(
+        max_length=3, choices=CURRENCY_CHOICES, default='RUB', editable=False, verbose_name='Валюта',
+        help_text='Снэпшот accounts.User.currency владельца юнита на момент СОЗДАНИЯ брони — не '
+                   'пересчитывается позже, чтобы смена валюты аккаунта задним числом не переобозначала '
+                   'уже совершённые суммы (total_price/paid_amount и т.п.) в другой валюте.'
+    )
     guest_access_token = models.UUIDField(
         null=True, blank=True, unique=True, default=None,
         verbose_name='Токен доступа гостя',
@@ -351,6 +357,7 @@ class Booking(models.Model):
         if not self.total_price:
             self.total_price = self.calculate_total_price()
         if is_new:
+            self.currency = self.unit.user.currency
             self.guarantee_required = bool(self.rate_plan_id and self.rate_plan.guarantee_type == 'prepayment')
             self.guarantee_amount = (
                 self.rate_plan.calculate_guarantee_amount(self.unit, self.check_in, self.total_price)

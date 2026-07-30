@@ -483,7 +483,6 @@ class Payment(models.Model):
         from .handlers import get_handler
 
         if self.payment_type == 'manual':
-            from django.utils import timezone
             self.refunded_amount = self.amount
             self.refunded_at = timezone.now()
             self.refund_penalty_amount = Decimal('0')
@@ -519,6 +518,8 @@ class Payment(models.Model):
             return
 
         if result.get('success'):
+            self.refunded_amount = self.amount
+            self.refunded_at = timezone.now()
             self.status = 'refunded'
             self.save()
 

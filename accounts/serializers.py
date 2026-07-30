@@ -24,7 +24,12 @@ class UserSerializer(serializers.ModelSerializer):
             'legal_name', 'inn', 'ogrn', 'legal_address',
             'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
         ]
-        read_only_fields = ['id', 'role', 'is_superuser', 'balance', 'public_key', 'created_at', 'subscription_expires_at']
+        read_only_fields = [
+            'id', 'role', 'is_superuser', 'balance', 'public_key', 'created_at', 'subscription_expires_at',
+            # Выбирается один раз при регистрации (RegisterSerializer) — дальше
+            # неизменна, чтобы не разъезжались валюты уже созданных броней/тарифов.
+            'currency',
+        ]
 
     def get_is_subscription_active(self, obj) -> bool:
         return obj.has_active_subscription()
@@ -41,7 +46,7 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
             'first_name', 'last_name', 'email', 'phone', 'company_name', 'auto_renew',
             'child_price_age_from', 'child_price_age_to',
             'legal_name', 'inn', 'ogrn', 'legal_address',
-            'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
+            'timezone', 'language', 'check_in_time', 'check_out_time',
         ]
         extra_kwargs = {
             'email': {'required': False},
@@ -232,7 +237,7 @@ class RegisterSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'username', 'email', 'first_name', 'last_name',
-            'password', 'password_confirm', 'phone', 'company_name', 'tariff_id'
+            'password', 'password_confirm', 'phone', 'company_name', 'tariff_id', 'currency',
         ]
         extra_kwargs = {
             'username': {'required': True},
@@ -241,6 +246,12 @@ class RegisterSerializer(serializers.ModelSerializer):
             'last_name': {'required': False, 'allow_blank': True},
             'phone': {'required': True, 'allow_blank': False, 'allow_null': False},
             'company_name': {'required': True, 'allow_blank': False, 'allow_null': False},
+            # Единственное место, где валюту вообще можно выбрать — дальше она
+            # не редактируется (см. UserSerializer.read_only_fields,
+            # UserProfileUpdateSerializer), чтобы не разъезжались валюты уже
+            # созданных броней/тарифов/платежей. Необязательное — по умолчанию
+            # модель ставит RUB (User.currency default='RUB').
+            'currency': {'required': False},
         }
 
     def validate(self, data):

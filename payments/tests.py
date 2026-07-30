@@ -862,6 +862,10 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         )
         payment.process_refund()
         self.assertEqual(payment.status, 'refunded')
+        # refunded_amount/refunded_at должны проставляться и для service_fee, не только для manual —
+        # иначе dashboard.revenue не может посчитать *_refunded_* по refunded_at (см. _revenue_breakdown).
+        self.assertEqual(payment.refunded_amount, Decimal('4000'))
+        self.assertIsNotNone(payment.refunded_at)
 
     def test_failed_handler_leaves_payment_in_refund_pending(self):
         """handler.refund_payment() вернул success=False — статус остаётся refund_pending, не refunded."""

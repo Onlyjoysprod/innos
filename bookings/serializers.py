@@ -141,10 +141,6 @@ class BookingSerializer(serializers.ModelSerializer):
                    '(который строго про manual-платежи владельцу напрямую). Тоже часть total_price и '
                    'учитывается при расчёте amount_due, просто на фронте показывается отдельной строкой.'
     )
-    currency = serializers.SerializerMethodField(
-        help_text='Валюта сумм брони (total_price/paid_amount/amount_due и т.п.) — accounts.User.currency '
-                   'владельца юнита, не своё поле брони.'
-    )
     overpaid_amount = serializers.SerializerMethodField(
         help_text='Переплата (paid_amount минус total_price, если > 0) — например, после уменьшения '
                    'цены при редактировании брони (сняли гостя/услугу, сократили даты). Только для '
@@ -334,9 +330,6 @@ class BookingSerializer(serializers.ModelSerializer):
 
     def get_service_fee_paid_amount(self, obj) -> str:
         return str(obj.get_service_fee_paid_amount())
-
-    def get_currency(self, obj) -> str:
-        return obj.unit.user.currency
 
     def get_overpaid_amount(self, obj) -> str:
         return str(obj.get_overpaid_amount())
