@@ -4,7 +4,9 @@ from datetime import datetime, timedelta
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import viewsets, status
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse, inline_serializer
+from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
@@ -14,7 +16,9 @@ from rest_framework.response import Response
 from bookings.models import Booking
 from core.pagination import ConfigurablePageSizePagination
 from core.permissions import HasActiveSubscription, resolve_owner_for_write, get_effective_owner
+from rateplans.models import EARLY_LATE_MODE_CHOICES
 from services.models import Service
+from services.serializers import PublicServiceSerializer
 from uploads.mixins import UploadMixin
 from .filters_api import UnitFilter
 from .models import Unit, UnitCategory, UnitService
@@ -23,6 +27,10 @@ from .serializers import UnitCategorySerializer, UnitSerializer, UnitServiceSeri
 
 class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     upload_relation_field = 'unit'
+    # add_service/services возвращают плоский список услуг (Response(serializer.data),
+    # без paginate_queryset()) — без этого drf-spectacular обернул бы схему ответа
+    # в Paginated<X>List из-за list_pagination_class ниже (см. UploadMixin.pagination_class).
+    unpaginated_actions = UploadMixin.unpaginated_actions | {'add_service', 'services'}
     queryset = Unit.objects.none()
     serializer_class = UnitSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
@@ -61,7 +69,17 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         else:
             serializer.save(owner=user)
 
-    @action(detail=True, methods=['post'])
+    @extend_schema(
+        request=inline_serializer('UnitAddServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+            'is_available': serializers.BooleanField(required=False, default=True),
+        }),
+        responses={
+            201: UnitServiceSerializer(many=True),
+            409: OpenApiResponse(description='Одна или несколько услуг уже добавлены к этой единице'),
+        },
+    )
+    @action(detail=True, methods=['post'], filter_backends=[])
     def add_service(self, request, pk=None):
         """Добавить услугу(и) к единице"""
         unit = self.get_object()
@@ -112,6 +130,17 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         serializer = UnitServiceSerializer(created, many=True)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=inline_serializer('UnitRemoveServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+        }),
+        responses={
+            200: inline_serializer('UnitRemoveServiceResponse', {
+                'deleted': serializers.ListField(child=serializers.IntegerField()),
+            }),
+            404: OpenApiResponse(description='Одна или несколько услуг не найдены в этой единице'),
+        },
+    )
     @action(detail=True, methods=['delete'])
     def remove_service(self, request, pk=None):
         """Удалить услугу(и) из единицы"""
@@ -149,6 +178,23 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         return Response({'deleted': deleted}, status=status.HTTP_200_OK)
 
+    @extend_schema(
+        request=inline_serializer('UnitUpdateServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+            'is_available': serializers.BooleanField(),
+        }),
+        responses={
+            200: inline_serializer('UnitUpdateServiceResponse', {
+                'updated': inline_serializer('UnitUpdateServiceItem', {
+                    'id': serializers.IntegerField(),
+                    'service': serializers.IntegerField(),
+                    'service_name': serializers.CharField(),
+                    'is_available': serializers.BooleanField(),
+                }, many=True),
+            }),
+            404: OpenApiResponse(description='Одна или несколько услуг не найдены в этой единице'),
+        },
+    )
     @action(detail=True, methods=['patch'])
     def update_service(self, request, pk=None):
         """Обновить доступность услуги(г) в единице"""
@@ -195,7 +241,8 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         return Response({'updated': updated}, status=status.HTTP_200_OK)
 
-    @action(detail=True, methods=['get'])
+    @extend_schema(request=None, responses={200: UnitServiceSerializer(many=True)})
+    @action(detail=True, methods=['get'], filter_backends=[])
     def services(self, request, pk=None):
         """Получить все услуги единицы"""
         unit = self.get_object()
@@ -203,6 +250,18 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         serializer = UnitServiceSerializer(services, many=True)
         return Response(serializer.data)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                'rate_plan_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=False,
+                description='Без него "включены" — только бесплатные услуги юнита, без учёта тарифа.',
+            ),
+        ],
+        responses={200: inline_serializer('UnitServicesBreakdownResponse', {
+            'included': PublicServiceSerializer(many=True),
+            'optional': PublicServiceSerializer(many=True),
+        })},
+    )
     @action(detail=True, methods=['get'])
     def services_breakdown(self, request, pk=None):
         """
@@ -211,7 +270,6 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         можно докупить отдельно). Опционально ?rate_plan_id=<id> — без него
         "включены" только бесплатные услуги юнита.
         """
-        from services.serializers import PublicServiceSerializer
         from services.utils import get_unit_services_breakdown
 
         unit = self.get_object()
@@ -230,6 +288,31 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             'optional': PublicServiceSerializer(breakdown['optional'], many=True).data,
         })
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('rate_plan_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('check_in', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('check_out', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+        ],
+        responses={200: inline_serializer('UnitCheckinOptionsResponse', {
+            'early_checkin': inline_serializer('CheckinOptionDetail', {
+                'available': serializers.BooleanField(),
+                'mode': serializers.ChoiceField(choices=EARLY_LATE_MODE_CHOICES),
+                'estimated_fee': serializers.DecimalField(
+                    max_digits=10, decimal_places=2, allow_null=True,
+                    help_text='null для mode=hourly (нужен ввод часов, см. available)',
+                ),
+            }),
+            'late_checkout': inline_serializer('CheckoutOptionDetail', {
+                'available': serializers.BooleanField(),
+                'mode': serializers.ChoiceField(choices=EARLY_LATE_MODE_CHOICES),
+                'estimated_fee': serializers.DecimalField(
+                    max_digits=10, decimal_places=2, allow_null=True,
+                    help_text='null для mode=hourly (нужен ввод часов, см. available)',
+                ),
+            }),
+        })},
+    )
     @action(detail=True, methods=['get'])
     def checkin_options(self, request, pk=None):
         """

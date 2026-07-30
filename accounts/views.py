@@ -240,6 +240,12 @@ class StaffViewSet(viewsets.ModelViewSet):
                 })
         serializer.save()
 
+    @extend_schema(
+        request=inline_serializer('SetHotelAccessRequest', {
+            'hotel_ids': serializers.ListField(child=serializers.IntegerField()),
+        }),
+        responses={200: StaffSerializer},
+    )
     @action(detail=True, methods=['post'])
     def set_hotel_access(self, request, pk=None):
         """
@@ -268,6 +274,12 @@ class StaffViewSet(viewsets.ModelViewSet):
         ])
         return Response(StaffSerializer(manager).data)
 
+    @extend_schema(
+        request=inline_serializer('SetUnitAccessRequest', {
+            'unit_ids': serializers.ListField(child=serializers.IntegerField()),
+        }),
+        responses={200: StaffSerializer},
+    )
     @action(detail=True, methods=['post'])
     def set_unit_access(self, request, pk=None):
         """

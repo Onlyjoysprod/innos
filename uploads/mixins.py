@@ -24,18 +24,27 @@ class UploadMixin:
     # media() (см. history: так уже случалось с UnitViewSet/UnitCategoryViewSet).
     list_pagination_class = None
 
+    # Другие кастомные @action, которые тоже всегда возвращают простой список
+    # (Response(serializer.data), без paginate_queryset()) — расширяется в
+    # наследниках (см. UnitViewSet.add_service/services). Просто передать
+    # pagination_class=None в @action() не получится: pagination_class здесь
+    # property без сеттера, @action попытается присвоить атрибут и упадёт
+    # AttributeError.
+    unpaginated_actions = {'media'}
+
     @property
     def pagination_class(self):
         """
-        media() всегда возвращает простой список (Response(serializer.data)
-        без paginate_queryset()), а не пагинированную страницу — в отличие
-        от обычного list(). drf-spectacular берёт этот атрибут по
-        self.view.pagination_class, не различая action, и без этого
-        переопределения оборачивал бы схему ответа в Paginated<X>List, что
-        не соответствует реальному ответу (self.action здесь надёжен: тот
-        же атрибут, по которому сам drf-spectacular отличает action='list').
+        media() (и другие unpaginated_actions) всегда возвращает простой
+        список (Response(serializer.data) без paginate_queryset()), а не
+        пагинированную страницу — в отличие от обычного list(). drf-spectacular
+        берёт этот атрибут по self.view.pagination_class, не различая action,
+        и без этого переопределения оборачивал бы схему ответа в
+        Paginated<X>List, что не соответствует реальному ответу (self.action
+        здесь надёжен: тот же атрибут, по которому сам drf-spectacular
+        отличает action='list').
         """
-        if getattr(self, 'action', None) == 'media':
+        if getattr(self, 'action', None) in self.unpaginated_actions:
             return None
         if self.list_pagination_class is not None:
             return self.list_pagination_class

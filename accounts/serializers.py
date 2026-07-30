@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from .models import User, Tariff, Transaction
+from .models import User, Tariff, Transaction, MANAGER_NOTIFICATION_CATEGORIES
 from .utils import get_user_attempts, reset_attempts
 
 
@@ -100,6 +100,11 @@ class StaffSerializer(UserSerializer):
     """
     accessible_hotel_ids = serializers.SerializerMethodField()
     accessible_unit_ids = serializers.SerializerMethodField()
+    manager_notification_categories = serializers.ListField(
+        child=serializers.ChoiceField(choices=MANAGER_NOTIFICATION_CATEGORIES), required=False,
+        help_text='Подмножество accounts.User.NOTIFICATION_CATEGORIES — какие категории уведомлений получает '
+                   'этот менеджер.'
+    )
 
     class Meta(UserSerializer.Meta):
         fields = UserSerializer.Meta.fields + [
@@ -107,10 +112,10 @@ class StaffSerializer(UserSerializer):
             'manager_notification_categories',
         ]
 
-    def get_accessible_hotel_ids(self, obj) -> list:
+    def get_accessible_hotel_ids(self, obj) -> list[int]:
         return list(obj.get_accessible_hotels().values_list('id', flat=True))
 
-    def get_accessible_unit_ids(self, obj) -> list:
+    def get_accessible_unit_ids(self, obj) -> list[int]:
         return list(obj.get_accessible_units().values_list('id', flat=True))
 
     def validate_manager_notification_categories(self, value):

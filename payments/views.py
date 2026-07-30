@@ -65,20 +65,25 @@ class PaymentViewSet(viewsets.ModelViewSet):
         import csv
         from django.http import HttpResponse
 
-        queryset = self.filter_queryset(self.get_queryset()).select_related('user', 'provider')
+        queryset = self.filter_queryset(self.get_queryset()).select_related('user', 'provider', 'booking')
         response = HttpResponse(content_type='text/csv')
         response['Content-Disposition'] = 'attachment; filename="payments.csv"'
         response.write('﻿')
         writer = csv.writer(response)
         writer.writerow([
-            'ID', 'Пользователь', 'Тип', 'Статус', 'Сумма', 'Комиссия',
+            'ID', 'Пользователь', 'Бронь', 'Тип', 'Статус', 'Сумма', 'Валюта', 'Комиссия',
             'Провайдер', 'Создан', 'Оплачен',
+            'Возвращено', 'Дата возврата', 'Запрошен возврат',
+            'Сумма возврата гостю', 'Штраф за отмену', 'Комиссия эквайринга при возврате',
         ])
         for payment in queryset:
             writer.writerow([
-                payment.id, str(payment.user), payment.get_payment_type_display(),
-                payment.get_status_display(), payment.amount, payment.commission,
+                payment.id, str(payment.user), payment.booking.booking_number if payment.booking else '',
+                payment.get_payment_type_display(), payment.get_status_display(), payment.amount,
+                payment.currency, payment.commission,
                 payment.provider.name if payment.provider else '', payment.created_at, payment.paid_at,
+                payment.refunded_amount, payment.refunded_at, payment.refund_requested_at,
+                payment.refund_amount, payment.refund_penalty_amount, payment.refund_provider_fee_amount,
             ])
         return response
 

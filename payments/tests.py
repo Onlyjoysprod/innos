@@ -968,6 +968,38 @@ class PaymentExportTests(APITestCase):
         content = b''.join(resp.streaming_content) if resp.streaming else resp.content
         self.assertIn(str(self.user).encode('utf-8'), content)
 
+    def test_export_includes_refund_data(self):
+        """CSV должен показывать возврат (сумму/дату), а не только исходный платёж — иначе
+        по выгрузке нельзя понять, что деньги вернули (см. process_refund)."""
+        from bookings.models import Booking, Guest
+        from hotels.models import Hotel
+        from units.models import Unit
+        from accounts.testing_utils import make_rate_plan_with_price
+
+        hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        rate_plan = make_rate_plan_with_price(self.user, unit, '2026-09-01', '2026-09-05', 1000)
+        booking = Booking.objects.create(
+            unit=unit, rate_plan=rate_plan, check_in='2026-09-01', check_out='2026-09-03', guests_count=1
+        )
+        payment = Payment.objects.create(
+            user=self.user, booking=booking, provider=self.provider, amount=Decimal('4000'),
+            payment_type='service_fee', status='paid', customer_email='g@test.local',
+        )
+        payment.process_refund()
+        payment.refresh_from_db()
+
+        resp = self.client.get('/api/v1/payments/export/')
+        self.assertEqual(resp.status_code, 200)
+        content = (b''.join(resp.streaming_content) if resp.streaming else resp.content).decode('utf-8-sig')
+        rows = content.splitlines()
+        header = rows[0].split(',')
+        row = next(r for r in rows if str(payment.id) in r.split(',')[:1])
+        values = dict(zip(header, row.split(',')))
+        self.assertEqual(values['Возвращено'], '4000.00')
+        self.assertNotEqual(values['Дата возврата'], '')
+        self.assertEqual(values['Бронь'], booking.booking_number)
+
 
 class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
     """
