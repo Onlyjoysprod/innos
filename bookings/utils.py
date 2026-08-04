@@ -3,6 +3,7 @@
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from .models import Booking, BookingGuest, Guest
@@ -476,13 +477,24 @@ def get_cheapest_eligible_rate_plan(unit, check_in, check_out, channel, adults_c
 
 def is_available_for_dates(bookable, check_in, check_out, exclude_booking=None):
     """
-    Проверить доступность единицы на даты
+    Проверить доступность единицы на даты. Помимо обычного пересечения ночей
+    учитывает уже одобренные (см. requested_late_checkout/requested_early_checkin
+    на bookings.models.Booking — это не "запрошено, ждёт решения", а
+    результат синхронной проверки is_late_checkout_allowed/is_early_checkin_allowed
+    при создании соседней брони, т.е. фактически уже предоставлено) выходы за
+    стандартные час заезда/выезда соседних броней на граничный день:
+    - если соседняя бронь выехала в день check_in этой брони, но с
+      requested_late_checkout=True — номер физически ещё занят, день блокируется;
+    - если соседняя бронь заезжает в день check_out этой брони, но с
+      requested_early_checkin=True — зеркально то же самое.
     """
     bookings = Booking.objects.filter(
         unit=bookable,
         status__in=['awaiting_payment', 'pending', 'confirmed'],
-        check_in__lt=check_out,
-        check_out__gt=check_in
+    ).filter(
+        Q(check_in__lt=check_out, check_out__gt=check_in) |
+        Q(check_out=check_in, requested_late_checkout=True) |
+        Q(check_in=check_out, requested_early_checkin=True)
     )
 
     if exclude_booking:
@@ -559,7 +571,21 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     занят; отсутствие даты в словаре юнита означает "свободно". booking_info:
     {"booking_id", "guest_name", "check_in", "check_out", "status",
     "total_price", "paid_amount", "service_fee_paid_amount", "amount_due",
-    "currency", "guests_need_reconciliation"}.
+    "currency", "guests_need_reconciliation", "requested_early_checkin",
+    "requested_late_checkout"}.
+
+    Занятые даты — это не только "ночи" [check_in, check_out), но и день
+    check_out, если у брони одобрен requested_late_checkout (requested_early_checkin/
+    requested_late_checkout — это не "запрошено, ждёт решения", а синхронно
+    провалидированный и предоставленный при создании брони факт, см.
+    is_early_checkin_allowed/is_late_checkout_allowed и is_available_for_dates).
+    День check_out НЕ входит в обычный цикл по ночам (последняя ночь —
+    check_out - 1), поэтому его нужно добавлять отдельно. requested_early_checkin
+    отдельного дня не добавляет — конфликт, который он создаёт (см.
+    is_available_for_dates), приходится на сам check_in брони, а этот день и
+    так уже покрыт обычным циклом по ночам независимо от флага; день ПЕРЕД
+    check_in при этом не блокируется никакой реальной проверкой — ранний заезд
+    "съедает" буфер того же дня check_in, а не предыдущие сутки.
     guest_name берётся так же, как BookingSerializer.get_main_guest()
     (основной гость через booking_guests.filter(is_main=True)); paid_amount —
     только manual (оплачено напрямую владельцу минус возвращённое, как
@@ -590,7 +616,10 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
 
     bookings = list(Booking.objects.filter(
         unit_id__in=unit_ids, status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
-        check_in__lte=end_date, check_out__gt=start_date,
+        # check_out__gte (вместо __gt) — чтобы не потерять брони, которые
+        # задевают диапазон только через requested_late_checkout (см. разметку
+        # check_out ниже), а не обычными ночами.
+        check_in__lte=end_date, check_out__gte=start_date,
     ))
     if not bookings:
         return {}
@@ -678,12 +707,23 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
             'amount_due': max(booking.total_price - paid_amount - service_fee_paid_amount, Decimal('0')),
             'currency': currency_by_unit.get(booking.unit_id),
             'guests_need_reconciliation': guests_need_reconciliation,
+            'requested_early_checkin': booking.requested_early_checkin,
+            'requested_late_checkout': booking.requested_late_checkout,
         }
         current = max(booking.check_in, start_date)
         last_day = min(booking.check_out - timedelta(days=1), end_date)
         while current <= last_day:
             result.setdefault(booking.unit_id, {})[current.isoformat()] = info
             current += timedelta(days=1)
+
+        # check_out — граничный день, занятый не "ночью", а одобренным поздним
+        # выездом (см. is_available_for_dates) — не входит в цикл по ночам
+        # выше (последняя ночь check_out - 1), поэтому добавляется отдельно.
+        # requested_early_checkin отдельного дня не добавляет — конфликт,
+        # который он создаёт, приходится на сам check_in брони, а тот уже
+        # покрыт циклом по ночам выше независимо от флага (см. докстринг).
+        if booking.requested_late_checkout and start_date <= booking.check_out <= end_date:
+            result.setdefault(booking.unit_id, {})[booking.check_out.isoformat()] = info
     return result
 
 

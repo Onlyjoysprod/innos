@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.core.files.base import File
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -336,3 +338,60 @@ class UnitPageSizeQueryParamTests(APITestCase):
         resp = self.client.get('/api/v1/unit-categories/?page_size=100')
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.data['results']), 25)
+
+
+class UnitAvailabilityBoundaryDayTests(APITestCase):
+    """
+    GET /api/v1/units/{id}/availability/ — граничный день check_out должен
+    считаться занятым, если у брони уже одобрен requested_late_checkout.
+    requested_early_checkin отдельного дня не добавляет — конфликт, который
+    он создаёт (см. bookings.utils.is_available_for_dates), приходится на
+    сам check_in брони, а тот и так уже занят как обычная первая ночь,
+    независимо от флага; день ПЕРЕД check_in при этом не блокируется.
+    """
+
+    def setUp(self):
+        from bookings.models import Booking
+
+        self.Booking = Booking
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('avail_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _availability(self, start, end):
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/availability/?start_date={start}&end_date={end}'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        return resp.data
+
+    def test_checkout_day_free_without_late_checkout(self):
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed',
+        )
+        data = self._availability('2026-08-01', '2026-08-06')
+        self.assertTrue(data['2026-08-05'])  # день выезда свободен как обычно
+
+    def test_checkout_day_occupied_with_approved_late_checkout(self):
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 1), check_out=date(2026, 8, 5), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed', requested_late_checkout=True,
+        )
+        data = self._availability('2026-08-01', '2026-08-07')
+        self.assertFalse(data['2026-08-05'])
+        # ночи и все прочие дни диапазона не задеты
+        self.assertTrue(data['2026-08-06'])
+
+    def test_day_before_checkin_stays_free_with_approved_early_checkin(self):
+        """requested_early_checkin не блокирует день ДО check_in — только сам check_in
+        (который и так уже занят как обычная первая ночь, независимо от флага)."""
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 5), check_out=date(2026, 8, 8), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed', requested_early_checkin=True,
+        )
+        data = self._availability('2026-08-01', '2026-08-06')
+        self.assertTrue(data['2026-08-04'])  # день до заезда свободен
+        self.assertFalse(data['2026-08-05'])  # сам check_in занят как обычно

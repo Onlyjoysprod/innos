@@ -46,7 +46,7 @@ class GuestAdmin(admin.ModelAdmin):
 @admin.register(Booking)
 class BookingAdmin(admin.ModelAdmin):
     list_display = [
-        'id', 'booking_number', 'get_bookable', 'get_owner', 'guest', 'check_in', 'check_out',
+        'id', 'booking_number', 'get_bookable', 'get_owner', 'get_main_guest', 'check_in', 'check_out',
         'guests_count', 'total_price', 'is_manual', 'source', 'get_channel', 'colored_status',
         'cancellation_requested_at', 'created_at'
     ]
@@ -56,7 +56,7 @@ class BookingAdmin(admin.ModelAdmin):
     ]
     search_fields = [
         'booking_number', 'unit__name', 'unit__hotel__name',
-        'guest__first_name', 'guest__last_name', 'guest__email',
+        'booking_guests__guest__first_name', 'booking_guests__guest__last_name', 'booking_guests__guest__email',
         'comment'
     ]
     list_display_links = ['id']
@@ -66,12 +66,12 @@ class BookingAdmin(admin.ModelAdmin):
     ]
     ordering = ['-created_at']
     inlines = [BookingGuestInline, BookingServiceInline]
-    autocomplete_fields = ['guest', 'unit']
+    autocomplete_fields = ['unit']
 
     fieldsets = (
         ('Бронирование', {
             'fields': (
-                'booking_number', 'unit', 'guest', 'check_in', 'check_out', 'guests_count',
+                'booking_number', 'unit', 'check_in', 'check_out', 'guests_count',
                 'source', 'channel_connection', 'is_manual',
             )
         }),
@@ -101,6 +101,12 @@ class BookingAdmin(admin.ModelAdmin):
         return obj.unit.user.username if obj.unit.user else "-"
 
     get_owner.short_description = 'Владелец'
+
+    def get_main_guest(self, obj):
+        main = next((bg for bg in obj.booking_guests.all() if bg.is_main), None)
+        return str(main.guest) if main and main.guest_id else "-"
+
+    get_main_guest.short_description = 'Гость'
 
     def get_channel(self, obj):
         return obj.channel_connection.channel.name if obj.channel_connection_id else "-"

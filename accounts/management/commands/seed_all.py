@@ -503,7 +503,6 @@ class Command(BaseCommand):
         booking = Booking.objects.create(
             unit=units[booking_data['unit_index']],
             rate_plan=standard_plan,
-            guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
             guests_count=booking_data['guests_count'],
@@ -625,7 +624,6 @@ class Command(BaseCommand):
         booking = Booking.objects.create(
             unit=unit,
             rate_plan=standard_plan,
-            guest=guests[0],
             check_in=booking_data['check_in'],
             check_out=booking_data['check_out'],
             guests_count=booking_data['guests_count'],

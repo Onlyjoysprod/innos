@@ -435,7 +435,8 @@ class RatePlan(models.Model):
         всегда None, ребёнок считается по цене взрослого). occupied — None
         либо словарь из bookings.utils.get_occupancy_by_unit (booking_id,
         guest_name, check_in, check_out, status, total_price, paid_amount,
-        service_fee_paid_amount, amount_due, currency, guests_need_reconciliation).
+        service_fee_paid_amount, amount_due, currency, guests_need_reconciliation,
+        requested_early_checkin, requested_late_checkout).
         """
         from bookings.utils import get_occupancy_by_unit
 

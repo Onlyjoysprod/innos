@@ -36,7 +36,7 @@ class BookingFilter(filters.FilterSet):
     created_at_before = filters.DateFilter(field_name='created_at', lookup_expr='date__lte')
     hotel_id = filters.NumberFilter(field_name='unit__hotel__id')
     unit_id = filters.NumberFilter(field_name='unit__id')
-    guest_id = filters.NumberFilter(field_name='guest__id')
+    guest_id = filters.NumberFilter(field_name='booking_guests__guest__id')
     owner_id = filters.NumberFilter(method='filter_by_owner', label='Владелец')
     search = filters.CharFilter(method='filter_search', label='Поиск')
 
@@ -61,7 +61,7 @@ class BookingFilter(filters.FilterSet):
         return queryset.filter(
             Q(unit__name__icontains=value) |
             Q(unit__hotel__name__icontains=value) |
-            Q(guest__first_name__icontains=value) |
-            Q(guest__last_name__icontains=value) |
-            Q(guest__email__icontains=value)
-        )
+            Q(booking_guests__guest__first_name__icontains=value) |
+            Q(booking_guests__guest__last_name__icontains=value) |
+            Q(booking_guests__guest__email__icontains=value)
+        ).distinct()

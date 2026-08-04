@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from django.db.models import ProtectedError
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse, inline_serializer
@@ -52,6 +53,17 @@ class GuestViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=resolve_owner_for_write(self.request))
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': _('Нельзя удалить гостя — он привязан к бронированиям (%(count)s шт.). '
+                             'Сначала уберите его из этих броней.') % {
+                    'count': instance.booking_guests.count()
+                }
+            })
 
 
 class BookingViewSet(viewsets.ModelViewSet):
@@ -482,9 +494,6 @@ class BookingViewSet(viewsets.ModelViewSet):
             'Сумма', 'Оплачено', 'Остаток', 'Создано',
         ])
         for booking in queryset:
-            # Booking.guest — старое прямое FK-поле, давно не заполняется ни
-            # виджетом, ни owner-созданием брони (реальная связь — через
-            # booking_guests с is_main=True), поэтому здесь не используется.
             main_guest = next(
                 (bg.guest for bg in booking.booking_guests.all() if bg.is_main and bg.guest_id), None
             )
@@ -577,6 +586,8 @@ class BookingViewSet(viewsets.ModelViewSet):
                             'amount_due': {'type': 'number'},
                             'currency': {'type': 'string'},
                             'guests_need_reconciliation': {'type': 'boolean'},
+                            'requested_early_checkin': {'type': 'boolean'},
+                            'requested_late_checkout': {'type': 'boolean'},
                         },
                     },
                 },

@@ -679,7 +679,7 @@ class RatePlanCalendarApiTests(APITestCase):
         )
         booking = Booking.objects.create(
             unit=self.unit, rate_plan=self.plan, check_in=date(2026, 9, 3), check_out=date(2026, 9, 4),
-            guests_count=1, guest=guest,
+            guests_count=1,
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 

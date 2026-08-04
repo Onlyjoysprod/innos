@@ -38,6 +38,32 @@ class GuestOwnershipTests(APITestCase):
         detail = self.client.get(f'/api/v1/guests/{guest_id}/')
         self.assertEqual(detail.status_code, 200)
 
+    def test_guest_delete_blocked_while_attached_to_booking(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
+        hotel = Hotel.objects.create(user=self.user_a, name='H', address='A', city='C', country='C')
+        unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        rate_plan = make_rate_plan_with_price(self.user_a, unit, '2026-09-01', '2026-09-05', 1000)
+
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Ann', 'last_name': 'Lee', 'email': 'al2@test.local', 'phone': '+79990000000'
+        }, format='json')
+        guest_id = guest_resp.data['id']
+
+        booking_resp = self.client.post('/api/v1/bookings/', data={
+            'unit': unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': guest_id}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(booking_resp.status_code, 201, booking_resp.data)
+
+        del_resp = self.client.delete(f'/api/v1/guests/{guest_id}/')
+        self.assertEqual(del_resp.status_code, 400, del_resp.data)
+        self.assertTrue(Guest.objects.filter(id=guest_id).exists())
+
+        booking_id = booking_resp.data['id']
+        self.client.delete(f'/api/v1/bookings/{booking_id}/')
+        del_resp = self.client.delete(f'/api/v1/guests/{guest_id}/')
+        self.assertEqual(del_resp.status_code, 204, del_resp.data)
+
     def test_guest_not_visible_to_other_user(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user_a))
         resp = self.client.post('/api/v1/guests/', data={
@@ -181,7 +207,7 @@ class PriceCoverageTests(APITestCase):
         )
         with self.assertRaises(ValidationError):
             Booking.objects.create(
-                unit=self.unit, guest=guest, check_in='2026-08-01', check_out='2026-08-05', guests_count=1
+                unit=self.unit, check_in='2026-08-01', check_out='2026-08-05', guests_count=1
             )
 
 
@@ -583,6 +609,56 @@ class EarlyLateCheckinBookingApiTests(APITestCase):
             'requested_late_checkout': True,
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_new_normal_checkin_blocked_by_neighbors_approved_late_checkout(self):
+        """
+        Бронь A выезжает 05-го с одобренным requested_late_checkout — номер физически
+        занят весь день выезда. Новая бронь B, заезжающая 05-го обычным (не ранним)
+        заездом, должна блокироваться is_available_for_dates, а не проходить, как
+        было бы при проверке только по check_in/check_out без этих флагов.
+        """
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            late_checkout_enabled=True, late_checkout_mode='percent',
+        )
+        first_guest = self._guest('boundary1@test.local')
+        first = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': first_guest}],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+            'requested_late_checkout': True,
+        }, format='json')
+        self.assertEqual(first.status_code, 201, first.data)
+
+        second_guest = self._guest('boundary2@test.local')
+        second = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': second_guest}],
+            'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(second.status_code, 400, second.data)
+        self.assertIn('занята', str(second.data))
+
+    def test_new_normal_checkout_blocked_by_neighbors_approved_early_checkin(self):
+        """Зеркальный случай: бронь A заехала 05-го с одобренным requested_early_checkin —
+        новая бронь B не может выехать 05-го обычным (не поздним) выездом."""
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, '2026-08-01', '2026-08-10', 1000,
+            early_checkin_enabled=True, early_checkin_mode='percent',
+        )
+        first_guest = self._guest('boundary3@test.local')
+        first = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': first_guest}],
+            'check_in': '2026-08-05', 'check_out': '2026-08-08', 'guests_count': 1,
+            'requested_early_checkin': True,
+        }, format='json')
+        self.assertEqual(first.status_code, 201, first.data)
+
+        second_guest = self._guest('boundary4@test.local')
+        second = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id, 'guests': [{'guest_id': second_guest}],
+            'check_in': '2026-08-01', 'check_out': '2026-08-05', 'guests_count': 1,
+        }, format='json')
+        self.assertEqual(second.status_code, 400, second.data)
+        self.assertIn('занята', str(second.data))
 
 
 class AdditionalServicesBookingApiTests(APITestCase):
@@ -2055,7 +2131,7 @@ class BookingOccupancyApiTests(APITestCase):
         )
         booking = Booking.objects.create(
             unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
-            guests_count=1, is_manual=True, total_price=1000, status='confirmed', guest=guest,
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
 
@@ -2089,7 +2165,7 @@ class BookingOccupancyApiTests(APITestCase):
         )
         booking = Booking.objects.create(
             unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
-            guests_count=1, is_manual=True, total_price=1000, status='confirmed', guest=guest,
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
         )
         BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
         Payment.objects.create(
@@ -2154,6 +2230,44 @@ class BookingOccupancyApiTests(APITestCase):
         resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-02')
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertNotIn(other_unit.id, resp.data)
+
+    def test_checkout_day_occupied_and_flagged_with_approved_late_checkout(self):
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 2), check_out=date(2026, 8, 4),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+            requested_late_checkout=True,
+        )
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        unit1_days = resp.data[self.unit1.id]
+        # без исправления check_out ('2026-08-04') всегда был бы None ("уже свободно")
+        occupied = unit1_days['2026-08-04']
+        self.assertIsNotNone(occupied)
+        self.assertEqual(occupied['booking_id'], booking.id)
+        self.assertTrue(occupied['requested_late_checkout'])
+        self.assertFalse(occupied['requested_early_checkin'])
+        self.assertIsNone(unit1_days['2026-08-05'])  # день после — уже точно свободен
+
+    def test_day_before_checkin_stays_free_with_approved_early_checkin(self):
+        """requested_early_checkin не добавляет отдельного занятого дня — конфликт,
+        который он создаёт, приходится на сам check_in (и так уже занят как обычная
+        первая ночь), а не на день перед ним."""
+        booking = Booking.objects.create(
+            unit=self.unit1, check_in=date(2026, 8, 4), check_out=date(2026, 8, 6),
+            guests_count=1, is_manual=True, total_price=1000, status='confirmed',
+            requested_early_checkin=True,
+        )
+
+        resp = self.client.get('/api/v1/bookings/occupancy/?start_date=2026-08-01&end_date=2026-08-05')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        unit1_days = resp.data[self.unit1.id]
+        self.assertIsNone(unit1_days['2026-08-03'])  # день до заезда свободен
+
+        occupied = unit1_days['2026-08-04']
+        self.assertIsNotNone(occupied)  # check_in занят как обычно
+        self.assertEqual(occupied['booking_id'], booking.id)
+        self.assertTrue(occupied['requested_early_checkin'])
 
 
 class BookingNumberTests(APITestCase):
@@ -2631,15 +2745,6 @@ class GuestRegistrationStatusTests(APITestCase):
         self.assertEqual(status_data['guests_without_documents'], 1)
         self.assertFalse(status_data['ready_for_registration'])
 
-    def test_guest_data_matches_main_guest(self):
-        guest = Guest.objects.create(
-            created_by=self.owner, first_name='A', last_name='B', email='reg4@test.local', phone='+79990000000',
-        )
-        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
-
-        resp = self.client.get(f'/api/v1/bookings/{self.booking.id}/')
-        self.assertEqual(resp.data['guest_data'], resp.data['main_guest'])
-        self.assertEqual(resp.data['guest_data']['last_name'], 'B')
 
     def test_guests_need_reconciliation_true_when_not_ready(self):
         """Никого не завели — ready_for_registration=False → нужна сверка."""

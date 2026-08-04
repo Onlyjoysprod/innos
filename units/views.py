@@ -343,6 +343,12 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         from bookings.utils import get_early_late_checkin_options
         return Response(get_early_late_checkin_options(rate_plan, unit, check_in, check_out))
 
+    @extend_schema(
+        request=inline_serializer('UnitDuplicateRequest', {
+            'name': serializers.CharField(required=False),
+        }),
+        responses={201: UnitSerializer},
+    )
     @action(detail=True, methods=['post'])
     def duplicate(self, request, pk=None):
         """
@@ -372,12 +378,40 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         new_unit = Unit.objects.create(**data)
         return Response(UnitSerializer(new_unit, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['get'])
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('start_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+        ],
+        responses={200: OpenApiResponse(
+            description='{"YYYY-MM-DD": true/false} по датам [start_date, end_date) — свободен ли юнит '
+                         '(нет пересекающихся броней awaiting_payment/pending/confirmed/completed) на эту дату.',
+            response={
+                'type': 'object',
+                'additionalProperties': {'type': 'boolean'},
+            },
+        )},
+    )
+    # filter_backends=[] обязателен: UnitFilter (для GET /units/) уже определяет
+    # свои start_date/end_date с другой семантикой ("список доступных юнитов") —
+    # без сброса они неявно применяются и к этому detail-экшену через
+    # get_object()→filter_queryset(), и если ЭТОТ юнит занят в запрошенном
+    # диапазоне, filter_available выкидывает его из queryset ДО поиска по pk —
+    # 404 вместо ответа с occupied-картой.
+    @action(detail=True, methods=['get'], filter_backends=[])
     def availability(self, request, pk=None):
         """
         Получить доступность единицы на заданный период.
         Параметры: start_date, end_date (YYYY-MM-DD)
         Возвращает: { "2026-07-01": true, "2026-07-02": false, ... }
+
+        Занятость учитывает не только ночи [check_in, check_out), но и день
+        check_out, если у брони одобрен requested_late_checkout (синхронно
+        провалидированный при создании брони факт, а не "запрошено, ждёт
+        решения") — см. bookings.utils.is_available_for_dates, та же логика.
+        requested_early_checkin отдельного дня не добавляет — конфликт,
+        который он создаёт, приходится на сам check_in брони, а тот и так
+        уже покрыт обычным циклом по ночам ниже независимо от флага.
         """
         unit = self.get_object()
         start_date_str = request.query_params.get('start_date')
@@ -398,8 +432,11 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         bookings = Booking.objects.filter(
             unit=unit,
             status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
+            # check_out__gte (не __gt) — чтобы не потерять брони, задевающие
+            # диапазон только через граничный late-checkout день check_out,
+            # а не обычными ночами.
             check_in__lt=end_date,
-            check_out__gt=start_date
+            check_out__gte=start_date,
         )
 
         occupied_dates = set()
@@ -409,6 +446,8 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
                 if start_date <= day < end_date:
                     occupied_dates.add(day)
                 day += timedelta(days=1)
+            if booking.requested_late_checkout and start_date <= booking.check_out < end_date:
+                occupied_dates.add(booking.check_out)
 
         result = {}
         current = start_date

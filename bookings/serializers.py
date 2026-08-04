@@ -97,14 +97,6 @@ class BookingServiceSerializer(serializers.ModelSerializer):
 
 class BookingSerializer(serializers.ModelSerializer):
     """Сериализатор для бронирования"""
-    # SerializerMethodField, а не GuestSerializer(source='guest') — Booking.guest
-    # это старое прямое FK-поле на брони, которое ни виджет, ни owner-создание
-    # брони давно не заполняют (реальная связь — через booking_guests с
-    # is_main=True). source='guest' раньше всегда отдавал null. guest_data
-    # оставлен как отдельное поле (не убран) на случай, если фронт уже на него
-    # смотрит — но теперь отдаёт тот же результат, что и main_guest.
-    guest_data = serializers.SerializerMethodField()
-
     guests = BookingGuestInputSerializer(
         many=True, write_only=True, required=True,
         help_text='Список гостей. Первый — основной (обязателен guest_id). child_age — ребёнок, '
@@ -196,12 +188,12 @@ class BookingSerializer(serializers.ModelSerializer):
             'service_fee_paid_amount', 'owner_settlement_amount_at_cancellation', 'currency', 'guarantee_notice', 'widget',
             'channel_connection', 'channel_name',
             'booking_guests', 'booking_services',
-            'main_guest', 'guest_data', 'guest_registration_status', 'guests_need_reconciliation',
+            'main_guest', 'guest_registration_status', 'guests_need_reconciliation',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
             'id', 'booking_number', 'source', 'cancellation_reason', 'cancellation_comment',
-            'cancellation_requested_at', 'owner_settlement_amount_at_cancellation', 'main_guest', 'guest_data',
+            'cancellation_requested_at', 'owner_settlement_amount_at_cancellation', 'main_guest',
             'guest_registration_status', 'guests_need_reconciliation', 'widget', 'channel_connection', 'channel_name',
             'created_at', 'updated_at'
         ]
@@ -261,10 +253,6 @@ class BookingSerializer(serializers.ModelSerializer):
         if main:
             return GuestSerializer(main.guest).data
         return None
-
-    @extend_schema_field(GuestSerializer(allow_null=True))
-    def get_guest_data(self, obj):
-        return self.get_main_guest(obj)
 
     @extend_schema_field({'type': 'string', 'nullable': True})
     def get_channel_name(self, obj):

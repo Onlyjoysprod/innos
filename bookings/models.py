@@ -126,14 +126,6 @@ class Booking(models.Model):
         related_name='bookings',
         verbose_name='Бронируемая единица'
     )
-    guest = models.ForeignKey(
-        Guest,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name='bookings',
-        verbose_name='Гость'
-    )
     check_in = models.DateField(verbose_name='Дата заезда')
     check_out = models.DateField(verbose_name='Дата выезда')
     guests_count = models.PositiveIntegerField(default=1, verbose_name='Количество гостей')
@@ -442,9 +434,11 @@ class Booking(models.Model):
 class BookingGuest(models.Model):
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='booking_guests')
     guest = models.ForeignKey(
-        Guest, on_delete=models.CASCADE, null=True, blank=True, related_name='booking_guests',
+        Guest, on_delete=models.PROTECT, null=True, blank=True, related_name='booking_guests',
         help_text='Пусто — гость-ребёнок без своего профиля (только возраст, см. child_age); '
-                   'обязателен для основного гостя (is_main=True).'
+                   'обязателен для основного гостя (is_main=True). PROTECT — гостя, привязанного '
+                   'к брони, нельзя удалить из справочника (важно для истории/отчётности МВД), '
+                   'см. GuestViewSet.destroy.'
     )
     is_main = models.BooleanField(default=False, verbose_name='Основной гость')
     child_age = models.PositiveSmallIntegerField(
