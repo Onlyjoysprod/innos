@@ -24,6 +24,12 @@ class WidgetPublicConfigSerializer(serializers.Serializer):
     widget_type = serializers.CharField()
     name = serializers.CharField()
     theme = serializers.DictField()
+    search_button_text = serializers.CharField()
+    layout = serializers.CharField()
+    layout_breakpoint = serializers.IntegerField()
+    catalog_columns = serializers.IntegerField()
+    catalog_rows = serializers.IntegerField()
+    default_language = serializers.CharField()
 
 
 class WidgetSerializer(serializers.ModelSerializer):
@@ -36,6 +42,8 @@ class WidgetSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'widget_type', 'widget_key', 'is_active',
             'hotels', 'units', 'categories', 'theme', 'effective_theme', 'allowed_domains',
+            'search_button_text', 'layout', 'layout_breakpoint',
+            'catalog_columns', 'catalog_rows', 'default_language',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'widget_key', 'created_at', 'updated_at']
@@ -104,7 +112,9 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     служебных write-полей.
     """
     main_image = serializers.SerializerMethodField()
+    images = serializers.SerializerMethodField(help_text='Все фото единицы, is_main первым')
     media_count = serializers.SerializerMethodField()
+    category_name = serializers.SerializerMethodField()
     effective = serializers.SerializerMethodField()
     currency = serializers.SerializerMethodField(help_text='Валюта владельца — единая на весь аккаунт')
     price_for_period = serializers.SerializerMethodField(
@@ -141,9 +151,9 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
     class Meta:
         model = Unit
         fields = [
-            'id', 'hotel', 'category', 'name', 'description', 'adult_capacity', 'child_capacity', 'area', 'floor',
-            'effective', 'currency', 'main_image', 'media_count', 'price_for_period', 'services', 'checkin_options',
-            'service_fee_amount', 'guarantee_notice', 'child_pricing',
+            'id', 'hotel', 'category', 'category_name', 'name', 'description', 'adult_capacity', 'child_capacity',
+            'area', 'floor', 'effective', 'currency', 'main_image', 'images', 'media_count', 'price_for_period',
+            'services', 'checkin_options', 'service_fee_amount', 'guarantee_notice', 'child_pricing',
         ]
 
     def get_effective(self, obj) -> dict:
@@ -160,8 +170,15 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         first_image = uploads.filter(media_type='image').first()
         return absolute_media_url(first_image.file) if first_image and first_image.file else None
 
+    def get_images(self, obj) -> list[str]:
+        uploads = obj.get_effective_uploads().filter(media_type='image').order_by('-is_main')
+        return [absolute_media_url(upload.file) for upload in uploads if upload.file]
+
     def get_media_count(self, obj) -> int:
         return obj.get_effective_uploads().count()
+
+    def get_category_name(self, obj) -> str | None:
+        return obj.category.name if obj.category_id else None
 
     def _parse_dates(self):
         request = self.context.get('request')

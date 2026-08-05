@@ -432,18 +432,19 @@ class WidgetConfigCrudTests(APITestCase):
     def test_theme_rejects_invalid_hex_color(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/widget-configs/', data={
-            'name': 'Themed', 'theme': {'button_color': 'not-a-color'},
+            'name': 'Themed', 'theme': {'button': {'background_color': 'not-a-color'}},
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
     def test_theme_accepts_partial_override_and_merges_with_defaults(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/widget-configs/', data={
-            'name': 'Themed', 'theme': {'button_color': '#123456'},
+            'name': 'Themed', 'theme': {'button': {'background_color': '#123456'}},
         }, format='json')
         self.assertEqual(resp.status_code, 201, resp.data)
-        self.assertEqual(resp.data['effective_theme']['button_color'], '#123456')
-        self.assertEqual(resp.data['effective_theme']['border_radius'], 8)  # дефолт
+        self.assertEqual(resp.data['effective_theme']['button']['background_color'], '#123456')
+        self.assertEqual(resp.data['effective_theme']['button']['border_radius'], 8)  # дефолт
+        self.assertEqual(resp.data['effective_theme']['container']['border_radius'], 8)  # незатронутый раздел
 
 
 class WidgetPublicConfigTests(APITestCase):
@@ -451,15 +452,16 @@ class WidgetPublicConfigTests(APITestCase):
         self.trial = make_trial_tariff()
         self.owner = create_active_user('widget_public_config_owner', tariff=self.trial)
         self.widget = Widget.objects.create(
-            user=self.owner, name='Styled', widget_type='catalog', theme={'button_color': '#123456'},
+            user=self.owner, name='Styled', widget_type='catalog',
+            theme={'button': {'background_color': '#123456'}},
         )
 
     def test_public_config_returns_merged_theme(self):
         resp = self.client.get(f'/api/widget/{self.widget.widget_key}/config/')
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data['widget_type'], 'catalog')
-        self.assertEqual(resp.data['theme']['button_color'], '#123456')
-        self.assertEqual(resp.data['theme']['border_radius'], 8)
+        self.assertEqual(resp.data['theme']['button']['background_color'], '#123456')
+        self.assertEqual(resp.data['theme']['container']['border_radius'], 8)
 
 
 class WidgetScopeTests(APITestCase):
@@ -514,6 +516,14 @@ class WidgetScopeTests(APITestCase):
         hotels_resp = self.client.get(f'/api/widget/{widget.widget_key}/hotels/')
         names = {h['name'] for h in hotels_resp.data}
         self.assertEqual(names, {'Hotel A', 'Hotel B'})
+
+    def test_unit_category_name_reflects_assigned_category(self):
+        widget = Widget.objects.create(user=self.owner, name='Unscoped')
+        units_resp = self.client.get(f'/api/widget/{widget.widget_key}/units/')
+        results = units_resp.data['results'] if isinstance(units_resp.data, dict) else units_resp.data
+        by_id = {u['id']: u for u in results}
+        self.assertEqual(by_id[self.unit_a.id]['category_name'], 'Standard')
+        self.assertIsNone(by_id[self.unit_b.id]['category_name'])
 
 
 class WidgetCatalogTypeBookingTests(APITestCase):
@@ -636,3 +646,65 @@ class WidgetChildPricingVisibilityTests(APITestCase):
         resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/')
         results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
         self.assertEqual(results[0]['child_pricing'], {'enabled': False})
+
+
+class WidgetTypeSpecificFieldsNormalizationTests(APITestCase):
+    """Widget._normalize_type_specific_fields — параметры другого типа молча сбрасываются, не валидируются."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('widget_normalize_owner', tariff=self.trial)
+
+    def test_catalog_widget_resets_booking_only_fields(self):
+        widget = Widget.objects.create(
+            user=self.owner, name='Catalog', widget_type='catalog',
+            search_button_text='Кастомный текст', layout='vertical', layout_breakpoint=1024,
+        )
+        widget.refresh_from_db()
+        self.assertEqual(widget.search_button_text, 'Показать наличие')
+        self.assertEqual(widget.layout, 'horizontal')
+        self.assertEqual(widget.layout_breakpoint, 768)
+
+    def test_booking_widget_resets_catalog_only_fields(self):
+        widget = Widget.objects.create(
+            user=self.owner, name='Booking', widget_type='booking',
+            catalog_columns=6, catalog_rows=10,
+        )
+        widget.refresh_from_db()
+        self.assertEqual(widget.catalog_columns, 3)
+        self.assertEqual(widget.catalog_rows, 3)
+
+    def test_switching_type_resets_now_inapplicable_fields(self):
+        widget = Widget.objects.create(
+            user=self.owner, name='Switchable', widget_type='booking', layout='vertical',
+        )
+        widget.widget_type = 'catalog'
+        widget.catalog_columns = 5
+        widget.save()
+        widget.refresh_from_db()
+        self.assertEqual(widget.layout, 'horizontal')
+        self.assertEqual(widget.catalog_columns, 5)
+
+
+class WidgetLanguageTests(APITestCase):
+    """_get_widget активирует язык: ?lang= в приоритете, иначе widget.default_language."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('widget_lang_owner', tariff=self.trial)
+        self.widget = Widget.objects.create(user=self.owner, name='Lang', default_language='en')
+
+    def test_lang_query_param_overrides_default(self):
+        from django.utils import translation
+        self.client.get(f'/api/widget/{self.widget.widget_key}/config/?lang=ru')
+        self.assertEqual(translation.get_language(), 'ru')
+
+    def test_falls_back_to_widget_default_language(self):
+        from django.utils import translation
+        self.client.get(f'/api/widget/{self.widget.widget_key}/config/')
+        self.assertEqual(translation.get_language(), 'en')
+
+    def test_invalid_lang_param_falls_back_to_widget_default(self):
+        from django.utils import translation
+        self.client.get(f'/api/widget/{self.widget.widget_key}/config/?lang=xx')
+        self.assertEqual(translation.get_language(), 'en')

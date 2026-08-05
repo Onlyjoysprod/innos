@@ -8,13 +8,14 @@ widget_key конкретного виджета (widget.models.Widget) из URL
 
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.utils.translation import gettext_lazy as _
+from django.utils.translation import activate, gettext_lazy as _
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema
-from rest_framework import generics, status, viewsets
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import generics, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
@@ -59,6 +60,7 @@ class WidgetViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(user=resolve_owner_for_write(self.request))
 
+    @extend_schema(request=None, responses=WidgetSerializer)
     @action(detail=True, methods=['post'])
     def regenerate_key(self, request, pk=None):
         """Перевыпустить widget_key — старые встраивания с прежним ключом перестают работать."""
@@ -66,6 +68,11 @@ class WidgetViewSet(viewsets.ModelViewSet):
         widget.regenerate_key()
         return Response(self.get_serializer(widget).data)
 
+    @extend_schema(responses=inline_serializer('WidgetEmbedCode', {
+        'widget_key': serializers.CharField(),
+        'widget_type': serializers.CharField(),
+        'embed_code': serializers.CharField(),
+    }))
     @action(detail=True, methods=['get'])
     def embed_code(self, request, pk=None):
         """
@@ -105,6 +112,9 @@ def _check_widget_origin(widget, request):
 def _get_widget(widget_key, request):
     widget = get_object_or_404(Widget, widget_key=widget_key, is_active=True)
     _check_widget_origin(widget, request)
+    valid_languages = {code for code, _label in settings.LANGUAGES}
+    lang = request.query_params.get('lang')
+    activate(lang if lang in valid_languages else widget.default_language)
     return widget
 
 
@@ -128,6 +138,12 @@ class WidgetPublicConfigView(APIView):
             'widget_type': widget.widget_type,
             'name': widget.name,
             'theme': widget.get_effective_theme(),
+            'search_button_text': widget.search_button_text,
+            'layout': widget.layout,
+            'layout_breakpoint': widget.layout_breakpoint,
+            'catalog_columns': widget.catalog_columns,
+            'catalog_rows': widget.catalog_rows,
+            'default_language': widget.default_language,
         }
         return Response(WidgetPublicConfigSerializer(data).data)
 
@@ -181,6 +197,10 @@ class WidgetBookingCreateView(generics.CreateAPIView):
         context = super().get_serializer_context()
         context['widget'] = _get_widget(self.kwargs['widget_key'], self.request)
         return context
+
+    @extend_schema(responses=WidgetBookingResultSerializer)
+    def post(self, request, *args, **kwargs):
+        return self.create(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

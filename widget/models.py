@@ -2,7 +2,9 @@
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
@@ -38,6 +40,34 @@ class Widget(models.Model):
         help_text='Пусто — без ограничений. Поддерживает "*.example.com" для поддоменов.'
     )
 
+    LAYOUT_CHOICES = [
+        ('horizontal', 'Горизонтальный'),
+        ('vertical', 'Вертикальный'),
+    ]
+    search_button_text = models.CharField(max_length=50, blank=True, default='Показать наличие', verbose_name='Текст кнопки поиска')
+    layout = models.CharField(max_length=10, choices=LAYOUT_CHOICES, default='horizontal', verbose_name='Расположение')
+    layout_breakpoint = models.PositiveIntegerField(
+        default=768,
+        verbose_name='Ширина переключения на вертикальный вид (px)',
+        help_text='Актуально только при layout=horizontal — ширина экрана, ниже которой виджет '
+                   'автоматически переключается в вертикальный режим. Дефолт 768px (типичный '
+                   'планшетный брейкпоинт), но владелец может задать своё значение.'
+    )
+
+    catalog_columns = models.PositiveSmallIntegerField(
+        default=3, validators=[MinValueValidator(1), MaxValueValidator(6)],
+        verbose_name='Колонок в сетке каталога (1-6)',
+    )
+    catalog_rows = models.PositiveSmallIntegerField(
+        default=3, validators=[MinValueValidator(1), MaxValueValidator(10)],
+        verbose_name='Строк в сетке каталога (1-10)',
+    )
+
+    default_language = models.CharField(
+        max_length=5, choices=settings.LANGUAGES, default='ru', blank=True,
+        verbose_name='Язык виджета по умолчанию',
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -62,7 +92,18 @@ class Widget(models.Model):
     def save(self, *args, **kwargs):
         if not self.widget_key:
             self.widget_key = uuid.uuid4().hex
+        self._normalize_type_specific_fields()
         super().save(*args, **kwargs)
+
+    def _normalize_type_specific_fields(self):
+        """Параметры другого widget_type молча сбрасываются к дефолту, а не валидируются как ошибка."""
+        if self.widget_type == 'catalog':
+            self.search_button_text = self._meta.get_field('search_button_text').default
+            self.layout = self._meta.get_field('layout').default
+            self.layout_breakpoint = self._meta.get_field('layout_breakpoint').default
+        elif self.widget_type == 'booking':
+            self.catalog_columns = self._meta.get_field('catalog_columns').default
+            self.catalog_rows = self._meta.get_field('catalog_rows').default
 
     def regenerate_key(self):
         self.widget_key = uuid.uuid4().hex
@@ -70,7 +111,11 @@ class Widget(models.Model):
         return self.widget_key
 
     def get_effective_theme(self):
-        return {**DEFAULT_WIDGET_THEME, **(self.theme or {})}
+        theme = self.theme or {}
+        return {
+            section: {**defaults, **theme.get(section, {})}
+            for section, defaults in DEFAULT_WIDGET_THEME.items()
+        }
 
     def get_scoped_hotels_queryset(self):
         from hotels.models import Hotel
