@@ -1,5 +1,8 @@
 # payments/views.py
 
+from datetime import timedelta
+
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
@@ -14,6 +17,15 @@ from core.permissions import IsAccountOwner, get_effective_owner
 from .models import Payment, PaymentProvider
 from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
 from .filters_api import PaymentFilter
+
+# Гость мог в этот самый момент находиться на реальной странице оплаты
+# провайдера — синхронная гонка "владелец отменил service_fee / провайдер
+# тем временем подтвердил оплату" привела бы к списанию денег с гостя при
+# уже отменённой у нас брони. Ограничение только для service_fee — это
+# единственный вид платежа, где реально есть посторонний гость на стороне
+# провайдера прямо сейчас; created_at платежа за подписку/баланс отменяет
+# сам владелец, гонки с третьей стороной там нет.
+SERVICE_FEE_CANCEL_MIN_AGE = timedelta(hours=1)
 
 
 class CSVRenderer(BaseRenderer):
@@ -111,15 +123,48 @@ class PaymentViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
         """
-        Отменить незавершённый платёж (created/pending), например чтобы
-        оформить подписку на другой тариф вместо зависшего платежа.
+        Отменить незавершённый платёж (created/pending).
+
+        subscription — вручную через этот эндпоинт отменить нельзя вовсе:
+        зависший платёж за подписку отменяется автоматически при оформлении
+        нового тарифа (см. payments.services.create_subscription_payment) —
+        отдельный ручной шаг тут только путал бы, не давая ничего, чего
+        нельзя получить оформлением нужного тарифа напрямую.
+
+        service_fee — дополнительно запрещено отменять раньше
+        SERVICE_FEE_CANCEL_MIN_AGE с момента создания (см. её докстринг —
+        гонка с гостем на реальной странице оплаты). Отмена такого платежа
+        автоматически отменяет и связанную с ним awaiting_payment бронь
+        (apply_payment_status_update — та же логика, что и у отказа/неуспеха
+        оплаты, иначе бронь осталась бы висеть в этом статусе бесконечно).
         """
         payment = self.get_object()
         if payment.status not in ['created', 'pending']:
             raise ValidationError({'detail': _('Отменить можно только платёж в статусе created или pending')})
 
-        payment.status = 'canceled'
-        payment.save()
+        if payment.payment_type == 'subscription':
+            raise ValidationError({
+                'detail': _(
+                    'Платежи за подписку нельзя отменить вручную — оформите нужный тариф напрямую '
+                    '(POST /api/tariffs/{id}/subscribe/), зависший платёж отменится автоматически'
+                )
+            })
+
+        if payment.payment_type == 'service_fee':
+            age = timezone.now() - payment.created_at
+            if age < SERVICE_FEE_CANCEL_MIN_AGE:
+                remaining_minutes = int((SERVICE_FEE_CANCEL_MIN_AGE - age).total_seconds() // 60) + 1
+                raise ValidationError({
+                    'detail': _(
+                        'Гость мог только что начать оплату — отменить сервисный сбор можно не раньше '
+                        'чем через час после его создания (осталось: %(minutes)s мин.)'
+                    ) % {'minutes': remaining_minutes}
+                })
+            from .services import apply_payment_status_update
+            apply_payment_status_update(payment, 'canceled')
+        else:
+            payment.status = 'canceled'
+            payment.save()
         return Response(PaymentSerializer(payment).data)
 
     @extend_schema(request=None, responses={200: PaymentSerializer})

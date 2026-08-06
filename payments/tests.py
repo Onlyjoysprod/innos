@@ -83,6 +83,83 @@ class PaymentCancelTests(APITestCase):
         self.assertEqual(resp.status_code, 400)
 
 
+class PaymentCancelServiceFeeAndSubscriptionTests(APITestCase):
+    """
+    PaymentViewSet.cancel — специальные правила поверх общей created/pending
+    проверки: service_fee (часовой cooldown + авто-отмена awaiting_payment
+    брони) и subscription (нельзя вручную вовсе — см.
+    accounts.tests.SubscribeApiTests.test_subscribe_different_tariff_auto_cancels_pending_payment,
+    там она отменяется автоматически при оформлении нового тарифа).
+    """
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from hotels.models import Hotel
+        from units.models import Unit
+        from bookings.models import Booking, Guest, BookingGuest
+        from accounts.testing_utils import make_rate_plan_with_price
+
+        self.timedelta = timedelta
+        self.timezone = timezone
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('cancel_fee_owner', tariff=self.trial)
+        hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
+        self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_cancel_fee_provider__',
+            defaults=dict(name='Cancel Fee Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='')
+        )
+        self.booking = Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan, check_in='2026-09-01', check_out='2026-09-03',
+            guests_count=1, total_price=1000, status='awaiting_payment',
+        )
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='A', last_name='B',
+            email='cancel_fee@test.local', phone='+79990000000',
+        )
+        BookingGuest.objects.create(booking=self.booking, guest=guest, is_main=True)
+        self.payment = Payment.objects.create(
+            user=self.owner, booking=self.booking, provider=self.provider,
+            amount=400, payment_type='service_fee', status='pending',
+            external_id='ext_cancel_fee_1', customer_email='cancel_fee@test.local',
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_cannot_cancel_service_fee_payment_within_first_hour(self):
+        resp = self.client.post(f'/api/v1/payments/{self.payment.id}/cancel/')
+        self.assertEqual(resp.status_code, 400)
+        self.payment.refresh_from_db()
+        self.booking.refresh_from_db()
+        self.assertEqual(self.payment.status, 'pending')
+        self.assertEqual(self.booking.status, 'awaiting_payment')
+
+    def test_can_cancel_service_fee_payment_after_an_hour_and_booking_gets_canceled(self):
+        self.payment.created_at = self.timezone.now() - self.timedelta(hours=1, minutes=1)
+        self.payment.save(update_fields=['created_at'])
+
+        resp = self.client.post(f'/api/v1/payments/{self.payment.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.payment.refresh_from_db()
+        self.booking.refresh_from_db()
+        self.assertEqual(self.payment.status, 'canceled')
+        self.assertEqual(self.booking.status, 'canceled')
+        self.assertEqual(self.booking.cancellation_reason, 'payment_failed')
+
+    def test_cannot_manually_cancel_subscription_payment(self):
+        sub_payment = Payment.objects.create(
+            user=self.owner, provider=self.provider, amount=500,
+            payment_type='subscription', status='pending', customer_email=self.owner.email,
+        )
+        resp = self.client.post(f'/api/v1/payments/{sub_payment.id}/cancel/')
+        self.assertEqual(resp.status_code, 400)
+        sub_payment.refresh_from_db()
+        self.assertEqual(sub_payment.status, 'pending')
+
+
 class BalanceTopUpTests(APITestCase):
     """Регресс: пополнение баланса раньше начислялось дважды (см. Transaction.save())."""
 

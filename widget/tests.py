@@ -156,6 +156,127 @@ class WidgetBookingFlowTests(APITestCase):
         })
         self.assertEqual(resp.status_code, 400)
 
+    def _widget_rate_plan(self):
+        from rateplans.models import RatePlan
+        return RatePlan.objects.filter(rate_plan_units__unit=self.unit).first()
+
+    def test_create_booking_with_requested_early_checkin_adds_fee_and_flag(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan = self._widget_rate_plan()
+        plan.early_checkin_enabled = True
+        plan.early_checkin_mode = 'fixed'
+        plan.early_checkin_fixed_amount = Decimal('200')
+        plan.save()
+        rpu = RatePlanUnit.objects.get(rate_plan=plan, unit=self.unit)
+        set_restriction(rpu, self.check_in, self.check_in, early_checkin_allowed=True)
+
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'early@test.local', 'phone': '+79990000010',
+            'requested_early_checkin': True,
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertTrue(resp.data['requested_early_checkin'])
+        self.assertEqual(resp.data['early_checkin_fee'], '200.00')
+        self.assertEqual(resp.data['total_price'], '3200.00')  # 3000 проживание + 200 доплата
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertTrue(booking.requested_early_checkin)
+        self.assertEqual(booking.early_checkin_fee, Decimal('200'))
+        self.assertEqual(booking.total_price, Decimal('3200'))
+
+    def test_create_booking_with_requested_early_checkin_rejected_when_not_allowed(self):
+        """early_checkin_enabled=False у тарифа (дефолт в setUp) — запрос отклоняется."""
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'early_reject@test.local', 'phone': '+79990000011',
+            'requested_early_checkin': True,
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_early_checkin', resp.data)
+
+    def test_create_booking_hourly_early_checkin_requires_hours(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan = self._widget_rate_plan()
+        plan.early_checkin_enabled = True
+        plan.early_checkin_mode = 'hourly'
+        plan.save()
+        rpu = RatePlanUnit.objects.get(rate_plan=plan, unit=self.unit)
+        set_restriction(rpu, self.check_in, self.check_in, early_checkin_allowed=True)
+
+        missing_hours = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'early_hourly@test.local', 'phone': '+79990000012',
+            'requested_early_checkin': True,
+        })
+        self.assertEqual(missing_hours.status_code, 400)
+        self.assertIn('early_checkin_hours', missing_hours.data)
+
+        with_hours = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'early_hourly2@test.local', 'phone': '+79990000013',
+            'requested_early_checkin': True,
+            'early_checkin_hours': 3,
+        })
+        self.assertEqual(with_hours.status_code, 201, with_hours.data)
+        self.assertEqual(with_hours.data['early_checkin_hours'], 3)
+
+    def test_create_booking_with_requested_late_checkout_adds_fee_and_flag(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan = self._widget_rate_plan()
+        plan.late_checkout_enabled = True
+        plan.late_checkout_mode = 'fixed'
+        plan.late_checkout_fixed_amount = Decimal('150')
+        plan.save()
+        rpu = RatePlanUnit.objects.get(rate_plan=plan, unit=self.unit)
+        last_night = self.check_out - timedelta(days=1)
+        set_restriction(rpu, last_night, last_night, late_checkout_allowed=True)
+
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'late@test.local', 'phone': '+79990000014',
+            'requested_late_checkout': True,
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertTrue(resp.data['requested_late_checkout'])
+        self.assertEqual(resp.data['late_checkout_fee'], '150.00')
+        self.assertEqual(resp.data['total_price'], '3150.00')  # 3000 проживание + 150 доплата
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertTrue(booking.requested_late_checkout)
+        self.assertEqual(booking.late_checkout_fee, Decimal('150'))
+
+    def test_create_booking_with_requested_late_checkout_rejected_when_not_allowed(self):
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 2,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'late_reject@test.local', 'phone': '+79990000015',
+            'requested_late_checkout': True,
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('requested_late_checkout', resp.data)
+
     def _create_booking(self):
         resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
             'unit': self.unit.id,
@@ -245,6 +366,534 @@ class WidgetBookingFlowTests(APITestCase):
         )
         self.assertEqual(resp.status_code, 400)
 
+    def _init_service_fee_payment(self):
+        """Бронь с настроенным сбором + инициированный платёж (created/pending, есть payment_url)."""
+        self._set_owner_service_fee_commission()
+        booking_id, token = self._create_booking()
+        pay_resp = self.client.post(
+            f'/api/widget/{self.widget.widget_key}/bookings/{booking_id}/pay/?token={token}',
+        )
+        self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
+        return Booking.objects.get(id=booking_id), pay_resp.data
+
+    def test_test_payment_page_get_shows_pay_form(self):
+        """
+        GET страницы-эмулятора (payments.views_public.TestPaymentPageView) —
+        та самая payment_url, которую фронт открывает через window.open (см.
+        docstring WidgetBookingPayRequestSerializer: страница не встраивается
+        во фрейм и никуда не редиректит, только показывает сумму/кнопки).
+        """
+        _booking, payment_data = self._init_service_fee_payment()
+        resp = self.client.get(payment_data['payment_url'])
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '300')  # сумма сбора (10% от 3000)
+        self.assertContains(resp, 'Оплатить')
+
+    def test_test_payment_page_pay_action_marks_paid_and_advances_booking(self):
+        """Нажатие «Оплатить» на странице-эмуляторе — тот же эффект, что и у настоящего вебхука."""
+        booking, payment_data = self._init_service_fee_payment()
+        resp = self.client.post(payment_data['payment_url'], data={'action': 'pay'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Оплачено')
+
+        from payments.models import Payment
+        payment = Payment.objects.get(id=payment_data['id'])
+        booking.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+        self.assertIsNotNone(payment.paid_at)
+        self.assertEqual(booking.status, 'pending')  # сбор — не оплата проживания, см. Payment._process_booking_service_fee
+
+    def test_test_payment_page_decline_action_marks_failed_and_cancels_booking(self):
+        """
+        Кнопка «Ошибка при оплате» — эмуляция отказа гостя/банка, эквивалент
+        вебхука со status=failed: бронь освобождается сразу (см.
+        payments.services.apply_payment_status_update), не дожидаясь TTL.
+        """
+        booking, payment_data = self._init_service_fee_payment()
+        resp = self.client.post(payment_data['payment_url'], data={'action': 'decline'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Оплата недоступна')
+
+        from payments.models import Payment
+        payment = Payment.objects.get(id=payment_data['id'])
+        booking.refresh_from_db()
+        self.assertEqual(payment.status, 'failed')
+        self.assertEqual(booking.status, 'canceled')
+
+    def test_test_payment_page_repeat_post_after_paid_is_idempotent(self):
+        """Повторный POST (двойной клик) на уже оплаченном платеже не переобрабатывает его повторно."""
+        _booking, payment_data = self._init_service_fee_payment()
+        self.client.post(payment_data['payment_url'], data={'action': 'pay'})
+
+        from payments.models import Payment
+        payment = Payment.objects.get(id=payment_data['id'])
+        paid_at_first = payment.paid_at
+
+        resp = self.client.post(payment_data['payment_url'], data={'action': 'decline'})
+        self.assertEqual(resp.status_code, 200)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')  # decline после paid не откатывает статус
+        self.assertEqual(payment.paid_at, paid_at_first)
+
+    def test_test_payment_page_unknown_external_id_404(self):
+        resp = self.client.get('/payments/test-pay/does-not-exist/')
+        self.assertEqual(resp.status_code, 404)
+
+
+class WidgetAvailabilityTests(APITestCase):
+    """GET /api/widget/{widget_key}/availability/ — календарь занятости для виджета (bookings.utils.get_unavailable_calendar_dates)."""
+
+    def setUp(self):
+        cache.clear()
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('availability_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.owner, name='Availability Hotel', address='A', city='C', country='C', is_active=True
+        )
+        self.category = UnitCategory.objects.create(hotel=self.hotel, name='Standard')
+        self.unit_a = Unit.objects.create(
+            hotel=self.hotel, category=self.category, name='Room A', adult_capacity=2, is_active=True
+        )
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='Room B', adult_capacity=2, is_active=True)
+        self.widget = Widget.objects.create(user=self.owner, name='Availability Widget')
+        self.range_start = date.today() + timedelta(days=30)
+        self.range_end = self.range_start + timedelta(days=9)  # 10-дневное окно
+        # Оба юнита продаются (booking_engine) на весь диапазон запроса.
+        make_rate_plan_with_price(
+            self.owner, self.unit_a, self.range_start, self.range_end, 1000, available_booking_engine=True,
+        )
+        make_rate_plan_with_price(
+            self.owner, self.unit_b, self.range_start, self.range_end, 1200, available_booking_engine=True,
+        )
+
+    def _get_availability(self, **extra_params):
+        params = {'date_from': str(self.range_start), 'date_to': str(self.range_end)}
+        params.update(extra_params)
+        query = '&'.join(f'{k}={v}' for k, v in params.items())
+        return self.client.get(f'/api/widget/{self.widget.widget_key}/availability/?{query}')
+
+    def _rate_plan_for(self, unit):
+        from rateplans.models import RatePlan
+        return RatePlan.objects.filter(rate_plan_units__unit=unit).first()
+
+    def test_all_free_returns_empty_unavailable_dates(self):
+        resp = self._get_availability()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['unavailable_dates'], [])
+
+    def test_date_occupied_on_all_units_is_unavailable(self):
+        """Обе единицы заняты на одну и ту же ночь — эта дата в unavailable_dates."""
+        night = self.range_start + timedelta(days=2)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=night, check_out=night + timedelta(days=1),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+        )
+        Booking.objects.create(
+            unit=self.unit_b, rate_plan=self._rate_plan_for(self.unit_b),
+            check_in=night, check_out=night + timedelta(days=1),
+            guests_count=1, total_price=1200, source='widget', status='pending',
+        )
+        resp = self._get_availability()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['unavailable_dates'], [str(night)])
+
+    def test_date_occupied_on_one_unit_still_available_via_other(self):
+        """Занята только одна единица из двух в области виджета — дата всё ещё доступна в целом."""
+        night = self.range_start + timedelta(days=2)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=night, check_out=night + timedelta(days=1),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+        )
+        resp = self._get_availability()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['unavailable_dates'], [])
+
+        # Но если сузить область до занятого юнита — дата пропадает из доступных.
+        scoped_resp = self._get_availability(unit_id=self.unit_a.id)
+        self.assertEqual(scoped_resp.data['unavailable_dates'], [str(night)])
+
+    def test_date_without_any_price_is_unavailable(self):
+        """Ни у одного юнита нет цены на последний день диапазона — недоступен независимо от занятости."""
+        from rateplans.models import RatePlanUnit, RatePlanPeriod
+        for unit in (self.unit_a, self.unit_b):
+            rpu = RatePlanUnit.objects.get(unit=unit)
+            RatePlanPeriod.objects.filter(rate_plan_unit=rpu).update(end_date=self.range_end - timedelta(days=1))
+
+        resp = self._get_availability()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['unavailable_dates'], [str(self.range_end)])
+
+    def test_sales_closed_makes_date_unavailable_for_that_unit(self):
+        from rateplans.models import RatePlan, RatePlanUnit, set_restriction
+        night = self.range_start + timedelta(days=5)
+        for unit in (self.unit_a, self.unit_b):
+            plan = RatePlan.objects.filter(rate_plan_units__unit=unit).first()
+            rpu = RatePlanUnit.objects.get(rate_plan=plan, unit=unit)
+            set_restriction(rpu, night, night, sales_closed=True)
+
+        resp = self._get_availability()
+        self.assertEqual(resp.data['unavailable_dates'], [str(night)])
+
+    def test_scope_by_hotel_id_and_category_id(self):
+        other_hotel = Hotel.objects.create(
+            user=self.owner, name='Other Hotel', address='A', city='C', country='C', is_active=True
+        )
+        other_unit = Unit.objects.create(hotel=other_hotel, name='Other Room', adult_capacity=2, is_active=True)
+        make_rate_plan_with_price(
+            self.owner, other_unit, self.range_start, self.range_end, 900, available_booking_engine=True,
+        )
+        night = self.range_start + timedelta(days=1)
+        Booking.objects.create(
+            unit=other_unit, rate_plan=self._rate_plan_for(other_unit),
+            check_in=night, check_out=night + timedelta(days=1),
+            guests_count=1, total_price=900, source='widget', status='pending',
+        )
+        # Виджет без ограничения по scope видит и other_hotel — единственный
+        # занятый юнит там не блокирует дату (unit_a/unit_b всё ещё свободны).
+        resp = self._get_availability()
+        self.assertEqual(resp.data['unavailable_dates'], [])
+
+        # Сузили до other_hotel — теперь единственный юнит в scope занят на эту ночь.
+        scoped = self._get_availability(hotel_id=other_hotel.id)
+        self.assertEqual(scoped.data['unavailable_dates'], [str(night)])
+
+        # category_id сужает до unit_a (единственная единица с категорией).
+        category_scoped = self._get_availability(category_id=self.category.id)
+        self.assertEqual(category_scoped.data['unavailable_dates'], [])
+
+    def test_empty_scope_marks_whole_range_unavailable(self):
+        resp = self._get_availability(hotel_id=999999)
+        self.assertEqual(resp.status_code, 200)
+        expected = [
+            str(self.range_start + timedelta(days=i))
+            for i in range((self.range_end - self.range_start).days + 1)
+        ]
+        self.assertEqual(resp.data['unavailable_dates'], expected)
+
+    def test_missing_params_400(self):
+        resp = self.client.get(f'/api/widget/{self.widget.widget_key}/availability/?date_from={self.range_start}')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_date_from_after_date_to_400(self):
+        resp = self._get_availability(date_from=str(self.range_end), date_to=str(self.range_start))
+        self.assertEqual(resp.status_code, 400)
+
+    def test_range_too_large_400(self):
+        resp = self._get_availability(date_to=str(self.range_start + timedelta(days=400)))
+        self.assertEqual(resp.status_code, 400)
+
+    def test_invalid_date_format_400(self):
+        resp = self._get_availability(date_from='30-08-2026')
+        self.assertEqual(resp.status_code, 400)
+
+    # --- mode=checkout ---
+
+    def test_checkout_mode_requires_check_in(self):
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={self.range_start}&date_to={self.range_end}&mode=checkout'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_invalid_mode_400(self):
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={self.range_start}&date_to={self.range_end}&mode=bogus'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_early_checkin_param_rejected_for_checkout_mode(self):
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={self.range_start}&date_to={self.range_end}'
+            f'&mode=checkout&check_in={self.range_start}&early_checkin=true'
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_late_checkout_param_rejected_for_checkin_mode(self):
+        resp = self._get_availability(late_checkout='true')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_checkout_mode_allows_checkout_on_neighbors_checkin_day(self):
+        """
+        Баг из промпта фронта: ночь check_in свободна, на следующий день
+        заезжает другая бронь (обычная пересменка, без раннего заезда) —
+        выехать в этот день можно (mode=checkout), хотя как ДАТА ЗАЕЗДА
+        (mode=checkin) этот день недоступен.
+        """
+        my_check_in = self.range_start + timedelta(days=2)
+        neighbor_check_in = my_check_in + timedelta(days=1)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=neighbor_check_in, check_out=neighbor_check_in + timedelta(days=2),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+        )
+
+        # Как дата заезда (mode=checkin) день соседского заезда недоступен.
+        checkin_resp = self._get_availability(unit_id=self.unit_a.id)
+        self.assertIn(str(neighbor_check_in), checkin_resp.data['unavailable_dates'])
+
+        checkout_resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={my_check_in}&date_to={self.range_end}'
+            f'&mode=checkout&check_in={my_check_in}&unit_id={self.unit_a.id}'
+        )
+        self.assertEqual(checkout_resp.status_code, 200)
+        unavailable = set(checkout_resp.data['unavailable_dates'])
+        self.assertNotIn(str(neighbor_check_in), unavailable)  # выехать в день соседского заезда — ОК
+        self.assertIn(str(neighbor_check_in + timedelta(days=1)), unavailable)  # остаться ещё на ночь — нет
+
+    def test_checkout_blocked_when_neighbor_has_requested_early_checkin(self):
+        my_check_in = self.range_start + timedelta(days=2)
+        neighbor_check_in = my_check_in + timedelta(days=1)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=neighbor_check_in, check_out=neighbor_check_in + timedelta(days=2),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+            requested_early_checkin=True,
+        )
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={my_check_in}&date_to={self.range_end}'
+            f'&mode=checkout&check_in={my_check_in}&unit_id={self.unit_a.id}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(str(neighbor_check_in), resp.data['unavailable_dates'])
+
+    def test_gap_between_bookings_respects_late_checkout_and_early_checkin_flags(self):
+        """
+        Прямая проверка пользовательского сценария: бронь А выезжает
+        departure_day, бронь Б заезжает на следующий день (arrival_day) —
+        БЕЗ каких-либо ?early_checkin/?late_checkout ФИЛЬТРОВ в запросе (это
+        базовая занятость: requested_late_checkout добавляет А лишний
+        занятый день — get_occupied_dates_by_unit; requested_early_checkin у
+        Б создаёт конфликт на стыке — get_early_checkin_conflict_dates_by_unit,
+        используется get_unavailable_checkout_dates безусловно).
+
+        - Ни у А, ни у Б флагов нет — departure_day доступен как ЗАЕЗД
+          (mode=checkin), arrival_day доступен как ВЫЕЗД для брони,
+          заехавшей в departure_day (mode=checkout) — обычная пересменка.
+        - У А появляется requested_late_checkout — departure_day уже
+          недоступен как заезд (номер физически ещё занят).
+        - У Б появляется requested_early_checkin — arrival_day уже
+          недоступен как выезд для соседней брони (номер нужен раньше).
+        """
+        departure_day = self.range_start + timedelta(days=3)  # A.check_out
+        arrival_day = departure_day + timedelta(days=1)  # B.check_in
+        rate_plan = self._rate_plan_for(self.unit_a)
+        booking_a = Booking.objects.create(
+            unit=self.unit_a, rate_plan=rate_plan,
+            check_in=departure_day - timedelta(days=2), check_out=departure_day,
+            guests_count=1, total_price=2000, source='widget', status='pending',
+        )
+        booking_b = Booking.objects.create(
+            unit=self.unit_a, rate_plan=rate_plan,
+            check_in=arrival_day, check_out=arrival_day + timedelta(days=2),
+            guests_count=1, total_price=2000, source='widget', status='pending',
+        )
+
+        def checkout_availability():
+            resp = self.client.get(
+                f'/api/widget/{self.widget.widget_key}/availability/'
+                f'?date_from={arrival_day}&date_to={self.range_end}'
+                f'&mode=checkout&check_in={departure_day}&unit_id={self.unit_a.id}'
+            )
+            self.assertEqual(resp.status_code, 200)
+            return resp.data['unavailable_dates']
+
+        # Базовый случай — оба без флагов: пересменка в обе стороны свободна.
+        checkin_resp = self._get_availability(unit_id=self.unit_a.id)
+        self.assertNotIn(str(departure_day), checkin_resp.data['unavailable_dates'])
+        self.assertNotIn(str(arrival_day), checkout_availability())
+
+        # А получает поздний выезд — departure_day больше не годится как заезд.
+        booking_a.requested_late_checkout = True
+        booking_a.save(update_fields=['requested_late_checkout'])
+        checkin_resp2 = self._get_availability(unit_id=self.unit_a.id)
+        self.assertIn(str(departure_day), checkin_resp2.data['unavailable_dates'])
+        booking_a.requested_late_checkout = False
+        booking_a.save(update_fields=['requested_late_checkout'])
+
+        # Б получает ранний заезд — arrival_day больше не годится как выезд соседа.
+        booking_b.requested_early_checkin = True
+        booking_b.save(update_fields=['requested_early_checkin'])
+        self.assertIn(str(arrival_day), checkout_availability())
+
+    def test_early_checkin_filter_narrows_checkin_availability(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.early_checkin_enabled = True
+        plan_a.save()
+        rpu_a = RatePlanUnit.objects.get(rate_plan=plan_a, unit=self.unit_a)
+        allowed_day = self.range_start + timedelta(days=3)
+        set_restriction(rpu_a, allowed_day, allowed_day, early_checkin_allowed=True)
+
+        resp = self._get_availability(early_checkin='true')
+        self.assertEqual(resp.status_code, 200)
+        unavailable = set(resp.data['unavailable_dates'])
+        for i in range((self.range_end - self.range_start).days + 1):
+            d = self.range_start + timedelta(days=i)
+            if d == allowed_day:
+                self.assertNotIn(str(d), unavailable)
+            else:
+                self.assertIn(str(d), unavailable)
+
+    def test_early_checkin_filter_excludes_dates_with_departure_conflict(self):
+        """
+        availability/?mode=checkin&early_checkin=true раньше проверял только
+        RatePlanRestriction.early_checkin_allowed, не учитывая, что в этот же
+        день на юните уже выезжает другая бронь — is_early_checkin_allowed
+        (и, соответственно, WidgetUnit.checkin_options/units/?early_checkin=
+        true) всегда блокирует ранний заезд в такой день, независимо от
+        requested_late_checkout у выезжающей брони. Календарь должен теперь
+        совпадать с этими двумя эндпоинтами.
+        """
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.early_checkin_enabled = True
+        plan_a.save()
+        rpu_a = RatePlanUnit.objects.get(rate_plan=plan_a, unit=self.unit_a)
+        conflict_day = self.range_start + timedelta(days=4)
+        set_restriction(rpu_a, conflict_day, conflict_day, early_checkin_allowed=True)
+
+        # Обычный выезд (без requested_late_checkout) на unit_a именно в
+        # conflict_day — этого достаточно, чтобы заблокировать ранний заезд
+        # новой брони на unit_a в этот день (см. is_early_checkin_allowed).
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=plan_a,
+            check_in=conflict_day - timedelta(days=2), check_out=conflict_day,
+            guests_count=1, total_price=2000, source='widget', status='pending',
+        )
+
+        resp = self._get_availability(early_checkin='true')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(str(conflict_day), resp.data['unavailable_dates'])
+
+    def test_late_checkout_filter_narrows_checkout_availability(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.late_checkout_enabled = True
+        plan_a.save()
+        rpu_a = RatePlanUnit.objects.get(rate_plan=plan_a, unit=self.unit_a)
+        my_check_in = self.range_start
+        last_night_allowed = self.range_start + timedelta(days=2)
+        set_restriction(rpu_a, last_night_allowed, last_night_allowed, late_checkout_allowed=True)
+
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={my_check_in + timedelta(days=1)}&date_to={self.range_end}'
+            f'&mode=checkout&check_in={my_check_in}&late_checkout=true&unit_id={self.unit_a.id}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        unavailable = set(resp.data['unavailable_dates'])
+        allowed_checkout = last_night_allowed + timedelta(days=1)
+        self.assertNotIn(str(allowed_checkout), unavailable)
+        self.assertIn(str(allowed_checkout + timedelta(days=1)), unavailable)
+
+    def test_late_checkout_filter_excludes_dates_with_arrival_conflict(self):
+        """
+        Зеркало test_early_checkin_filter_excludes_dates_with_departure_conflict:
+        availability/?mode=checkout&late_checkout=true проверял только
+        RatePlanRestriction.late_checkout_allowed, не учитывая, что в саму
+        дату выезда на юните уже заезжает другая бронь — is_late_checkout_allowed
+        блокирует поздний выезд в такой день независимо от requested_early_checkin
+        у заезжающей брони (обычный, не поздний, выезд в этот день при этом
+        остаётся допустим — обычная пересменка).
+        """
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.late_checkout_enabled = True
+        plan_a.save()
+        rpu_a = RatePlanUnit.objects.get(rate_plan=plan_a, unit=self.unit_a)
+        my_check_in = self.range_start
+        last_night_allowed = self.range_start + timedelta(days=2)
+        set_restriction(rpu_a, last_night_allowed, last_night_allowed, late_checkout_allowed=True)
+        conflict_checkout = last_night_allowed + timedelta(days=1)
+
+        # Другая бронь заезжает именно в conflict_checkout (обычный заезд,
+        # без requested_early_checkin) — обычный выезд в этот день допустим
+        # (пересменка), но ПОЗДНИЙ выезд — нет (is_late_checkout_allowed).
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=plan_a,
+            check_in=conflict_checkout, check_out=conflict_checkout + timedelta(days=2),
+            guests_count=1, total_price=2000, source='widget', status='pending',
+        )
+
+        base_url = (
+            f'/api/widget/{self.widget.widget_key}/availability/'
+            f'?date_from={my_check_in + timedelta(days=1)}&date_to={self.range_end}'
+            f'&mode=checkout&check_in={my_check_in}&unit_id={self.unit_a.id}'
+        )
+
+        # Без late_checkout=true — обычный выезд в этот день ещё доступен.
+        plain_resp = self.client.get(base_url)
+        self.assertEqual(plain_resp.status_code, 200)
+        self.assertNotIn(str(conflict_checkout), plain_resp.data['unavailable_dates'])
+
+        # С late_checkout=true — этот день уже недоступен из-за заезда соседа.
+        late_resp = self.client.get(base_url + '&late_checkout=true')
+        self.assertEqual(late_resp.status_code, 200)
+        self.assertIn(str(conflict_checkout), late_resp.data['unavailable_dates'])
+
+    def test_config_reports_early_late_checkin_availability(self):
+        resp = self.client.get(f'/api/widget/{self.widget.widget_key}/config/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data['early_checkin_available'])
+        self.assertFalse(resp.data['late_checkout_available'])
+
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.early_checkin_enabled = True
+        plan_a.save()
+
+        resp2 = self.client.get(f'/api/widget/{self.widget.widget_key}/config/')
+        self.assertEqual(resp2.status_code, 200)
+        self.assertTrue(resp2.data['early_checkin_available'])
+        self.assertFalse(resp2.data['late_checkout_available'])
+
+    def _get_units(self, **extra_params):
+        params = {'start_date': str(self.range_start), 'end_date': str(self.range_start + timedelta(days=2))}
+        params.update(extra_params)
+        query = '&'.join(f'{k}={v}' for k, v in params.items())
+        resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/?{query}')
+        return resp, (resp.data['results'] if isinstance(resp.data, dict) else resp.data)
+
+    def test_units_list_early_checkin_filter_narrows_to_units_supporting_it(self):
+        """WidgetUnitFilter.early_checkin — сужает список юнитов, а не только подсказывает (checkin_options)."""
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_a = self._rate_plan_for(self.unit_a)
+        plan_a.early_checkin_enabled = True
+        plan_a.save()
+        rpu_a = RatePlanUnit.objects.get(rate_plan=plan_a, unit=self.unit_a)
+        set_restriction(rpu_a, self.range_start, self.range_start, early_checkin_allowed=True)
+
+        resp, results = self._get_units(early_checkin='true')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({u['id'] for u in results}, {self.unit_a.id})
+
+        # Без флага — оба юнита области виджета видны как обычно.
+        _resp, all_results = self._get_units()
+        self.assertEqual({u['id'] for u in all_results}, {self.unit_a.id, self.unit_b.id})
+
+    def test_units_list_late_checkout_filter_narrows_to_units_supporting_it(self):
+        from rateplans.models import RatePlanUnit, set_restriction
+        plan_b = self._rate_plan_for(self.unit_b)
+        plan_b.late_checkout_enabled = True
+        plan_b.save()
+        rpu_b = RatePlanUnit.objects.get(rate_plan=plan_b, unit=self.unit_b)
+        end_date = self.range_start + timedelta(days=2)
+        last_night = end_date - timedelta(days=1)
+        set_restriction(rpu_b, last_night, last_night, late_checkout_allowed=True)
+
+        resp, results = self._get_units(late_checkout='true')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({u['id'] for u in results}, {self.unit_b.id})
+
+    def test_units_list_early_checkin_filter_requires_start_and_end_date(self):
+        resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/?early_checkin=true')
+        self.assertEqual(resp.status_code, 400)
+
 
 class WidgetServicesTests(APITestCase):
     def setUp(self):
@@ -316,6 +965,33 @@ class WidgetServicesTests(APITestCase):
         self.assertEqual(spa_bs.quantity, 3)
         self.assertEqual(spa_bs.price_at_booking, 500)
 
+    def test_booking_with_category_only_service_is_accepted(self):
+        """
+        Услуга подключена только к КАТЕГОРИИ юнита (не напрямую к юниту,
+        через новый CategoryService) — всё равно доступна как доп. опция
+        при бронировании через виджет, см. services.utils.get_effective_unit_services.
+        """
+        from services.models import Service
+        from units.models import UnitCategory, CategoryService
+        category = UnitCategory.objects.create(hotel=self.hotel, name='Standard')
+        self.unit.category = category
+        self.unit.save(update_fields=['category'])
+        breakfast = Service.objects.create(user=self.owner, name='Завтрак', price=300)
+        CategoryService.objects.create(category=category, service=breakfast, is_available=True)
+
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id,
+            'check_in': str(self.check_in),
+            'check_out': str(self.check_out),
+            'guests_count': 1,
+            'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'category_service@test.local', 'phone': '+79990000020',
+            'additional_service_ids': [breakfast.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertTrue(booking.booking_services.filter(service=breakfast).exists())
+
     def test_unit_list_shows_checkin_options(self):
         self.rate_plan.early_checkin_enabled = True
         self.rate_plan.early_checkin_mode = 'percent'
@@ -369,6 +1045,134 @@ class WidgetServicesTests(APITestCase):
         # 3 ночи * 1000 = 3000, 40% = 1200
         self.assertEqual(float(notice['amount']), 1200.0)
         self.assertEqual(results[0]['service_fee_amount'], '0')
+
+
+class WidgetMultipleRatePlansTests(APITestCase):
+    """
+    WidgetUnitSerializer.rate_plan/eligible_rate_plans + ?rate_plan_id= —
+    выбор конкретного тарифа вместо молчаливого "самого дешёвого", и
+    consistency между ним и остальными полями (price_for_period/services/...).
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('multi_rate_plan_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(
+            user=self.owner, name='Widget Hotel', address='A', city='C', country='C', is_active=True
+        )
+        self.unit = Unit.objects.create(hotel=self.hotel, name='Room', adult_capacity=2, is_active=True)
+        self.widget = Widget.objects.create(user=self.owner, name='Test Widget')
+        self.check_in = date.today() + timedelta(days=20)
+        self.check_out = self.check_in + timedelta(days=3)
+        # Два независимых тарифа на один и тот же юнит, оба продают на одни
+        # и те же даты — гость должен видеть оба через eligible_rate_plans.
+        self.cheap_plan = make_rate_plan_with_price(
+            self.owner, self.unit, self.check_in, self.check_out, 1000,
+            name='Standard', available_booking_engine=True,
+        )
+        self.expensive_plan = make_rate_plan_with_price(
+            self.owner, self.unit, self.check_in, self.check_out, 1500,
+            name='Flexible', available_booking_engine=True,
+        )
+
+    def _get_unit_list(self, **extra_params):
+        params = {'hotel_id': self.hotel.id, 'start_date': str(self.check_in), 'end_date': str(self.check_out)}
+        params.update(extra_params)
+        query = '&'.join(f'{k}={v}' for k, v in params.items())
+        resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/?{query}')
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        return resp, results[0] if results else None
+
+    def test_eligible_rate_plans_lists_all_with_prices(self):
+        resp, unit_data = self._get_unit_list()
+        self.assertEqual(resp.status_code, 200)
+        by_name = {rp['name']: rp for rp in unit_data['eligible_rate_plans']}
+        self.assertEqual(set(by_name), {'Standard', 'Flexible'})
+        self.assertEqual(by_name['Standard']['price_for_period'], '3000.00')
+        self.assertEqual(by_name['Flexible']['price_for_period'], '4500.00')
+
+    def test_default_rate_plan_is_cheapest_and_matches_price_for_period(self):
+        _resp, unit_data = self._get_unit_list()
+        self.assertEqual(unit_data['rate_plan']['name'], 'Standard')
+        self.assertEqual(unit_data['rate_plan']['id'], self.cheap_plan.id)
+        self.assertEqual(unit_data['price_for_period'], '3000.00')
+
+    def test_explicit_rate_plan_id_overrides_default_and_stays_consistent(self):
+        _resp, unit_data = self._get_unit_list(rate_plan_id=self.expensive_plan.id)
+        self.assertEqual(unit_data['rate_plan']['id'], self.expensive_plan.id)
+        self.assertEqual(unit_data['rate_plan']['name'], 'Flexible')
+        # price_for_period/service_fee_amount должны считаться по ЭТОМУ тарифу, не по дешёвому.
+        self.assertEqual(unit_data['price_for_period'], '4500.00')
+
+    def test_rate_plan_id_not_in_eligible_returns_null_not_500(self):
+        other_unit = Unit.objects.create(hotel=self.hotel, name='Other', adult_capacity=2, is_active=True)
+        foreign_plan = make_rate_plan_with_price(
+            self.owner, other_unit, self.check_in, self.check_out, 700,
+            name='Foreign', available_booking_engine=True,
+        )
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/units/{self.unit.id}/'
+            f'?start_date={self.check_in}&end_date={self.check_out}&rate_plan_id={foreign_plan.id}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.data['rate_plan'])
+        self.assertIsNone(resp.data['price_for_period'])
+
+    def test_rate_plan_id_non_numeric_returns_null_not_500(self):
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/units/{self.unit.id}/'
+            f'?start_date={self.check_in}&end_date={self.check_out}&rate_plan_id=not-a-number'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.data['rate_plan'])
+
+    def test_unit_detail_view_supports_rate_plan_id_too(self):
+        resp = self.client.get(
+            f'/api/widget/{self.widget.widget_key}/units/{self.unit.id}/'
+            f'?start_date={self.check_in}&end_date={self.check_out}&rate_plan_id={self.expensive_plan.id}'
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['rate_plan']['id'], self.expensive_plan.id)
+        self.assertEqual(resp.data['price_for_period'], '4500.00')
+
+    def test_booking_create_without_rate_plan_id_keeps_cheapest_default(self):
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id, 'check_in': str(self.check_in), 'check_out': str(self.check_out),
+            'guests_count': 1, 'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'default_plan@test.local', 'phone': '+79990000030',
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertEqual(booking.rate_plan_id, self.cheap_plan.id)
+        self.assertEqual(booking.total_price, Decimal('3000'))
+
+    def test_booking_create_with_explicit_rate_plan_id_uses_it(self):
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id, 'check_in': str(self.check_in), 'check_out': str(self.check_out),
+            'guests_count': 1, 'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'explicit_plan@test.local', 'phone': '+79990000031',
+            'rate_plan_id': self.expensive_plan.id,
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertEqual(booking.rate_plan_id, self.expensive_plan.id)
+        self.assertEqual(booking.total_price, Decimal('4500'))
+
+    def test_booking_create_with_ineligible_rate_plan_id_rejected(self):
+        other_unit = Unit.objects.create(hotel=self.hotel, name='Other2', adult_capacity=2, is_active=True)
+        foreign_plan = make_rate_plan_with_price(
+            self.owner, other_unit, self.check_in, self.check_out, 700,
+            name='Foreign2', available_booking_engine=True,
+        )
+        resp = self.client.post(f'/api/widget/{self.widget.widget_key}/bookings/', data={
+            'unit': self.unit.id, 'check_in': str(self.check_in), 'check_out': str(self.check_out),
+            'guests_count': 1, 'first_name': 'Ivan', 'last_name': 'Petrov',
+            'email': 'bad_plan@test.local', 'phone': '+79990000032',
+            'rate_plan_id': foreign_plan.id,
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('rate_plan_id', resp.data)
 
 
 class WidgetConfigCrudTests(APITestCase):
@@ -524,6 +1328,34 @@ class WidgetScopeTests(APITestCase):
         by_id = {u['id']: u for u in results}
         self.assertEqual(by_id[self.unit_a.id]['category_name'], 'Standard')
         self.assertIsNone(by_id[self.unit_b.id]['category_name'])
+
+    def test_effective_description_falls_back_to_category_when_unit_description_empty(self):
+        self.category_a.description = 'Описание категории Standard'
+        self.category_a.save(update_fields=['description'])
+        self.unit_a.description = ''
+        self.unit_a.save(update_fields=['description'])
+
+        widget = Widget.objects.create(user=self.owner, name='Unscoped')
+        resp = self.client.get(f'/api/widget/{widget.widget_key}/units/{self.unit_a.id}/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['description'], '')
+        self.assertEqual(resp.data['effective_description'], 'Описание категории Standard')
+
+    def test_effective_description_prefers_own_description_over_category(self):
+        self.category_a.description = 'Описание категории Standard'
+        self.category_a.save(update_fields=['description'])
+        self.unit_a.description = 'Своё описание юнита'
+        self.unit_a.save(update_fields=['description'])
+
+        widget = Widget.objects.create(user=self.owner, name='Unscoped')
+        resp = self.client.get(f'/api/widget/{widget.widget_key}/units/{self.unit_a.id}/')
+        self.assertEqual(resp.data['effective_description'], 'Своё описание юнита')
+
+    def test_effective_description_null_when_neither_unit_nor_category_has_it(self):
+        widget = Widget.objects.create(user=self.owner, name='Unscoped')
+        resp = self.client.get(f'/api/widget/{widget.widget_key}/units/{self.unit_b.id}/')  # без категории
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.data['effective_description'])
 
 
 class WidgetCatalogTypeBookingTests(APITestCase):

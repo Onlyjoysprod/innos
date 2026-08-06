@@ -183,8 +183,13 @@ class EligibleRatePlansTests(APITestCase):
         self.owner = create_active_user('eligible_owner', tariff=self.trial)
         self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
-        self.start = date(2026, 8, 1)
-        self.end = date(2026, 8, 5)
+        # Относительно date.today(), а не фиксированная дата: заезд должен
+        # оставаться в будущем, иначе test_release_window_excludes_plan_too_far_in_advance
+        # (окно продаж сравнивает timezone.now() с датой заезда, см.
+        # RatePlan.is_release_open в rateplans/models.py) начинает считать
+        # тариф уже открытым, как только сегодняшняя дата обгонит self.start.
+        self.start = date.today() + timedelta(days=30)
+        self.end = self.start + timedelta(days=4)
 
     def _plan(self, **kwargs):
         defaults = dict(owner=self.owner, name='Plan', price_mode='manual')

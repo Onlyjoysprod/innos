@@ -6,6 +6,7 @@ widget_key конкретного виджета (widget.models.Widget) из URL
 стороннего встраиваемого кода, а не часть основного /api/v1/.
 """
 
+from datetime import datetime
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -14,7 +15,8 @@ from django.utils.translation import activate, gettext_lazy as _
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from rest_framework import generics, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -27,13 +29,13 @@ from core.permissions import HasActiveSubscription, IsAccountOwner, resolve_owne
 from bookings.models import Booking
 from hotels.models import Hotel
 from payments.serializers import PaymentSerializer
-from units.filters_api import UnitFilter
 from units.models import Unit
+from .filters import WidgetUnitFilter
 from .models import Widget
 from .serializers import (
     WidgetSerializer, WidgetHotelSerializer, WidgetUnitSerializer,
     WidgetBookingCreateSerializer, WidgetBookingResultSerializer, WidgetBookingPayRequestSerializer,
-    WidgetPublicConfigSerializer,
+    WidgetPublicConfigSerializer, WidgetAvailabilityResponseSerializer,
 )
 from .throttles import WidgetBookingThrottle, WidgetKeyRateThrottle
 
@@ -134,6 +136,13 @@ class WidgetPublicConfigView(APIView):
 
     def get(self, request, widget_key):
         widget = _get_widget(widget_key, request)
+
+        from rateplans.models import RatePlan
+        scoped_units = widget.get_scoped_units_queryset()
+        early_late_qs = RatePlan.objects.filter(
+            is_active=True, available_booking_engine=True, rate_plan_units__unit__in=scoped_units,
+        )
+
         data = {
             'widget_type': widget.widget_type,
             'name': widget.name,
@@ -144,6 +153,8 @@ class WidgetPublicConfigView(APIView):
             'catalog_columns': widget.catalog_columns,
             'catalog_rows': widget.catalog_rows,
             'default_language': widget.default_language,
+            'early_checkin_available': early_late_qs.filter(early_checkin_enabled=True).exists(),
+            'late_checkout_available': early_late_qs.filter(late_checkout_enabled=True).exists(),
         }
         return Response(WidgetPublicConfigSerializer(data).data)
 
@@ -162,12 +173,22 @@ class WidgetHotelListView(generics.ListAPIView):
         return widget.get_scoped_hotels_queryset()
 
 
-@extend_schema(description='Публичный список бронируемых единиц в области действия виджета. Без пагинации — ответ это массив, не {results, count, ...} (как и остальной /api/widget/, в отличие от /api/v1/).')
+@extend_schema(
+    description='Публичный список бронируемых единиц в области действия виджета. Без пагинации — ответ это массив, не {results, count, ...} (как и остальной /api/widget/, в отличие от /api/v1/).',
+    parameters=[
+        OpenApiParameter(
+            'rate_plan_id', OpenApiTypes.INT, required=False,
+            description='Явный выбор тарифа для price_for_period/services/checkin_options/... вместо '
+                         'самого дешёвого подходящего (см. WidgetUnit.eligible_rate_plans/rate_plan). '
+                         'Работает только вместе с start_date/end_date.',
+        ),
+    ],
+)
 class WidgetUnitListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetUnitSerializer
     filter_backends = [DjangoFilterBackend]
-    filterset_class = UnitFilter
+    filterset_class = WidgetUnitFilter
     # Только для генерации OpenAPI-схемы (там widget_key недоступен) —
     # в реальных запросах всегда переопределяется get_queryset() ниже.
     queryset = Unit.objects.none()
@@ -178,6 +199,16 @@ class WidgetUnitListView(generics.ListAPIView):
         return widget.get_scoped_units_queryset()
 
 
+@extend_schema(
+    parameters=[
+        OpenApiParameter('start_date', OpenApiTypes.DATE, required=False, description='Нужен для price_for_period/services/checkin_options/... и eligible_rate_plans/rate_plan'),
+        OpenApiParameter('end_date', OpenApiTypes.DATE, required=False),
+        OpenApiParameter(
+            'rate_plan_id', OpenApiTypes.INT, required=False,
+            description='Явный выбор тарифа — см. описание у WidgetUnitListView.',
+        ),
+    ],
+)
 class WidgetUnitDetailView(generics.RetrieveAPIView):
     permission_classes = [AllowAny]
     serializer_class = WidgetUnitSerializer
@@ -186,6 +217,134 @@ class WidgetUnitDetailView(generics.RetrieveAPIView):
     def get_queryset(self):
         widget = _get_widget(self.kwargs['widget_key'], self.request)
         return widget.get_scoped_units_queryset()
+
+
+MAX_AVAILABILITY_RANGE_DAYS = 366
+
+
+def _parse_bool_param(request, name):
+    raw = request.query_params.get(name)
+    return bool(raw) and raw.lower() in ('1', 'true', 'yes')
+
+
+def _parse_date_param(request, name, required=True):
+    raw = request.query_params.get(name)
+    if not raw:
+        if required:
+            raise ValidationError({'detail': _('Нужно указать %(name)s') % {'name': name}})
+        return None
+    try:
+        return datetime.strptime(raw, '%Y-%m-%d').date()
+    except ValueError:
+        raise ValidationError({'detail': _('%(name)s должен быть в формате YYYY-MM-DD') % {'name': name}})
+
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter('date_from', OpenApiTypes.DATE, required=True, description='Начало диапазона (YYYY-MM-DD), включительно'),
+        OpenApiParameter('date_to', OpenApiTypes.DATE, required=True, description='Конец диапазона (YYYY-MM-DD), включительно'),
+        OpenApiParameter(
+            'mode', OpenApiTypes.STR, required=False, enum=['checkin', 'checkout'],
+            description='checkin (по умолчанию) — какие даты доступны как заезд. checkout — какие '
+                         'даты доступны как выезд УЖЕ начатого проживания (требует check_in).',
+        ),
+        OpenApiParameter(
+            'check_in', OpenApiTypes.DATE, required=False,
+            description='Обязателен при mode=checkout — уже выбранная гостем дата заезда (YYYY-MM-DD).',
+        ),
+        OpenApiParameter(
+            'early_checkin', OpenApiTypes.BOOL, required=False,
+            description='Только при mode=checkin. true — сузить до дат, где хотя бы у одного юнита '
+                         'фактически доступен ранний заезд: открыт RatePlanRestriction.'
+                         'early_checkin_allowed И в этот день у юнита не выезжает другая бронь (та же '
+                         'проверка, что и в WidgetUnit.checkin_options/GET .../units/?early_checkin=true).',
+        ),
+        OpenApiParameter(
+            'late_checkout', OpenApiTypes.BOOL, required=False,
+            description='Только при mode=checkout. true — сузить до дат, где хотя бы у одного юнита '
+                         'фактически доступен поздний выезд: открыт RatePlanRestriction.'
+                         'late_checkout_allowed И в этот день у юнита не заезжает другая бронь (та же '
+                         'проверка, что и is_late_checkout_allowed при создании брони).',
+        ),
+        OpenApiParameter('hotel_id', OpenApiTypes.INT, required=False, description='Сузить до конкретного отеля области виджета'),
+        OpenApiParameter('category_id', OpenApiTypes.INT, required=False, description='Сузить до конкретной категории области виджета'),
+        OpenApiParameter('unit_id', OpenApiTypes.INT, required=False, description='Сузить до конкретной единицы области виджета'),
+    ],
+    responses=WidgetAvailabilityResponseSerializer,
+    description='Календарь занятости для подсветки в виджете. Без параметров сужения — по всей '
+                 'области действия виджета (для виджета бронирования, до выбора юнита); с hotel_id/'
+                 'category_id/unit_id — для конкретного объекта (виджет каталога, "посмотреть свободные даты").',
+)
+class WidgetAvailabilityView(APIView):
+    """
+    GET — даты, недоступные для заезда (mode=checkin, по умолчанию) или для
+    выезда уже начатого проживания (mode=checkout), агрегированно по
+    нескольким юнитам (см. bookings.utils.get_unavailable_calendar_dates /
+    get_unavailable_checkout_dates — они принципиально разные: заезд
+    оценивается по каждому дню независимо, выезд требует непрерывной
+    доступности от check_in). Публичный, без авторизации, как и остальной
+    /api/widget/ — но существенно тяжелее по вычислениям (дневной цикл по
+    диапазону), поэтому диапазон ограничен MAX_AVAILABILITY_RANGE_DAYS;
+    общий лимит AnonRateThrottle (30/мин на IP, settings.REST_FRAMEWORK)
+    применяется как и к остальным GET виджета.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request, widget_key):
+        widget = _get_widget(widget_key, request)
+
+        date_from = _parse_date_param(request, 'date_from')
+        date_to = _parse_date_param(request, 'date_to')
+        if date_from > date_to:
+            raise ValidationError({'detail': _('date_from должен быть не позже date_to')})
+        if (date_to - date_from).days > MAX_AVAILABILITY_RANGE_DAYS:
+            raise ValidationError({
+                'detail': _('Максимальный диапазон — %(max)s дней') % {'max': MAX_AVAILABILITY_RANGE_DAYS}
+            })
+
+        mode = request.query_params.get('mode', 'checkin')
+        if mode not in ('checkin', 'checkout'):
+            raise ValidationError({'detail': _('mode должен быть checkin или checkout')})
+
+        units = widget.get_scoped_units_queryset()
+        unit_id = request.query_params.get('unit_id')
+        hotel_id = request.query_params.get('hotel_id')
+        category_id = request.query_params.get('category_id')
+        if unit_id:
+            units = units.filter(pk=unit_id)
+        if hotel_id:
+            units = units.filter(hotel_id=hotel_id)
+        if category_id:
+            units = units.filter(category_id=category_id)
+
+        from bookings.utils import (
+            get_unavailable_calendar_dates, get_unavailable_checkout_dates,
+            get_early_checkin_available_dates_by_unit, get_late_checkout_available_dates_by_unit,
+        )
+
+        if mode == 'checkout':
+            if request.query_params.get('early_checkin'):
+                raise ValidationError({'detail': _('early_checkin применим только при mode=checkin')})
+            check_in = _parse_date_param(request, 'check_in')
+
+            require_dates_by_unit = None
+            if _parse_bool_param(request, 'late_checkout'):
+                require_dates_by_unit = get_late_checkout_available_dates_by_unit(units, date_from, date_to)
+            unavailable = get_unavailable_checkout_dates(
+                units, check_in, date_from, date_to, require_dates_by_unit=require_dates_by_unit,
+            )
+        else:
+            if request.query_params.get('late_checkout'):
+                raise ValidationError({'detail': _('late_checkout применим только при mode=checkout')})
+
+            require_dates_by_unit = None
+            if _parse_bool_param(request, 'early_checkin'):
+                require_dates_by_unit = get_early_checkin_available_dates_by_unit(units, date_from, date_to)
+            unavailable = get_unavailable_calendar_dates(
+                units, date_from, date_to, require_dates_by_unit=require_dates_by_unit,
+            )
+
+        return Response({'unavailable_dates': [d.isoformat() for d in unavailable]})
 
 
 class WidgetBookingCreateView(generics.CreateAPIView):

@@ -1,6 +1,7 @@
 # payments/handlers.py
 
 import uuid
+from django.urls import reverse
 from django.utils import timezone
 from django.conf import settings
 import importlib
@@ -37,15 +38,23 @@ class PaymentHandler:
 
 class TestPaymentHandler(PaymentHandler):
     """
-    Имитационный обработчик для тестирования.
-    Всегда возвращает успешный результат.
+    Имитационный обработчик — заглушка на месте будущего реального эквайринга
+    (Т-Банк и т.п.). create_payment отдаёт ссылку на настоящую HTML-страницу
+    (payments.views_public.TestPaymentPageView), которая показывает сумму и
+    кнопку "Оплатить" — эмулирует хостинг-страницу провайдера с вводом
+    платёжных данных, а не просто мгновенно помечает платёж оплаченным.
+    Гость там же может "отказаться" от оплаты — платёж уходит в failed так
+    же, как отказ на реальной странице эквайринга. См. TestPaymentPageView
+    для того, что происходит по нажатию кнопок, и
+    payments.services.apply_payment_status_update для общей с вебхуком логики.
     """
 
     def create_payment(self, payment):
-        # Генерируем фиктивный external_id
+        # Генерируем фиктивный external_id — он же служит "токеном доступа"
+        # к странице оплаты (как у реальных провайдеров, ссылка сама по себе
+        # секрет, отдельной авторизации не требует).
         external_id = f"test_{uuid.uuid4().hex[:12]}"
-        # Ссылка на фиктивную страницу оплаты (можно сделать простую HTML-страницу позже)
-        payment_url = f"{settings.BASE_URL}/payments/test-pay/{external_id}/"
+        payment_url = f"{settings.BASE_URL}{reverse('test-payment-page', args=[external_id])}"
 
         return {
             'external_id': external_id,

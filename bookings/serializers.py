@@ -571,14 +571,15 @@ class BookingSerializer(serializers.ModelSerializer):
                         )
                     })
 
-        # Доп. услуги — должны быть подключены к юниту (иначе физически
-        # недоступны для этой единицы, независимо от тарифа).
+        # Доп. услуги — должны быть эффективно подключены к юниту напрямую
+        # или через категорию (иначе физически недоступны для этой единицы,
+        # независимо от тарифа) — см. services.utils.get_effective_unit_services.
         additional_services = data.get('additional_service_ids') or []
         if additional_services and unit:
-            from units.models import UnitService
-            connected_ids = set(
-                UnitService.objects.filter(unit=unit, is_available=True).values_list('service_id', flat=True)
-            )
+            from services.utils import get_effective_unit_services
+            connected_ids = {
+                sid for sid, entry in get_effective_unit_services(unit).items() if entry['is_available']
+            }
             invalid = [s.id for s in additional_services if s.id not in connected_ids]
             if invalid:
                 raise serializers.ValidationError({

@@ -19,6 +19,7 @@ from uploads.views import UploadViewSet
 from core.views import PingViewSet
 from dashboard.views import DashboardViewSet
 from payments.views import PaymentViewSet, PaymentProviderViewSet
+from payments.views_public import TestPaymentPageView
 from payments.webhooks import payment_webhook
 from sales_channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
 from sales_channels.webhooks import channel_webhook
@@ -108,6 +109,9 @@ urlpatterns = [
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
     path('api/payments/webhook/<slug:provider_slug>/', payment_webhook, name='payment-webhook'),
+    # Страница-эмулятор тестового провайдера (payments.handlers.TestPaymentHandler)
+    # — вне /api/, обычная HTML-страница для перехода браузером, не JSON-эндпоинт.
+    path('payments/test-pay/<str:external_id>/', TestPaymentPageView.as_view(), name='test-payment-page'),
     path('api/channels/webhook/<slug:channel_slug>/<str:public_key>/', channel_webhook, name='channel-webhook'),
     path('api/widget/', include('widget.urls')),
     path('api/v1/', include(v1_patterns)),

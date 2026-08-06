@@ -76,8 +76,12 @@ def create_subscription_payment(user, tariff, provider=None):
     Идемпотентно по отношению к уже существующему неоплаченному платежу:
     - за тот же тариф — просто возвращает его же (например, пользователь
       потерял ссылку на оплату и повторно нажал "оформить подписку");
-    - за другой тариф — отклоняет с указанием, что сначала нужно отменить
-      старый платёж через POST /api/payments/{id}/cancel/.
+    - за другой тариф — молча отменяет старый зависший платёж и оформляет
+      новый. Ручной отмены через API для subscription-платежей больше нет
+      (см. PaymentViewSet.cancel) — плательщик и инициатор смены тарифа тут
+      всегда один и тот же владелец, гонки с чужими деньгами (как у
+      service_fee, где платит посторонний гость) не бывает: оформление
+      нового тарифа и есть его явный отказ от прежней попытки оплаты.
 
     Если провайдер не задан явно и на балансе пользователя достаточно
     средств — платёж автоматически проводится через провайдера «Баланс»
@@ -91,13 +95,8 @@ def create_subscription_payment(user, tariff, provider=None):
     if existing:
         if existing.tariff_id == tariff.id:
             return existing
-        raise ValidationError({
-            'detail': _(
-                'У вас уже есть неоплаченный платёж (id=%(id)s) за тариф "%(tariff)s". '
-                'Отмените его через POST /api/payments/%(id)s/cancel/, чтобы оформить другой тариф.'
-            ) % {'id': existing.id, 'tariff': existing.tariff.name if existing.tariff else "—"},
-            'existing_payment_id': existing.id,
-        })
+        existing.status = 'canceled'
+        existing.save(update_fields=['status'])
 
     violations = get_tariff_limit_violations(user, tariff)
     if violations:
@@ -271,6 +270,41 @@ def _create_manual_payment(booking, amount):
     return payment
 
 
+def apply_payment_status_update(payment, status):
+    """
+    Применяет статус, полученный от провайдера — общая точка для двух
+    источников:
+    - реального вебхука провайдера (payments.webhooks.payment_webhook);
+    - тестовой страницы-эмулятора (payments.views_public.TestPaymentPageView),
+      которая играет роль провайдера синхронно, без реального похода наружу,
+      но должна обновлять платёж/бронь абсолютно так же, как настоящий вебхук.
+
+    Вынесено отдельно, чтобы эти два пути не разошлись логикой (отмена
+    awaiting_payment брони при неудачной оплате, уведомления и т.п.).
+    """
+    payment.external_status = status
+    if status == 'paid':
+        payment.mark_as_paid()  # вызовет смену статуса и обновление баланса/бронирования
+    elif status in ('failed', 'canceled'):
+        payment.status = status
+        payment.save()
+        # Бронь ждала именно этого платежа (awaiting_payment) — раз он не
+        # прошёл, освобождаем даты сразу, не дожидаясь TTL
+        # (expire_unpaid_bookings). Если бронь уже не в awaiting_payment
+        # (например, подтвердилась другим платежом) — не трогаем.
+        if payment.booking_id and payment.booking.status == 'awaiting_payment':
+            from bookings.services import cancel_booking
+            from bookings.notifications import notify_guest_booking_payment_failed
+            cancel_booking(payment.booking, reason='payment_failed')
+            notify_guest_booking_payment_failed(payment.booking)
+    elif status == 'refunded':
+        payment.status = status
+        payment.save()
+    else:
+        # Если статус неизвестный, просто сохраняем external_status
+        payment.save()
+
+
 def get_booking_service_fee_amount(owner, total_price):
     """
     Сумма сервисного сбора платформы за бронирование — единственное, что мы
@@ -299,6 +333,15 @@ def create_booking_service_fee_payment(booking, provider=None):
     остальных платежей; customer_* поля — контакты гостя. Идемпотентно:
     повторный вызов для той же брони возвращает уже существующий
     незавершённый платёж.
+
+    Никакого return_url на вход не принимает и не хранит: виджет
+    встраивается на произвольные сторонние сайты, а платёжная страница
+    провайдера (сейчас — payments.views_public.TestPaymentPageView, в
+    будущем — хостинг-страница реального эквайринга вроде Т-Банка) не может
+    и не должна знать, куда возвращать гостя — её вообще нельзя показать во
+    фрейме (X-Frame-Options), она открывается отдельным окном/вкладкой.
+    Фронт открывает payment.payment_url через window.open и сам узнаёт
+    результат поллингом статуса брони (см. widget.views.WidgetBookingPayView).
     """
     from .models import Payment, PaymentProvider
     from .handlers import get_handler

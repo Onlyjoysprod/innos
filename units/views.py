@@ -21,8 +21,11 @@ from services.models import Service
 from services.serializers import PublicServiceSerializer
 from uploads.mixins import UploadMixin
 from .filters_api import UnitFilter
-from .models import Unit, UnitCategory, UnitService
-from .serializers import UnitCategorySerializer, UnitSerializer, UnitServiceSerializer
+from .models import Unit, UnitCategory, UnitService, CategoryService
+from .serializers import (
+    UnitCategorySerializer, UnitSerializer, UnitServiceSerializer,
+    CategoryServiceSerializer, EffectiveUnitServiceSerializer,
+)
 
 
 class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
@@ -244,11 +247,31 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
     @extend_schema(request=None, responses={200: UnitServiceSerializer(many=True)})
     @action(detail=True, methods=['get'], filter_backends=[])
     def services(self, request, pk=None):
-        """Получить все услуги единицы"""
+        """Получить услуги, подключённые НАПРЯМУЮ к этой единице (без учёта категории, см. effective_services)"""
         unit = self.get_object()
         services = unit.unit_services.all()
         serializer = UnitServiceSerializer(services, many=True)
         return Response(serializer.data)
+
+    @extend_schema(request=None, responses={200: EffectiveUnitServiceSerializer(many=True)})
+    @action(detail=True, methods=['get'], filter_backends=[])
+    def effective_services(self, request, pk=None):
+        """
+        Итоговый список услуг единицы — объединение услуг, подключённых
+        напрямую к юниту, и услуг, подключённых к его категории (если есть),
+        см. services.utils.get_effective_unit_services. Именно этот список
+        (после отсева is_available=False) фактически доступен как доп.
+        опции при бронировании — в отличие от services (только прямые
+        подключения без категории).
+        """
+        from services.utils import get_effective_unit_services
+        unit = self.get_object()
+        effective = get_effective_unit_services(unit)
+        data = [
+            {'service': entry['service'], 'is_available': entry['is_available'], 'source': entry['source']}
+            for entry in effective.values()
+        ]
+        return Response(EffectiveUnitServiceSerializer(data, many=True).data)
 
     @extend_schema(
         parameters=[
@@ -460,6 +483,8 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
 class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
     upload_relation_field = 'category'
+    # add_service/services — та же причина, что и у UnitViewSet выше.
+    unpaginated_actions = UploadMixin.unpaginated_actions | {'add_service', 'services'}
     queryset = UnitCategory.objects.none()
     serializer_class = UnitCategorySerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription]
@@ -480,3 +505,188 @@ class UnitCategoryViewSet(UploadMixin, viewsets.ModelViewSet):
         if hotel.user != resolve_owner_for_write(self.request):
             raise ValidationError({'detail': _('Этот отель не принадлежит вам')})
         serializer.save()
+
+    @extend_schema(
+        request=inline_serializer('CategoryAddServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+            'is_available': serializers.BooleanField(required=False, default=True),
+        }),
+        responses={
+            201: CategoryServiceSerializer(many=True),
+            409: OpenApiResponse(description='Одна или несколько услуг уже добавлены к этой категории'),
+        },
+    )
+    @action(detail=True, methods=['post'], filter_backends=[])
+    def add_service(self, request, pk=None):
+        """
+        Добавить услугу(и) сразу ко всем единицам категории. Услуга станет
+        доступна каждому юниту категории, у которого для неё нет собственной
+        (unit-level) записи — см. services.utils.get_effective_unit_services.
+        """
+        category = self.get_object()
+        service_ids = request.data.get('service_ids', [])
+        is_available = request.data.get('is_available', True)
+
+        if isinstance(service_ids, int):
+            service_ids = [service_ids]
+        elif not isinstance(service_ids, list):
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
+
+        if not service_ids:
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
+
+        services = Service.objects.filter(id__in=service_ids, user=request.user.effective_owner)
+        if len(services) != len(service_ids):
+            found_ids = [s.id for s in services]
+            missing = [sid for sid in service_ids if sid not in found_ids]
+            raise ValidationError({
+                'detail': _('Услуги с ID %(missing)s не найдены или не принадлежат вам') % {'missing': missing}
+            })
+
+        existing_services = []
+        new_services = []
+
+        for service in services:
+            if CategoryService.objects.filter(category=category, service=service).exists():
+                existing_services.append(service.id)
+            else:
+                new_services.append(service)
+
+        if existing_services:
+            return Response({
+                'detail': _('Услуги с ID %(ids)s уже добавлены к этой категории') % {'ids': existing_services},
+                'already_exists': existing_services,
+                'duplicate_ids': existing_services
+            }, status=status.HTTP_409_CONFLICT)
+
+        created = []
+        for service in new_services:
+            category_service = CategoryService.objects.create(
+                category=category,
+                service=service,
+                is_available=is_available
+            )
+            created.append(category_service)
+
+        serializer = CategoryServiceSerializer(created, many=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        request=inline_serializer('CategoryRemoveServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+        }),
+        responses={
+            200: inline_serializer('CategoryRemoveServiceResponse', {
+                'deleted': serializers.ListField(child=serializers.IntegerField()),
+            }),
+            404: OpenApiResponse(description='Одна или несколько услуг не найдены в этой категории'),
+        },
+    )
+    @action(detail=True, methods=['delete'])
+    def remove_service(self, request, pk=None):
+        """Убрать услугу(и) с уровня категории (собственные подключения юнитов не затрагиваются)"""
+        category = self.get_object()
+        service_ids = request.data.get('service_ids', [])
+
+        if isinstance(service_ids, int):
+            service_ids = [service_ids]
+        elif not isinstance(service_ids, list):
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
+
+        if not service_ids:
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
+
+        existing = []
+        not_found = []
+
+        for service_id in service_ids:
+            try:
+                category_service = CategoryService.objects.get(category=category, service_id=service_id)
+                existing.append(category_service)
+            except CategoryService.DoesNotExist:
+                not_found.append(service_id)
+
+        if not_found:
+            return Response({
+                'detail': _('Услуги с ID %(ids)s не найдены в этой категории') % {'ids': not_found},
+                'not_found': not_found
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        deleted = []
+        for category_service in existing:
+            category_service.delete()
+            deleted.append(category_service.service.id)
+
+        return Response({'deleted': deleted}, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        request=inline_serializer('CategoryUpdateServiceRequest', {
+            'service_ids': serializers.ListField(child=serializers.IntegerField()),
+            'is_available': serializers.BooleanField(),
+        }),
+        responses={
+            200: inline_serializer('CategoryUpdateServiceResponse', {
+                'updated': inline_serializer('CategoryUpdateServiceItem', {
+                    'id': serializers.IntegerField(),
+                    'service': serializers.IntegerField(),
+                    'service_name': serializers.CharField(),
+                    'is_available': serializers.BooleanField(),
+                }, many=True),
+            }),
+            404: OpenApiResponse(description='Одна или несколько услуг не найдены в этой категории'),
+        },
+    )
+    @action(detail=True, methods=['patch'])
+    def update_service(self, request, pk=None):
+        """Обновить доступность услуги(г) на уровне категории"""
+        category = self.get_object()
+        service_ids = request.data.get('service_ids', [])
+        is_available = request.data.get('is_available')
+
+        if isinstance(service_ids, int):
+            service_ids = [service_ids]
+        elif not isinstance(service_ids, list):
+            raise ValidationError({'detail': _('service_ids должен быть числом или списком')})
+
+        if not service_ids:
+            raise ValidationError({'detail': _('Необходимо указать service_ids')})
+        if is_available is None:
+            raise ValidationError({'detail': _('Необходимо указать is_available')})
+
+        existing = []
+        not_found = []
+
+        for service_id in service_ids:
+            try:
+                category_service = CategoryService.objects.get(category=category, service_id=service_id)
+                existing.append(category_service)
+            except CategoryService.DoesNotExist:
+                not_found.append(service_id)
+
+        if not_found:
+            return Response({
+                'detail': _('Услуги с ID %(ids)s не найдены в этой категории') % {'ids': not_found},
+                'not_found': not_found
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        updated = []
+        for category_service in existing:
+            category_service.is_available = is_available
+            category_service.save()
+            updated.append({
+                'id': category_service.id,
+                'service': category_service.service.id,
+                'service_name': category_service.service.name,
+                'is_available': category_service.is_available
+            })
+
+        return Response({'updated': updated}, status=status.HTTP_200_OK)
+
+    @extend_schema(request=None, responses={200: CategoryServiceSerializer(many=True)})
+    @action(detail=True, methods=['get'], filter_backends=[])
+    def services(self, request, pk=None):
+        """Получить все услуги, подключённые на уровне этой категории"""
+        category = self.get_object()
+        services = category.category_services.all()
+        serializer = CategoryServiceSerializer(services, many=True)
+        return Response(serializer.data)

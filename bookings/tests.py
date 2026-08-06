@@ -722,6 +722,25 @@ class AdditionalServicesBookingApiTests(APITestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
+    def test_service_connected_only_via_unit_category_accepted(self):
+        """Услуга подключена не к юниту напрямую, а к его категории (CategoryService) — тоже принимается."""
+        from services.models import Service
+        from units.models import UnitCategory, CategoryService
+        category = UnitCategory.objects.create(hotel=self.hotel, name='Standard')
+        self.unit.category = category
+        self.unit.save(update_fields=['category'])
+        breakfast = Service.objects.create(user=self.user, name='Завтрак', price=300)
+        CategoryService.objects.create(category=category, service=breakfast, is_available=True)
+
+        guest_id = self._guest('svc4@test.local')
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': self.rate_plan.id, 'guests': [{'guest_id': guest_id}],
+            'check_in': '2026-08-01', 'check_out': '2026-08-04', 'guests_count': 1,
+            'additional_service_ids': [breakfast.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertTrue(any(bs['service_name'] == 'Завтрак' for bs in resp.data['booking_services']))
+
 
 class AddRemoveServiceActionTests(APITestCase):
     """POST .../add_service//remove_service после создания брони — тоже должны двигать total_price."""

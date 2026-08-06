@@ -727,6 +727,401 @@ def get_occupancy_by_unit(unit_ids, start_date, end_date):
     return result
 
 
+def get_occupied_dates_by_unit(unit_ids, start_date, end_date):
+    """
+    Облегчённая версия get_occupancy_by_unit только с занятыми датами, без
+    сопутствующей информации о брони (гость/оплата/т.п.) — для публичного
+    виджета (WidgetAvailabilityView), которому в принципе нельзя отдавать
+    детали чужих броней, только "занято/свободно". Та же семантика
+    занятости, что и is_available_for_dates/get_occupancy_by_unit: обычные
+    ночи [check_in, check_out) плюс граничный check_out день при одобренном
+    requested_late_checkout; requested_early_checkin отдельного дня не
+    добавляет — конфликт приходится на сам check_in, уже покрытый обычным
+    циклом по ночам (см. докстринг get_occupancy_by_unit).
+
+    Возвращает {unit_id: {date, ...}} — set() дат внутри [start_date, end_date].
+    """
+    if not unit_ids:
+        return {}
+
+    bookings = Booking.objects.filter(
+        unit_id__in=unit_ids, status__in=['awaiting_payment', 'pending', 'confirmed'],
+        check_in__lte=end_date, check_out__gte=start_date,
+    ).values('unit_id', 'check_in', 'check_out', 'requested_late_checkout')
+
+    occupied = {}
+    for b in bookings:
+        days = occupied.setdefault(b['unit_id'], set())
+        current = max(b['check_in'], start_date)
+        last_night = min(b['check_out'] - timedelta(days=1), end_date)
+        while current <= last_night:
+            days.add(current)
+            current += timedelta(days=1)
+        if b['requested_late_checkout'] and start_date <= b['check_out'] <= end_date:
+            days.add(b['check_out'])
+    return occupied
+
+
+def get_sellable_dates_by_unit(units, start_date, end_date, channel='booking_engine'):
+    """
+    Bulk-версия find_unavailable_dates "наоборот" — для каждого юнита из
+    `units` набор дат внутри [start_date, end_date], на которые у него есть
+    цена (RatePlanPeriod) хотя бы по одному активному тарифу, годному для
+    `channel`, и эта дата не закрыта продажами (RatePlanRestriction.sales_closed).
+    Дата может быть покрыта одним тарифом юнита и одновременно закрыта
+    другим — юнит всё равно продаётся (используется хотя бы один открытый
+    вариант), поэтому объединение (price ИЛИ price-minus-closed) считается
+    отдельно по каждому rate_plan_unit, а результаты по юниту — объединяются.
+
+    Не учитывает min_nights/release-window/checkin_closed (см.
+    is_within_release_window/is_checkin_allowed/RatePlan.get_effective_min_nights) —
+    это ограничения на СТЫК/длину конкретного диапазона проживания, а не на
+    отдельный день сам по себе, поэтому в календарь "занято/свободно" не
+    попадают (проявятся понятной ошибкой уже при попытке создать бронь на
+    выбранные даты, как и раньше — см. get_eligible_rate_plans).
+
+    Возвращает {unit_id: {date, ...}}.
+    """
+    from rateplans.models import RatePlanUnit, RatePlanPeriod, RatePlanRestriction
+
+    channel_field = CHANNEL_FIELDS[channel]
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        return {}
+
+    rpu_to_unit = dict(RatePlanUnit.objects.filter(
+        unit_id__in=unit_ids, rate_plan__is_active=True, **{f'rate_plan__{channel_field}': True},
+    ).values_list('id', 'unit_id'))
+    if not rpu_to_unit:
+        return {}
+
+    def _expand(rows):
+        by_rpu = {}
+        for row in rows:
+            days = by_rpu.setdefault(row['rate_plan_unit_id'], set())
+            current = max(row['start_date'], start_date)
+            last = min(row['end_date'], end_date)
+            while current <= last:
+                days.add(current)
+                current += timedelta(days=1)
+        return by_rpu
+
+    priced_by_rpu = _expand(RatePlanPeriod.objects.filter(
+        rate_plan_unit_id__in=rpu_to_unit.keys(), is_active=True,
+        start_date__lte=end_date, end_date__gte=start_date,
+    ).values('rate_plan_unit_id', 'start_date', 'end_date'))
+    closed_by_rpu = _expand(RatePlanRestriction.objects.filter(
+        rate_plan_unit_id__in=rpu_to_unit.keys(), is_active=True, sales_closed=True,
+        start_date__lte=end_date, end_date__gte=start_date,
+    ).values('rate_plan_unit_id', 'start_date', 'end_date'))
+
+    sellable = {}
+    for rpu_id, unit_id in rpu_to_unit.items():
+        open_days = priced_by_rpu.get(rpu_id, set()) - closed_by_rpu.get(rpu_id, set())
+        sellable.setdefault(unit_id, set()).update(open_days)
+    return sellable
+
+
+def get_unavailable_calendar_dates(units, start_date, end_date, channel='booking_engine', require_dates_by_unit=None):
+    """
+    Для публичного календаря виджета (WidgetAvailabilityView, mode=checkin —
+    режим по умолчанию) — даты внутри [start_date, end_date], на которые НИ
+    ОДИН юнит из `units` не может принять заезд (нет ни одного юнита
+    одновременно свободного, см. get_occupied_dates_by_unit, И продающегося,
+    см. get_sellable_dates_by_unit). Пустой `units` (виджет без единиц в
+    области действия) — считаем недоступными вообще все даты диапазона,
+    бронировать нечего.
+
+    require_dates_by_unit — необязательный доп. фильтр (WidgetAvailabilityView,
+    ?early_checkin=true): {unit_id: {date, ...}} дат, на которые ДОПОЛНИТЕЛЬНО
+    должно быть открыто нужное (см. get_restriction_flag_dates_by_unit). Не
+    заменяет обычную проверку занятости/продажи, а сужает её — юнит
+    учитывается для даты, только если она входит и в это множество тоже.
+    None (по умолчанию) — доп. фильтра нет, поведение как раньше.
+
+    Возвращает отсортированный список date.
+    """
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        unavailable = []
+        current = start_date
+        while current <= end_date:
+            unavailable.append(current)
+            current += timedelta(days=1)
+        return unavailable
+
+    occupied_by_unit = get_occupied_dates_by_unit(unit_ids, start_date, end_date)
+    sellable_by_unit = get_sellable_dates_by_unit(units, start_date, end_date, channel=channel)
+
+    unavailable = []
+    current = start_date
+    while current <= end_date:
+        any_free = any(
+            current in sellable_by_unit.get(uid, ()) and current not in occupied_by_unit.get(uid, ())
+            and (require_dates_by_unit is None or current in require_dates_by_unit.get(uid, ()))
+            for uid in unit_ids
+        )
+        if not any_free:
+            unavailable.append(current)
+        current += timedelta(days=1)
+    return unavailable
+
+
+def get_early_checkin_conflict_dates_by_unit(unit_ids, start_date, end_date):
+    """
+    {unit_id: {date, ...}} — даты внутри [start_date, end_date], на которые
+    у юнита уже заезжает (check_in) ДРУГАЯ бронь с одобренным ранним заездом
+    (requested_early_checkin=True). Для режима mode=checkout виджета
+    (get_unavailable_checkout_dates) — см. is_available_for_dates:
+    Q(check_in=check_out, requested_early_checkin=True) — гость не может
+    выехать с этого юнита в день, когда сосед уже фактически заехал раньше.
+    """
+    if not unit_ids:
+        return {}
+    rows = Booking.objects.filter(
+        unit_id__in=unit_ids, status__in=['awaiting_payment', 'pending', 'confirmed'],
+        requested_early_checkin=True, check_in__gte=start_date, check_in__lte=end_date,
+    ).values('unit_id', 'check_in')
+    result = {}
+    for row in rows:
+        result.setdefault(row['unit_id'], set()).add(row['check_in'])
+    return result
+
+
+def get_unavailable_checkout_dates(units, check_in, start_date, end_date, channel='booking_engine', require_dates_by_unit=None):
+    """
+    Для режима mode=checkout WidgetAvailabilityView — даты выезда внутри
+    [start_date, end_date] (после check_in), недоступные ни для одного
+    юнита из `units` при уже выбранном заезде check_in.
+
+    В отличие от get_unavailable_calendar_dates (режим checkin, где каждый
+    день независим), здесь нужна НЕПРЕРЫВНОСТЬ: юнит валиден как источник
+    даты выезда D, только если свободны И продаются ВСЕ ночи [check_in, D)
+    на этом юните — как только встречается первая занятая/непродающаяся
+    ночь начиная с check_in, все более поздние даты выезда для ЭТОГО юнита
+    уже недоступны (но дата в целом может остаться доступной через другой
+    юнит области виджета).
+
+    Сам день D не обязан быть свободен — обычная пересменка (кто-то другой
+    заезжает в тот же день на этот же юнit) не конфликт. Исключение — если у
+    той, другой, брони одобрен ранний заезд именно на день D (см.
+    get_early_checkin_conflict_dates_by_unit) — тогда номер нужен раньше
+    стандартного времени заезда, выехать в этот день с этого юнита нельзя.
+
+    require_dates_by_unit — см. get_unavailable_calendar_dates (тот же
+    смысл, используется для ?late_checkout=true — get_restriction_flag_dates_by_unit
+    с output_shift_days=1, т.к. late_checkout_allowed проверяется на
+    последнюю ночь check_out - 1, см. is_late_checkout_allowed). Здесь НЕ
+    воспроизводится вторая половина is_late_checkout_allowed (запрет, если в
+    этот день кто угодно ещё заезжает) — это актуально только в момент
+    реального бронирования, а не для календарной подсветки.
+
+    Возвращает отсортированный список date.
+    """
+    unit_ids = list(units.values_list('id', flat=True))
+    first_possible = max(start_date, check_in + timedelta(days=1))
+
+    if not unit_ids:
+        unavailable = []
+        current = first_possible
+        while current <= end_date:
+            unavailable.append(current)
+            current += timedelta(days=1)
+        return unavailable
+
+    occupied_by_unit = get_occupied_dates_by_unit(unit_ids, check_in, end_date)
+    sellable_by_unit = get_sellable_dates_by_unit(units, check_in, end_date, channel=channel)
+    conflict_by_unit = get_early_checkin_conflict_dates_by_unit(unit_ids, check_in, end_date)
+
+    # Первая "плохая" (занятая или непродающаяся) ночь начиная с check_in —
+    # всё, что раньше нее, у юнита свободно непрерывно. Сентинел end_date+1,
+    # если плохих ночей в диапазоне не нашлось вовсе (юнит свободен до конца
+    # запрошенного диапазона).
+    blocked_at_by_unit = {}
+    for uid in unit_ids:
+        occ = occupied_by_unit.get(uid, set())
+        sell = sellable_by_unit.get(uid, set())
+        blocked_at = end_date + timedelta(days=1)
+        night = check_in
+        while night <= end_date:
+            if night in occ or night not in sell:
+                blocked_at = night
+                break
+            night += timedelta(days=1)
+        blocked_at_by_unit[uid] = blocked_at
+
+    unavailable = []
+    current = first_possible
+    while current <= end_date:
+        any_ok = False
+        for uid in unit_ids:
+            if current > blocked_at_by_unit[uid]:
+                continue
+            if current in conflict_by_unit.get(uid, ()):
+                continue
+            if require_dates_by_unit is not None and current not in require_dates_by_unit.get(uid, ()):
+                continue
+            any_ok = True
+            break
+        if not any_ok:
+            unavailable.append(current)
+        current += timedelta(days=1)
+    return unavailable
+
+
+def get_restriction_flag_dates_by_unit(units, start_date, end_date, flag, channel='booking_engine', output_shift_days=0):
+    """
+    {unit_id: {date, ...}} — даты D внутри [start_date, end_date], для
+    которых покрывающая RatePlanRestriction (по активному тарифу юнита,
+    годному для `channel`) имеет `flag`=True (early_checkin_allowed или
+    late_checkout_allowed). RatePlanRestriction.clean() уже гарантирует, что
+    flag=True невозможен без соответствующего RatePlan.<flag минус _allowed
+    плюс _enabled>=True — уровень тарифа поэтому отдельно не перепроверяется.
+
+    output_shift_days сдвигает дату в выводе относительно даты, реально
+    покрытой restriction-строкой:
+    - 0 — для флагов, проверяемых на саму дату (early_checkin_allowed —
+      день заезда, см. is_early_checkin_allowed);
+    - 1 — для флагов, проверяемых на день РАНЬШЕ даты в выводе
+      (late_checkout_allowed — последняя ночь = check_out - 1, см.
+      is_late_checkout_allowed) — то есть покрытая restriction'ом дата X
+      означает "дата выезда X + 1 подходит для позднего выезда".
+
+    Используется WidgetAvailabilityView как require_dates_by_unit для
+    get_unavailable_calendar_dates/get_unavailable_checkout_dates.
+    """
+    from rateplans.models import RatePlanUnit, RatePlanRestriction
+
+    channel_field = CHANNEL_FIELDS[channel]
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        return {}
+
+    covered_from = start_date - timedelta(days=output_shift_days)
+    covered_to = end_date - timedelta(days=output_shift_days)
+
+    rpu_to_unit = dict(RatePlanUnit.objects.filter(
+        unit_id__in=unit_ids, rate_plan__is_active=True, **{f'rate_plan__{channel_field}': True},
+    ).values_list('id', 'unit_id'))
+    if not rpu_to_unit:
+        return {}
+
+    rows = RatePlanRestriction.objects.filter(
+        rate_plan_unit_id__in=rpu_to_unit.keys(), is_active=True, **{flag: True},
+        start_date__lte=covered_to, end_date__gte=covered_from,
+    ).values('rate_plan_unit_id', 'start_date', 'end_date')
+
+    result = {}
+    for row in rows:
+        unit_id = rpu_to_unit[row['rate_plan_unit_id']]
+        days = result.setdefault(unit_id, set())
+        current = max(row['start_date'], covered_from)
+        last = min(row['end_date'], covered_to)
+        while current <= last:
+            days.add(current + timedelta(days=output_shift_days))
+            current += timedelta(days=1)
+    return result
+
+
+def get_early_checkin_available_dates_by_unit(units, start_date, end_date, channel='booking_engine'):
+    """
+    {unit_id: {date, ...}} — даты внутри [start_date, end_date], на которые у
+    юнита ФАКТИЧЕСКИ доступен ранний заезд — та же проверка, что и
+    is_early_checkin_allowed (используется на единичном юните WidgetUnit.
+    checkin_options и WidgetUnitFilter.filter_early_checkin), только батчем
+    сразу для набора юнитов и диапазона дат:
+    - RatePlanRestriction.early_checkin_allowed=True на эту дату
+      (get_restriction_flag_dates_by_unit), И
+    - в этот день у юнита не выезжает (check_out) НИКАКАЯ другая активная
+      бронь — независимо от того, был ли у неё одобрен requested_late_checkout
+      (номер физически может быть ещё занят до стандартного времени выезда,
+      см. docstring is_early_checkin_allowed).
+
+    Раньше WidgetAvailabilityView (?mode=checkin&early_checkin=true) проверял
+    только первое условие — календарь мог подсвечивать зелёным дату, на
+    которую GET /units/?early_checkin=true и checkin_options уже корректно
+    показывали недоступность (конфликт с выездом соседней брони). Эта
+    функция — общая точка правды для обоих эндпоинтов.
+
+    Используется как require_dates_by_unit для get_unavailable_calendar_dates.
+    """
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        return {}
+
+    allowed_by_unit = get_restriction_flag_dates_by_unit(
+        units, start_date, end_date, 'early_checkin_allowed', channel=channel, output_shift_days=0,
+    )
+    if not allowed_by_unit:
+        return {}
+
+    departure_rows = Booking.objects.filter(
+        unit_id__in=allowed_by_unit.keys(), status__in=['awaiting_payment', 'pending', 'confirmed'],
+        check_out__gte=start_date, check_out__lte=end_date,
+    ).values('unit_id', 'check_out')
+    departures_by_unit = {}
+    for row in departure_rows:
+        departures_by_unit.setdefault(row['unit_id'], set()).add(row['check_out'])
+
+    result = {}
+    for unit_id, allowed_dates in allowed_by_unit.items():
+        remaining = allowed_dates - departures_by_unit.get(unit_id, set())
+        if remaining:
+            result[unit_id] = remaining
+    return result
+
+
+def get_late_checkout_available_dates_by_unit(units, start_date, end_date, channel='booking_engine'):
+    """
+    {unit_id: {date, ...}} — даты ВЫЕЗДА внутри [start_date, end_date], на
+    которые у юнита ФАКТИЧЕСКИ доступен поздний выезд — зеркальная версия
+    get_early_checkin_available_dates_by_unit для is_late_checkout_allowed:
+    - RatePlanRestriction.late_checkout_allowed=True на последнюю ночь
+      (date - 1), см. get_restriction_flag_dates_by_unit(output_shift_days=1), И
+    - в саму дату выезда у юнита не заезжает (check_in) НИКАКАЯ другая
+      активная бронь — независимо от того, был ли у неё одобрен
+      requested_early_checkin (номер понадобится раньше, чем гость
+      планирует его освободить, см. docstring is_late_checkout_allowed).
+
+    Второе условие СТРОЖЕ, чем конфликт из get_early_checkin_conflict_dates_by_unit
+    (используемый в get_unavailable_checkout_dates независимо от этого
+    фильтра) — тот блокирует обычный (не поздний) выезд, только если у
+    заезжающей брони одобрен requested_early_checkin; здесь же блокируется
+    ЛЮБОЙ заезд в этот день, т.к. поздний выезд по определению покушается на
+    время, когда номер уже может понадобиться следующему гостю. Без этой
+    функции WidgetAvailabilityView (?mode=checkout&late_checkout=true) считал
+    только первое условие и мог показать дату выезда доступной для позднего
+    выезда, даже когда в этот день кто-то заезжает — расхождение с реальной
+    is_late_checkout_allowed при создании брони.
+
+    Используется как require_dates_by_unit для get_unavailable_checkout_dates.
+    """
+    unit_ids = list(units.values_list('id', flat=True))
+    if not unit_ids:
+        return {}
+
+    allowed_by_unit = get_restriction_flag_dates_by_unit(
+        units, start_date, end_date, 'late_checkout_allowed', channel=channel, output_shift_days=1,
+    )
+    if not allowed_by_unit:
+        return {}
+
+    arrival_rows = Booking.objects.filter(
+        unit_id__in=allowed_by_unit.keys(), status__in=['awaiting_payment', 'pending', 'confirmed'],
+        check_in__gte=start_date, check_in__lte=end_date,
+    ).values('unit_id', 'check_in')
+    arrivals_by_unit = {}
+    for row in arrival_rows:
+        arrivals_by_unit.setdefault(row['unit_id'], set()).add(row['check_in'])
+
+    result = {}
+    for unit_id, allowed_dates in allowed_by_unit.items():
+        remaining = allowed_dates - arrivals_by_unit.get(unit_id, set())
+        if remaining:
+            result[unit_id] = remaining
+    return result
+
+
 def get_pricing_availability_by_unit(unit_ids, start_date, end_date):
     """
     Для каждого юнита и даты — доступен ли он к продаже хоть по одному из

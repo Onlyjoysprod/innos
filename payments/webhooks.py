@@ -7,6 +7,7 @@ from django.views.decorators.http import require_POST
 from django.core.exceptions import ObjectDoesNotExist
 from .models import Payment, PaymentProvider
 from .handlers import get_handler
+from .services import apply_payment_status_update
 
 
 @csrf_exempt
@@ -42,27 +43,6 @@ def payment_webhook(request, provider_slug):
     except ObjectDoesNotExist:
         return JsonResponse({'error': 'Payment not found'}, status=404)
 
-    # Обновляем статус
-    payment.external_status = status
-    if status == 'paid':
-        payment.mark_as_paid()  # вызовет смену статуса и обновление баланса/бронирования
-    elif status in ['failed', 'canceled']:
-        payment.status = status
-        payment.save()
-        # Бронь ждала именно этого платежа (awaiting_payment) — раз он не
-        # прошёл, освобождаем даты сразу, не дожидаясь TTL
-        # (expire_unpaid_bookings). Если бронь уже не в awaiting_payment
-        # (например, подтвердилась другим платежом) — не трогаем.
-        if payment.booking_id and payment.booking.status == 'awaiting_payment':
-            from bookings.services import cancel_booking
-            from bookings.notifications import notify_guest_booking_payment_failed
-            cancel_booking(payment.booking, reason='payment_failed')
-            notify_guest_booking_payment_failed(payment.booking)
-    elif status == 'refunded':
-        payment.status = status
-        payment.save()
-    else:
-        # Если статус неизвестный, просто сохраняем external_status
-        payment.save()
+    apply_payment_status_update(payment, status)
 
     return JsonResponse({'status': 'ok'})

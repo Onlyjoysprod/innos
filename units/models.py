@@ -269,6 +269,35 @@ class UnitService(models.Model):
         return f"{self.unit.name} - {self.service.name}"
 
 
+class CategoryService(models.Model):
+    """
+    Услуга, подключённая сразу ко ВСЕМ единицам категории — чтобы не
+    подключать одну и ту же услугу отдельно к каждому юниту категории.
+    Эффективный список услуг юнита — объединение CategoryService его
+    категории (если есть) и его собственных UnitService, см.
+    services.utils.get_effective_unit_services(): запись на уровне ЮНИТА
+    (в любую сторону — и is_available=True, и is_available=False) всегда
+    побеждает запись на уровне категории для той же услуги.
+    """
+    category = models.ForeignKey(
+        UnitCategory, on_delete=models.CASCADE, related_name='category_services', verbose_name='Категория'
+    )
+    service = models.ForeignKey(
+        'services.Service', on_delete=models.CASCADE, related_name='categories', verbose_name='Услуга'
+    )
+    is_available = models.BooleanField(default=True, verbose_name='Доступна')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'category_services'
+        unique_together = ('category', 'service')
+        verbose_name = 'Услуга категории'
+        verbose_name_plural = 'Услуги категорий'
+
+    def __str__(self):
+        return f"{self.category.name} - {self.service.name}"
+
+
 class ManagerUnitAccess(models.Model):
     """
     Разрешение конкретному менеджеру работать с конкретной единицей — нужно

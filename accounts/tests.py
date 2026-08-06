@@ -237,19 +237,29 @@ class TariffSubscribeTests(APITestCase):
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.data['id'], second.data['id'])
 
-    def test_subscribe_different_tariff_blocked_while_pending(self):
+    def test_subscribe_different_tariff_auto_cancels_pending_payment(self):
+        """
+        Смена тарифа при зависшем pending-платеже за прежний — платёж за
+        прежний тариф отменяется автоматически, без отдельного ручного шага
+        (см. create_subscription_payment) — subscription больше нельзя
+        отменить вручную (см. test_manual_cancel_of_subscription_payment_is_rejected).
+        """
         first = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
-        resp = self.client.post(f'/api/v1/tariffs/{self.tariff_b.id}/subscribe/')
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(int(resp.data['existing_payment_id']), first.data['id'])
-
-    def test_cancel_pending_payment_unblocks_new_subscribe(self):
-        first = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
-        cancel_resp = self.client.post(f'/api/v1/payments/{first.data["id"]}/cancel/')
-        self.assertEqual(cancel_resp.status_code, 200)
-
         resp = self.client.post(f'/api/v1/tariffs/{self.tariff_b.id}/subscribe/')
         self.assertEqual(resp.status_code, 201, resp.data)
+
+        old_payment = Payment.objects.get(id=first.data['id'])
+        self.assertEqual(old_payment.status, 'canceled')
+        new_payment = Payment.objects.get(id=resp.data['id'])
+        self.assertEqual(new_payment.tariff_id, self.tariff_b.id)
+        self.assertEqual(new_payment.status, 'pending')
+
+    def test_manual_cancel_of_subscription_payment_is_rejected(self):
+        first = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
+        cancel_resp = self.client.post(f'/api/v1/payments/{first.data["id"]}/cancel/')
+        self.assertEqual(cancel_resp.status_code, 400)
+        payment = Payment.objects.get(id=first.data['id'])
+        self.assertEqual(payment.status, 'pending')
 
     def test_subscribe_blocked_when_over_tariff_limits(self):
         from hotels.models import Hotel

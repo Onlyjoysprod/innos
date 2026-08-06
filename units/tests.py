@@ -233,6 +233,110 @@ class UnitServicesBreakdownApiTests(APITestCase):
         self.assertNotIn('Завтрак', optional_names)
 
 
+class CategoryServiceApiTests(APITestCase):
+    """CRUD услуг на уровне категории (/api/v1/unit-categories/{id}/...) + UnitViewSet.effective_services."""
+
+    def setUp(self):
+        from services.models import Service
+
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('category_service_api_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.category = UnitCategory.objects.create(hotel=self.hotel, name='Standard')
+        self.unit = Unit.objects.create(hotel=self.hotel, category=self.category, name='R', adult_capacity=2)
+        self.wifi = Service.objects.create(user=self.user, name='Wi-Fi', price=0)
+        self.breakfast = Service.objects.create(user=self.user, name='Завтрак', price=500)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_add_service_connects_to_category_and_reaches_unit(self):
+        resp = self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id, self.breakfast.id]}, format='json',
+        )
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(len(resp.data), 2)
+
+        effective_resp = self.client.get(f'/api/v1/units/{self.unit.id}/effective_services/')
+        self.assertEqual(effective_resp.status_code, 200)
+        by_name = {row['service_name']: row for row in effective_resp.data}
+        self.assertEqual(by_name['Wi-Fi']['source'], 'category')
+        self.assertEqual(by_name['Завтрак']['source'], 'category')
+
+    def test_add_service_duplicate_returns_409(self):
+        self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        resp = self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_update_service_changes_availability(self):
+        self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        resp = self.client.patch(
+            f'/api/v1/unit-categories/{self.category.id}/update_service/',
+            data={'service_ids': [self.wifi.id], 'is_available': False}, format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertFalse(resp.data['updated'][0]['is_available'])
+
+        effective_resp = self.client.get(f'/api/v1/units/{self.unit.id}/effective_services/')
+        row = next(r for r in effective_resp.data if r['service_name'] == 'Wi-Fi')
+        self.assertFalse(row['is_available'])
+
+    def test_remove_service_deletes_category_connection(self):
+        self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        resp = self.client.delete(
+            f'/api/v1/unit-categories/{self.category.id}/remove_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        effective_resp = self.client.get(f'/api/v1/units/{self.unit.id}/effective_services/')
+        self.assertEqual(effective_resp.data, [])
+
+    def test_services_action_lists_category_connections(self):
+        self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        resp = self.client.get(f'/api/v1/unit-categories/{self.category.id}/services/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(resp.data[0]['service_name'], 'Wi-Fi')
+
+    def test_unit_level_service_overrides_category_in_effective_services(self):
+        from units.models import UnitService
+        self.client.post(
+            f'/api/v1/unit-categories/{self.category.id}/add_service/',
+            data={'service_ids': [self.breakfast.id], 'is_available': True}, format='json',
+        )
+        UnitService.objects.create(unit=self.unit, service=self.breakfast, is_available=False)
+
+        effective_resp = self.client.get(f'/api/v1/units/{self.unit.id}/effective_services/')
+        row = next(r for r in effective_resp.data if r['service_name'] == 'Завтрак')
+        self.assertFalse(row['is_available'])
+        self.assertEqual(row['source'], 'unit')
+
+    def test_cannot_manage_services_of_other_owners_category(self):
+        other_owner = create_active_user('other_category_service_owner', tariff=self.trial)
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_category = UnitCategory.objects.create(hotel=other_hotel, name='Other')
+        resp = self.client.post(
+            f'/api/v1/unit-categories/{other_category.id}/add_service/',
+            data={'service_ids': [self.wifi.id]}, format='json',
+        )
+        self.assertEqual(resp.status_code, 404)  # чужая категория не видна в get_queryset()
+
+
 class UnitCheckinOptionsApiTests(APITestCase):
     """Предпросмотр доступности раннего заезда/позднего выезда через API — до создания брони."""
 

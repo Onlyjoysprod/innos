@@ -5,7 +5,7 @@ from drf_spectacular.utils import extend_schema_field, inline_serializer
 from core.permissions import get_effective_owner
 from core.utils import absolute_media_url
 from hotels.models import Hotel
-from .models import Unit, UnitCategory, UnitService
+from .models import Unit, UnitCategory, UnitService, CategoryService
 
 
 class UnitCategorySerializer(serializers.ModelSerializer):
@@ -128,3 +128,37 @@ class UnitServiceSerializer(serializers.ModelSerializer):
         model = UnitService
         fields = ['id', 'service', 'service_name', 'service_price', 'is_available', 'created_at']
         read_only_fields = ['id', 'created_at']
+
+
+class CategoryServiceSerializer(serializers.ModelSerializer):
+    """
+    Аналог UnitServiceSerializer, но на уровне категории — услуга,
+    подключённая так, сразу доступна (с учётом переопределений, см.
+    services.utils.get_effective_unit_services) всем единицам категории.
+    """
+    service_name = serializers.CharField(source='service.name', read_only=True)
+    service_price = serializers.DecimalField(
+        source='service.price', max_digits=10, decimal_places=2, read_only=True
+    )
+
+    class Meta:
+        model = CategoryService
+        fields = ['id', 'service', 'service_name', 'service_price', 'is_available', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+
+class EffectiveUnitServiceSerializer(serializers.Serializer):
+    """
+    Ответ UnitViewSet.effective_services — итоговый (после объединения
+    юнит+категория) список услуг юнита с указанием источника, чтобы фронт
+    мог показать, откуда взялась запись и что переопределяет что.
+    """
+    service = serializers.IntegerField(source='service.id')
+    service_name = serializers.CharField(source='service.name')
+    service_price = serializers.DecimalField(source='service.price', max_digits=10, decimal_places=2)
+    is_available = serializers.BooleanField()
+    source = serializers.ChoiceField(
+        choices=['unit', 'category'],
+        help_text='unit — подключена напрямую к этому юниту (переопределяет категорию, если та же '
+                   'услуга есть и там); category — подключена только через категорию юнита.'
+    )
