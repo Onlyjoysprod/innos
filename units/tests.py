@@ -499,3 +499,58 @@ class UnitAvailabilityBoundaryDayTests(APITestCase):
         data = self._availability('2026-08-01', '2026-08-06')
         self.assertTrue(data['2026-08-04'])  # день до заезда свободен
         self.assertFalse(data['2026-08-05'])  # сам check_in занят как обычно
+
+
+class UnitListAvailabilityFilterTests(APITestCase):
+    """
+    GET /api/v1/units/?start_date=&end_date= (UnitFilter.filter_available,
+    общий с WidgetUnitFilter) — занятость должна совпадать с
+    bookings.utils.is_available_for_dates, а не наивным пересечением
+    интервалов (check_in__lt=end_date, check_out__gt=start_date), которое
+    пропускало конфликт requested_early_checkin/requested_late_checkout на
+    граничный день.
+    """
+
+    def setUp(self):
+        from bookings.models import Booking
+
+        self.Booking = Booking
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('unit_list_avail_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def _search_ids(self, start, end):
+        resp = self.client.get(f'/api/v1/units/?start_date={start}&end_date={end}')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        return {u['id'] for u in resp.data['results']}
+
+    def test_excludes_unit_with_early_checkin_conflict_on_search_end_date(self):
+        """
+        Баг из промпта фронта: бронь заезжает в conflict_day с одобренным
+        requested_early_checkin — номер физически занят раньше стандартного
+        часа заезда. Поиск, чей end_date совпадает с этим check_in, не
+        должен вернуть этот юнит.
+        """
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 26), check_out=date(2026, 8, 28), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed', requested_early_checkin=True,
+        )
+        self.assertEqual(self._search_ids('2026-08-25', '2026-08-26'), set())
+
+    def test_excludes_unit_with_late_checkout_conflict_on_search_start_date(self):
+        """Зеркало: requested_late_checkout соседней брони, выехавшей в start_date поиска."""
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 24), check_out=date(2026, 8, 26), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed', requested_late_checkout=True,
+        )
+        self.assertEqual(self._search_ids('2026-08-26', '2026-08-27'), set())
+
+    def test_ordinary_handover_without_flags_does_not_exclude_unit(self):
+        self.Booking.objects.create(
+            unit=self.unit, check_in=date(2026, 8, 26), check_out=date(2026, 8, 28), guests_count=1,
+            is_manual=True, total_price=1000, status='confirmed',
+        )
+        self.assertEqual(self._search_ids('2026-08-25', '2026-08-26'), {self.unit.id})
+        self.assertEqual(self._search_ids('2026-08-28', '2026-08-29'), {self.unit.id})

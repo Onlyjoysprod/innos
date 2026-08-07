@@ -59,6 +59,15 @@ class UnitFilter(filters.FilterSet):
         return queryset.filter(id__in=Subquery(unit_ids))
 
     def filter_available(self, queryset, name, value):
+        """
+        Занятость единицы на [start_date, end_date) — то же условие, что и
+        bookings.utils.is_available_for_dates (обычное пересечение ночей +
+        одобренные выходы за стандартный час на граничный день,
+        requested_late_checkout/requested_early_checkin соседней брони), не
+        просто наивное пересечение интервалов дат. Юнит не должен попадать в
+        результаты поиска, если реальную бронь на эти даты сервер бы
+        отклонил из-за такого конфликта.
+        """
         start_date = self.data.get('start_date')
         end_date = self.data.get('end_date')
         if not start_date or not end_date:
@@ -67,7 +76,9 @@ class UnitFilter(filters.FilterSet):
         overlapping_bookings = Booking.objects.filter(
             unit=OuterRef('pk'),
             status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
-            check_in__lt=end_date,
-            check_out__gt=start_date
+        ).filter(
+            Q(check_in__lt=end_date, check_out__gt=start_date) |
+            Q(check_out=start_date, requested_late_checkout=True) |
+            Q(check_in=end_date, requested_early_checkin=True)
         )
         return queryset.filter(~Exists(overlapping_bookings))

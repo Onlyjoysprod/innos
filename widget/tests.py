@@ -921,6 +921,58 @@ class WidgetAvailabilityTests(APITestCase):
         resp = self.client.get(f'/api/widget/{self.widget.widget_key}/units/?early_checkin=true')
         self.assertEqual(resp.status_code, 400)
 
+    def test_units_list_excludes_unit_with_early_checkin_conflict_on_search_end_date(self):
+        """
+        Баг из промпта фронта: бронь на unit_a заезжает в conflict_day с
+        одобренным requested_early_checkin — номер физически занят раньше
+        стандартного часа заезда в этот день. Поиск, чей end_date совпадает
+        с этим check_in, не должен включать unit_a в результаты — наивое
+        пересечение интервалов (check_in__lt=end_date, check_out__gt=start_date)
+        это пропускало, т.к. end_date(поиска)==check_in(брони) само по себе
+        не считается пересечением интервалов.
+        """
+        conflict_day = self.range_start + timedelta(days=2)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=conflict_day, check_out=conflict_day + timedelta(days=2),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+            requested_early_checkin=True,
+        )
+        resp, results = self._get_units(
+            start_date=str(conflict_day - timedelta(days=1)), end_date=str(conflict_day),
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({u['id'] for u in results}, {self.unit_b.id})
+
+    def test_units_list_excludes_unit_with_late_checkout_conflict_on_search_start_date(self):
+        """Зеркало: requested_late_checkout соседней брони, выехавшей в start_date поиска."""
+        conflict_day = self.range_start + timedelta(days=2)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=conflict_day - timedelta(days=2), check_out=conflict_day,
+            guests_count=1, total_price=1000, source='widget', status='pending',
+            requested_late_checkout=True,
+        )
+        resp, results = self._get_units(
+            start_date=str(conflict_day), end_date=str(conflict_day + timedelta(days=1)),
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({u['id'] for u in results}, {self.unit_b.id})
+
+    def test_units_list_allows_ordinary_handover_without_flags(self):
+        """Обычная пересменка (без флагов) не блокирует ни заезд, ни выезд в этот день."""
+        handover_day = self.range_start + timedelta(days=2)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=handover_day, check_out=handover_day + timedelta(days=2),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+        )
+        resp, results = self._get_units(
+            start_date=str(handover_day - timedelta(days=1)), end_date=str(handover_day),
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({u['id'] for u in results}, {self.unit_a.id, self.unit_b.id})
+
 
 class WidgetServicesTests(APITestCase):
     def setUp(self):
