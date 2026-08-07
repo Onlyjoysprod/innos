@@ -8,7 +8,7 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import (
-    make_trial_tariff, create_active_user, create_manager_user, make_rate_plan, make_rate_plan_with_price,
+    make_trial_tariff, make_tariff, create_active_user, create_manager_user, make_rate_plan, make_rate_plan_with_price,
     add_rate_plan_period,
 )
 from hotels.models import Hotel
@@ -1276,6 +1276,28 @@ class WidgetConfigCrudTests(APITestCase):
         self.assertEqual(resp.data['effective_theme']['button']['background_color'], '#123456')
         self.assertEqual(resp.data['effective_theme']['button']['border_radius'], 8)  # дефолт
         self.assertEqual(resp.data['effective_theme']['container']['border_radius'], 8)  # незатронутый раздел
+
+
+class WidgetTariffLimitTests(APITestCase):
+    """Лимит виджетов — по тарифу владельца, как max_hotels/max_units/max_sales_channels."""
+
+    def test_limit_allows_up_to_max_then_rejects(self):
+        tariff = make_tariff('__widget_limit_test__', max_widgets=1)
+        owner = create_active_user('widget_limit_owner', tariff=tariff)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+
+        r1 = self.client.post('/api/v1/widget-configs/', data={'name': 'Widget A'})
+        self.assertEqual(r1.status_code, 201, r1.data)
+
+        r2 = self.client.post('/api/v1/widget-configs/', data={'name': 'Widget B'})
+        self.assertEqual(r2.status_code, 400, r2.data)
+
+    def test_trial_tariff_allows_widgets_by_default(self):
+        """Дефолт max_widgets=1 на модели — в отличие от max_sales_channels/max_managers (default=0)."""
+        owner = create_active_user('widget_limit_trial', tariff=make_trial_tariff())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+        resp = self.client.post('/api/v1/widget-configs/', data={'name': 'Trial Widget'})
+        self.assertEqual(resp.status_code, 201, resp.data)
 
 
 class WidgetPublicConfigTests(APITestCase):

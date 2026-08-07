@@ -54,6 +54,13 @@ class Tariff(models.Model):
                    'завести владелец на этом тарифе — 0 означает, что каналы продаж на тарифе '
                    'недоступны вовсе. См. sales_channels.views.ChannelConnectionViewSet.perform_create.'
     )
+    max_widgets = models.PositiveIntegerField(
+        default=1,
+        verbose_name='Максимум виджетов',
+        help_text='Сколько встраиваемых виджетов (widget.Widget) может завести владелец на этом '
+                   'тарифе — 0 означает, что виджеты на тарифе недоступны вовсе. См. '
+                   'widget.views.WidgetViewSet.perform_create.'
+    )
 
     # Дополнительные возможности
     is_active = models.BooleanField(default=True, verbose_name='Активен')

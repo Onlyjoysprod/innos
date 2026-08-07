@@ -60,7 +60,24 @@ class WidgetViewSet(viewsets.ModelViewSet):
         return Widget.objects.filter(user=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(user=resolve_owner_for_write(self.request))
+        """Лимит виджетов — по тарифу владельца, та же схема, что и max_hotels/max_units."""
+        user = resolve_owner_for_write(self.request)
+        tariff = user.tariff
+
+        if not tariff:
+            raise ValidationError({
+                'detail': _('У вас нет активного тарифа. Обратитесь к администратору.')
+            })
+
+        widget_count = Widget.objects.filter(user=user).count()
+        if widget_count >= tariff.max_widgets:
+            raise ValidationError({
+                'detail': _(
+                    'Вы достигли лимита виджетов по вашему тарифу "%(name)s". Максимум: %(max)s.'
+                ) % {'name': tariff.name, 'max': tariff.max_widgets}
+            })
+
+        serializer.save(user=user)
 
     @extend_schema(request=None, responses=WidgetSerializer)
     @action(detail=True, methods=['post'])
