@@ -826,18 +826,25 @@ def get_unavailable_calendar_dates(units, start_date, end_date, channel='booking
     """
     Для публичного календаря виджета (WidgetAvailabilityView, mode=checkin —
     режим по умолчанию) — даты внутри [start_date, end_date], на которые НИ
-    ОДИН юнит из `units` не может принять заезд (нет ни одного юнита
-    одновременно свободного, см. get_occupied_dates_by_unit, И продающегося,
-    см. get_sellable_dates_by_unit). Пустой `units` (виджет без единиц в
-    области действия) — считаем недоступными вообще все даты диапазона,
+    ОДИН юнит из `units` не может принять заезд. Юнит годится для заезда в
+    дату D, только если ночь D у него свободна и продаётся (см.
+    get_occupied_dates_by_unit/get_sellable_dates_by_unit), И у него есть
+    хотя бы одна РЕАЛЬНО ДОСТИЖИМАЯ дата выезда после D — иначе mode=checkin
+    показывал бы дату доступной, а следующий запрос mode=checkout для неё
+    возвращал бы пустоту (тупик без объяснения для гостя). "Достижимая"
+    означает то же самое, что проверяет get_unavailable_checkout_dates:
+    непрерывная свободность ночей от D и отсутствие конфликта раннего
+    заезда соседней брони (get_early_checkin_conflict_dates_by_unit) на
+    саму дату выезда. Пустой `units` (виджет без единиц в области
+    действия) — считаем недоступными вообще все даты диапазона,
     бронировать нечего.
 
     require_dates_by_unit — необязательный доп. фильтр (WidgetAvailabilityView,
     ?early_checkin=true): {unit_id: {date, ...}} дат, на которые ДОПОЛНИТЕЛЬНО
     должно быть открыто нужное (см. get_restriction_flag_dates_by_unit). Не
-    заменяет обычную проверку занятости/продажи, а сужает её — юнит
-    учитывается для даты, только если она входит и в это множество тоже.
-    None (по умолчанию) — доп. фильтра нет, поведение как раньше.
+    заменяет проверку занятости/продажи/достижимости выезда, а сужает её —
+    юнит учитывается для даты, только если она входит и в это множество
+    тоже. None (по умолчанию) — доп. фильтра нет, поведение как раньше.
 
     Возвращает отсортированный список date.
     """
@@ -852,12 +859,56 @@ def get_unavailable_calendar_dates(units, start_date, end_date, channel='booking
 
     occupied_by_unit = get_occupied_dates_by_unit(unit_ids, start_date, end_date)
     sellable_by_unit = get_sellable_dates_by_unit(units, start_date, end_date, channel=channel)
+    # +1 день сверх диапазона — чтобы конфликт раннего заезда соседа был
+    # известен и для даты выезда сразу за последней ночью диапазона (когда
+    # непрерывный "прогон" свободности упирается в конец start_date..end_date,
+    # а не в реально занятую ночь).
+    conflict_by_unit = get_early_checkin_conflict_dates_by_unit(unit_ids, start_date, end_date + timedelta(days=1))
+
+    reachable_by_unit = {}
+    for uid in unit_ids:
+        occ = occupied_by_unit.get(uid, set())
+        sell = sellable_by_unit.get(uid, set())
+        conflict = conflict_by_unit.get(uid, set())
+        reachable = set()
+
+        # Один проход по диапазону: копим текущий "прогон" непрерывно
+        # свободных+продающихся ночей, на его закрытии (первая занятая/
+        # непродающаяся ночь, включая сентинел end_date+1) сразу считаем,
+        # какие даты заезда внутри этого прогона реально достижимы.
+        run_start = None
+        night = start_date
+        sentinel = end_date + timedelta(days=1)
+        while night <= sentinel:
+            free_night = night <= end_date and night in sell and night not in occ
+            if free_night:
+                if run_start is None:
+                    run_start = night
+            elif run_start is not None:
+                run_end = night - timedelta(days=1)
+                # Максимальная дата выезда в (run_start, run_end+1], не
+                # попадающая в конфликт раннего заезда соседней брони.
+                max_good = None
+                d = run_start + timedelta(days=1)
+                last_checkout = run_end + timedelta(days=1)
+                while d <= last_checkout:
+                    if d not in conflict:
+                        max_good = d
+                    d += timedelta(days=1)
+                if max_good is not None:
+                    d = run_start
+                    while d < max_good:
+                        reachable.add(d)
+                        d += timedelta(days=1)
+                run_start = None
+            night += timedelta(days=1)
+        reachable_by_unit[uid] = reachable
 
     unavailable = []
     current = start_date
     while current <= end_date:
         any_free = any(
-            current in sellable_by_unit.get(uid, ()) and current not in occupied_by_unit.get(uid, ())
+            current in reachable_by_unit.get(uid, ())
             and (require_dates_by_unit is None or current in require_dates_by_unit.get(uid, ()))
             for uid in unit_ids
         )

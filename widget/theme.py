@@ -11,6 +11,7 @@ DEFAULT_WIDGET_THEME = {
         'border_color': '#E0E0E0',
         'border_width': 1,
         'border_radius': 8,
+        'text_color': '#1A1A1A',
     },
     'button': {
         'background_color': '#2F80ED',

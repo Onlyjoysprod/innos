@@ -41,8 +41,7 @@ class WidgetPublicConfigSerializer(serializers.Serializer):
     search_button_text = serializers.CharField()
     layout = serializers.CharField()
     layout_breakpoint = serializers.IntegerField()
-    catalog_columns = serializers.IntegerField()
-    catalog_rows = serializers.IntegerField()
+    catalog_cards_per_slide = serializers.IntegerField()
     default_language = serializers.CharField()
     early_checkin_available = serializers.BooleanField(
         help_text='True, если хотя бы у одного активного тарифа юнита области виджета (годного для '
@@ -67,7 +66,7 @@ class WidgetSerializer(serializers.ModelSerializer):
             'id', 'name', 'widget_type', 'widget_key', 'is_active',
             'hotels', 'units', 'categories', 'theme', 'effective_theme', 'allowed_domains',
             'search_button_text', 'layout', 'layout_breakpoint',
-            'catalog_columns', 'catalog_rows', 'default_language',
+            'catalog_cards_per_slide', 'default_language',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'widget_key', 'created_at', 'updated_at']

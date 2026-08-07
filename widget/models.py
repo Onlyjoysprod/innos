@@ -54,13 +54,9 @@ class Widget(models.Model):
                    'планшетный брейкпоинт), но владелец может задать своё значение.'
     )
 
-    catalog_columns = models.PositiveSmallIntegerField(
+    catalog_cards_per_slide = models.PositiveSmallIntegerField(
         default=3, validators=[MinValueValidator(1), MaxValueValidator(6)],
-        verbose_name='Колонок в сетке каталога (1-6)',
-    )
-    catalog_rows = models.PositiveSmallIntegerField(
-        default=3, validators=[MinValueValidator(1), MaxValueValidator(10)],
-        verbose_name='Строк в сетке каталога (1-10)',
+        verbose_name='Карточек в слайде каталога (1-6)',
     )
 
     default_language = models.CharField(
@@ -102,8 +98,7 @@ class Widget(models.Model):
             self.layout = self._meta.get_field('layout').default
             self.layout_breakpoint = self._meta.get_field('layout_breakpoint').default
         elif self.widget_type == 'booking':
-            self.catalog_columns = self._meta.get_field('catalog_columns').default
-            self.catalog_rows = self._meta.get_field('catalog_rows').default
+            self.catalog_cards_per_slide = self._meta.get_field('catalog_cards_per_slide').default
 
     def regenerate_key(self):
         self.widget_key = uuid.uuid4().hex

@@ -34,33 +34,38 @@ def get_effective_unit_services(unit):
 
 def get_unit_services_breakdown(unit, rate_plan=None):
     """
-    Услуги единицы (см. get_effective_unit_services — юнит + его категория),
-    разбитые на:
-    - included — ничего не стоят гостю: либо входят в выбранный тариф
-      (rate_plan.included_services), либо у услуги нулевая цена (бесплатные
-      услуги юнита вроде Wi-Fi показываются как оказываемые всегда, вне
-      зависимости от тарифа).
-    - optional — платные услуги юнита, не входящие в тариф — можно докупить
-      отдельно при бронировании (стоимость * кол-во суток брони).
+    Услуги единицы, разбитые на:
+    - included — ничего не стоят гостю: объединение (а) rate_plan.included_services
+      напрямую (стоимость услуги игнорируется, при брони подключается с
+      price_at_booking=0) и (б) бесплатных (price=0) услуг, эффективно
+      подключённых к юниту (см. get_effective_unit_services — юнит + его
+      категория, вроде бесплатного Wi-Fi). Дедуп по id услуги.
+    - optional — платные (price>0) услуги, эффективно подключённые к юниту,
+      не входящие в included — можно докупить отдельно при бронировании
+      (стоимость * кол-во суток брони).
 
-    Услуга должна быть эффективно подключена к юниту (напрямую или через
-    категорию, с is_available=True), чтобы вообще быть применимой к брони
-    этого юнита — включение услуги в тариф само по себе не даёт её этому
-    юниту, если она физически не подключена к нему ни одним из двух способов.
+    Подключённость к юниту/категории (get_effective_unit_services,
+    is_available=True) — обязательное предусловие ТОЛЬКО для optional.
+    Услуга из rate_plan.included_services не требует отдельного подключения
+    к юниту/категории — «включено в тариф» само по себе достаточно (это
+    услуги, уже оплаченные в стоимости проживания, а не докупаемые доп.
+    услуги вроде UnitService/CategoryService).
     """
-    included_ids = set(rate_plan.included_services.values_list('id', flat=True)) if rate_plan else set()
+    included_by_id = {}
+    if rate_plan:
+        for service in rate_plan.included_services.all():
+            included_by_id[service.id] = service
 
-    included = []
     optional = []
     for entry in get_effective_unit_services(unit).values():
         service, is_available = entry['service'], entry['is_available']
-        if not is_available:
+        if not is_available or service.id in included_by_id:
             continue
-        if service.id in included_ids or service.price == 0:
-            included.append(service)
+        if service.price == 0:
+            included_by_id[service.id] = service
         else:
             optional.append(service)
-    return {'included': included, 'optional': optional}
+    return {'included': list(included_by_id.values()), 'optional': optional}
 
 
 def attach_included_and_free_services(booking):

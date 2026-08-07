@@ -721,6 +721,33 @@ class WidgetAvailabilityTests(APITestCase):
         booking_b.save(update_fields=['requested_early_checkin'])
         self.assertIn(str(arrival_day), checkout_availability())
 
+    def test_checkin_mode_hides_dead_end_dates_with_no_reachable_checkout(self):
+        """
+        Баг из промпта фронта: ночь dead_end_day свободна, но следующая ночь
+        занята соседней бронью с одобренным ранним заездом — единственный
+        возможный выезд для брони, заехавшей в dead_end_day, это
+        dead_end_day + 1, а он заблокирован конфликтом раннего заезда
+        (get_early_checkin_conflict_dates_by_unit). У dead_end_day нет ни
+        одной реально достижимой даты выезда — mode=checkin не должен
+        показывать её доступной, иначе следующий запрос mode=checkout для
+        неё вернул бы пустоту без объяснения.
+        """
+        dead_end_day = self.range_start + timedelta(days=2)
+        neighbor_check_in = dead_end_day + timedelta(days=1)
+        Booking.objects.create(
+            unit=self.unit_a, rate_plan=self._rate_plan_for(self.unit_a),
+            check_in=neighbor_check_in, check_out=neighbor_check_in + timedelta(days=2),
+            guests_count=1, total_price=1000, source='widget', status='pending',
+            requested_early_checkin=True,
+        )
+        resp = self._get_availability(unit_id=self.unit_a.id)
+        self.assertEqual(resp.status_code, 200)
+        unavailable = set(resp.data['unavailable_dates'])
+        self.assertIn(str(dead_end_day), unavailable)
+        # День раньше dead_end_day всё ещё доступен как заезд — у него есть
+        # незаблокированный выезд (сам dead_end_day, ещё не в конфликте).
+        self.assertNotIn(str(dead_end_day - timedelta(days=1)), unavailable)
+
     def test_early_checkin_filter_narrows_checkin_availability(self):
         from rateplans.models import RatePlanUnit, set_restriction
         plan_a = self._rate_plan_for(self.unit_a)
@@ -1500,22 +1527,21 @@ class WidgetTypeSpecificFieldsNormalizationTests(APITestCase):
     def test_booking_widget_resets_catalog_only_fields(self):
         widget = Widget.objects.create(
             user=self.owner, name='Booking', widget_type='booking',
-            catalog_columns=6, catalog_rows=10,
+            catalog_cards_per_slide=6,
         )
         widget.refresh_from_db()
-        self.assertEqual(widget.catalog_columns, 3)
-        self.assertEqual(widget.catalog_rows, 3)
+        self.assertEqual(widget.catalog_cards_per_slide, 3)
 
     def test_switching_type_resets_now_inapplicable_fields(self):
         widget = Widget.objects.create(
             user=self.owner, name='Switchable', widget_type='booking', layout='vertical',
         )
         widget.widget_type = 'catalog'
-        widget.catalog_columns = 5
+        widget.catalog_cards_per_slide = 5
         widget.save()
         widget.refresh_from_db()
         self.assertEqual(widget.layout, 'horizontal')
-        self.assertEqual(widget.catalog_columns, 5)
+        self.assertEqual(widget.catalog_cards_per_slide, 5)
 
 
 class WidgetLanguageTests(APITestCase):

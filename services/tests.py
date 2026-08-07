@@ -44,11 +44,18 @@ class ServicesBreakdownTests(APITestCase):
         self.assertIn(self.breakfast, breakdown['included'])
         self.assertIn(self.spa, breakdown['optional'])
 
-    def test_service_not_connected_to_unit_is_ignored(self):
+    def test_rate_plan_included_service_shown_even_without_unit_connection(self):
+        """
+        Услуга, добавленная в RatePlan.included_services, но не подключённая
+        ни к юниту (UnitService), ни к его категории (CategoryService) —
+        всё равно included: «включено в тариф» само по себе достаточное
+        основание, отдельное подключение к юниту для этого не требуется
+        (в отличие от optional-услуг, докупаемых отдельно).
+        """
         other_service = Service.objects.create(user=self.owner, name='Unrelated', price=200)
         self.rate_plan.included_services.add(other_service)
         breakdown = get_unit_services_breakdown(self.unit, rate_plan=self.rate_plan)
-        self.assertNotIn(other_service, breakdown['included'])
+        self.assertIn(other_service, breakdown['included'])
         self.assertNotIn(other_service, breakdown['optional'])
 
 
@@ -154,6 +161,21 @@ class AttachServicesToBookingTests(APITestCase):
         self.assertEqual(wifi_bs.price_at_booking, 0)
         self.assertEqual(breakfast_bs.price_at_booking, 0)
         self.assertEqual(wifi_bs.quantity, 3)
+
+    def test_rate_plan_included_service_attached_even_without_unit_connection(self):
+        """
+        Баг из промпта фронта: услуга включена в тариф, но не подключена ни
+        к юниту, ни к его категории — гость всё равно должен получить её
+        бесплатно подключённой к брони, а не потерять её вовсе.
+        """
+        spa = Service.objects.create(user=self.owner, name='Спа', price=1000)
+        self.rate_plan.included_services.add(spa)
+
+        attach_included_and_free_services(self.booking)
+
+        spa_bs = BookingService.objects.get(booking=self.booking, service=spa)
+        self.assertEqual(spa_bs.price_at_booking, 0)
+        self.assertEqual(spa_bs.quantity, 3)
 
     def test_additional_service_multiplies_by_nights_and_increases_total_price(self):
         spa = Service.objects.create(user=self.owner, name='Спа', price=500)
