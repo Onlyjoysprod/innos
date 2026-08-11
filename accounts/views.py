@@ -25,7 +25,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema, inline_serializer
 from drf_spectacular.types import OpenApiTypes
-from .throttles import RegisterThrottle, ResendConfirmationThrottle
+from .throttles import RegisterThrottle, ResendConfirmationThrottle, PasswordResetThrottle
 from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from uploads.serializers import UploadSerializer
 from payments.serializers import PaymentSerializer
@@ -344,11 +344,14 @@ class LogoutView(APIView):
 
 class TariffViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    API для просмотра тарифов (только чтение) и оформления подписки.
+    API для просмотра тарифов (только чтение, публично — используется в
+    т.ч. на лендинге для неавторизованных посетителей) и оформления
+    подписки (subscribe — уже авторизованное действие, см. его собственный
+    permission_classes на @action ниже, дефолт вьюсета его не затрагивает).
     """
     queryset = Tariff.objects.filter(is_active=True, is_for_all=True)
     serializer_class = TariffSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
 
     @extend_schema(
         request=inline_serializer('SubscribeRequest', {
@@ -458,8 +461,11 @@ class RegisterView(generics.CreateAPIView):
             html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
         )
 
-        print(f"Ссылка для фронта: {confirm_url}")
-        print(f"Прямая ссылка на API (для разработки): {api_url}")
+        # Только для локальной разработки без настоящего SMTP — см. комментарий
+        # у PasswordResetRequestView.post выше.
+        if settings.DEBUG:
+            print(f"Ссылка для фронта: {confirm_url}")
+            print(f"Прямая ссылка на API (для разработки): {api_url}")
 
         return Response({
             'id': user.id,
@@ -474,15 +480,25 @@ class ConfirmEmailView(APIView):
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT})
     def get(self, request, token):
+        """
+        Идемпотентно: повторный переход по уже использованной ссылке (двойной
+        клик, обновление страницы, ретрай сети после потерянного ответа) —
+        200, не 404. 404 — только для токена, которого не существует вовсе
+        (в т.ч. уже НЕактуального: ResendConfirmationView при перевыпуске
+        меняет token и обнуляет confirmed, так что старый подтверждённый
+        токен сюда не попадёт — get(token=token) ищет по актуальному значению).
+        """
         try:
-            confirmation = EmailConfirmation.objects.get(token=token, confirmed=False)
+            confirmation = EmailConfirmation.objects.get(token=token)
         except EmailConfirmation.DoesNotExist:
-            return Response({'detail': _('Ссылка недействительна или уже использована')}, status=404)
+            return Response({'detail': _('Ссылка недействительна')}, status=404)
+
+        if confirmation.confirmed:
+            return Response({'detail': _('Email уже подтверждён')}, status=200)
 
         if confirmation.is_expired():
             return Response({'detail': _('Срок действия ссылки истёк')}, status=400)
 
-        # Подтверждаем
         confirmation.confirmed = True
         confirmation.save()
         user = confirmation.user
@@ -551,8 +567,9 @@ class ResendConfirmationView(APIView):
             html_message=f'<p>Перейдите по ссылке для подтверждения email:</p><p><a href="{confirm_url}">{confirm_url}</a></p>'
         )
 
-        print(f"Ссылка для фронта (перевыпуск): {confirm_url}")
-        print(f"Прямая ссылка на API (для разработки): {api_url}")
+        if settings.DEBUG:
+            print(f"Ссылка для фронта (перевыпуск): {confirm_url}")
+            print(f"Прямая ссылка на API (для разработки): {api_url}")
 
         return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
 
@@ -560,15 +577,26 @@ class ResendConfirmationView(APIView):
 class PasswordResetRequestView(APIView):
     """
     Запрос на сброс пароля: отправляет email со ссылкой.
+
+    Ответ намеренно одинаковый независимо от того, существует ли email —
+    как и у ResendConfirmationView (см. GENERIC_RESPONSE там), чтобы нельзя
+    было перебором email узнавать, кто зарегистрирован. Раньше
+    validate_email серилизатора явно поднимал 400 "пользователь не
+    найден" — реальная дыра для перебора (см. security-аудит 2026-08-11).
     """
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [PasswordResetThrottle]
+
+    GENERIC_RESPONSE = {'detail': _('Если аккаунт с таким email существует, на него отправлена ссылка для сброса пароля.')}
 
     @extend_schema(request=PasswordResetRequestSerializer, responses={200: OpenApiTypes.OBJECT})
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data['email']
-        user = User.objects.get(email=email)
+        user = User.objects.filter(email=email).first()
+        if not user:
+            return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
 
         # Генерируем токен и uid
         uid = urlsafe_base64_encode(force_bytes(user.pk))
@@ -588,10 +616,15 @@ class PasswordResetRequestView(APIView):
             html_message=f'<p>Перейдите по ссылке для сброса пароля:</p><p><a href="{reset_url}">{reset_url}</a></p>'
         )
 
-        print(f"Ссылка для фронта: {reset_url}")
-        print(f"Прямая ссылка на API (для разработки): {api_url}")
+        # Только для локальной разработки без настоящего SMTP (см. EMAIL_BACKEND
+        # в settings.py) — на проде с реальной почтой эти строки не нужны и
+        # раньше утекали бы токен сброса пароля в логи сервера, независимо
+        # от EMAIL_BACKEND (см. security-аудит 2026-08-11).
+        if settings.DEBUG:
+            print(f"Ссылка для фронта: {reset_url}")
+            print(f"Прямая ссылка на API (для разработки): {api_url}")
 
-        return Response({'detail': _('Ссылка для сброса отправлена на email')}, status=status.HTTP_200_OK)
+        return Response(self.GENERIC_RESPONSE, status=status.HTTP_200_OK)
 
 
 class PasswordResetConfirmCheckView(APIView):

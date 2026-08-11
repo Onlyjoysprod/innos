@@ -146,7 +146,7 @@ class TariffPlanSerializer(serializers.ModelSerializer):
         model = TariffPlan
         fields = [
             'id', 'name', 'description', 'max_hotels', 'max_units', 'max_services',
-            'max_managers', 'max_sales_channels', 'max_widgets', 'is_trial',
+            'max_managers', 'max_sales_channels', 'max_widgets', 'is_trial', 'is_recommended',
         ]
 
 
@@ -264,6 +264,12 @@ class RegisterSerializer(serializers.ModelSerializer):
         fields = [
             'username', 'email', 'first_name', 'last_name',
             'password', 'password_confirm', 'phone', 'company_name', 'tariff_id', 'currency',
+            # Необязательные поля профиля — те же, что и в UserProfileUpdateSerializer,
+            # форма регистрации может предложить заполнить их сразу ("можно
+            # изменить позже в профиле"), но ничего не требует.
+            'legal_name', 'inn', 'ogrn', 'legal_address',
+            'timezone', 'language', 'check_in_time', 'check_out_time',
+            'child_price_age_from', 'child_price_age_to',
         ]
         extra_kwargs = {
             'username': {'required': True},
@@ -283,6 +289,10 @@ class RegisterSerializer(serializers.ModelSerializer):
     def validate(self, data):
         if data['password'] != data['password_confirm']:
             raise serializers.ValidationError({"password_confirm": _("Пароли не совпадают")})
+
+        from core.utils import validate_child_age_settings
+        validate_child_age_settings(data.get('child_price_age_from'), data.get('child_price_age_to'))
+
         return data
 
     def create(self, validated_data):
@@ -311,12 +321,15 @@ class RegisterSerializer(serializers.ModelSerializer):
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
+    """
+    Без проверки существования email в validate_email — намеренно (см.
+    ResendConfirmationSerializer ниже, тот же принцип): 400 "пользователь не
+    найден" здесь раньше позволял перебором email узнавать, кто
+    зарегистрирован, что для сброса ПАРОЛЯ чувствительнее, чем для
+    подтверждения email. Ответ вьюхи теперь одинаковый независимо от
+    существования аккаунта — см. PasswordResetRequestView.
+    """
     email = serializers.EmailField(required=True)
-
-    def validate_email(self, value):
-        if not User.objects.filter(email=value).exists():
-            raise serializers.ValidationError(_("Пользователь с таким email не найден"))
-        return value
 
 
 class ResendConfirmationSerializer(serializers.Serializer):

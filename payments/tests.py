@@ -22,7 +22,7 @@ class PaymentFilterTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_filter_provider__',
             defaults=dict(name='Filter Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         self.user = create_active_user('payer', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -62,7 +62,7 @@ class PaymentCancelTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_cancel_provider__',
             defaults=dict(name='Cancel Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         self.user = create_active_user('canceller', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -114,7 +114,7 @@ class PaymentCancelServiceFeeAndSubscriptionTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_cancel_fee_provider__',
             defaults=dict(name='Cancel Fee Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         self.booking = Booking.objects.create(
             unit=self.unit, rate_plan=self.rate_plan, check_in='2026-09-01', check_out='2026-09-03',
@@ -171,7 +171,7 @@ class BalanceTopUpTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_topup_provider__',
             defaults=dict(name='Topup Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         # Загружаем через queryset, а не берём объект из get_or_create напрямую —
         # иначе commission_percent/commission_fixed останутся обычным int/Decimal
@@ -200,7 +200,7 @@ class BalanceTopUpTests(APITestCase):
         provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_topup_provider_with_fee__',
             defaults=dict(name='Topup Provider With Fee', config={}, is_active=True, is_default=False,
-                          commission_percent=Decimal('2.9'), commission_fixed=Decimal('30'), handler_class='')
+                          commission_percent=Decimal('2.9'), commission_fixed=Decimal('30'), handler_class='payments.handlers.TestPaymentHandler')
         )
         provider = PaymentProvider.objects.get(slug='__test_topup_provider_with_fee__')
         commission = PlatformCommission.objects.create(
@@ -233,7 +233,7 @@ class SubscriptionBalancePaymentTests(APITestCase):
         self.gateway, _ = PaymentProvider.objects.get_or_create(
             slug='__test_gateway__',
             defaults=dict(name='Test Gateway', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
 
     def test_subscribe_pays_from_balance_when_sufficient(self):
@@ -384,7 +384,7 @@ class SubscriptionCommissionTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_commission_provider__',
             defaults=dict(name='Commission Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('10'), commission_fixed=Decimal('50'), handler_class='')
+                          commission_percent=Decimal('10'), commission_fixed=Decimal('50'), handler_class='payments.handlers.TestPaymentHandler')
         )
         self.user = create_active_user('commission_user', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -442,7 +442,7 @@ class MinBalanceTopUpTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_min_topup_provider__',
             defaults=dict(name='Min Topup Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         self.user = create_active_user('min_topup_user', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -473,7 +473,7 @@ class RefundTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_refund_provider__',
             defaults=dict(name='Refund Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
@@ -634,7 +634,7 @@ class RequestServiceFeeRefundTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_request_refund_provider__',
             defaults=dict(name='Request Refund Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=hotel, name='R', adult_capacity=2)
@@ -875,7 +875,7 @@ class BookingServiceFeePaymentTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_service_fee_provider__',
             defaults=dict(name='Service Fee Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
 
     def test_fee_amount_computed_from_platform_commission(self):
@@ -1002,7 +1002,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_refund_fee_provider__',
             defaults=dict(name='Refund Fee Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         self.provider = PaymentProvider.objects.get(slug='__test_refund_fee_provider__')
 
@@ -1018,7 +1018,7 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
         self.assertEqual(payment.refund_amount, Decimal('4000'))
 
     def test_successful_handler_transitions_to_refunded(self):
-        """TestPaymentHandler (handler_class='') всегда success=True — минуя refund_pending за один вызов."""
+        """TestPaymentHandler (handler_class='payments.handlers.TestPaymentHandler') всегда success=True — минуя refund_pending за один вызов."""
         payment = Payment.objects.create(
             user=self.owner, booking=self.booking, provider=self.provider,
             amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
@@ -1116,7 +1116,7 @@ class PaymentExportTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_export_provider__',
             defaults=dict(name='Export Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         Payment.objects.create(
             user=self.user, provider=self.provider, amount=100, payment_type='balance',
@@ -1172,13 +1172,11 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
     """
 
     def setUp(self):
-        import json as json_module
         from hotels.models import Hotel
         from units.models import Unit
         from bookings.models import Booking, Guest, BookingGuest
         from accounts.testing_utils import make_rate_plan_with_price
 
-        self.json = json_module
         self.trial = make_trial_tariff()
         self.owner = create_active_user('webhook_fail_owner', tariff=self.trial)
         hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
@@ -1186,6 +1184,7 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
         self.rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-09-01', '2026-09-05', 1000)
         self.provider = PaymentProvider.objects.create(
             name='Webhook Fail Provider', slug='__test_webhook_fail_provider__', is_active=True,
+            handler_class='payments.handlers.TestPaymentHandler',
         )
         self.booking = Booking.objects.create(
             unit=self.unit, rate_plan=self.rate_plan, check_in='2026-09-01', check_out='2026-09-03',
@@ -1202,11 +1201,20 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
         )
 
     def _send_webhook(self, status):
-        return self.client.post(
-            f'/api/payments/webhook/{self.provider.slug}/',
-            data=self.json.dumps({'external_id': self.payment.external_id, 'status': status}),
-            content_type='application/json',
-        )
+        """
+        Эти тесты — про диспетчеризацию самого payment_webhook()/
+        apply_payment_status_update() (парсинг статуса, поиск платежа,
+        отмена брони), а не про конкретный обработчик провайдера — поэтому
+        get_handler() подменяется моком с рабочим process_webhook, а не
+        полагается на реальный TestPaymentHandler (у него process_webhook
+        безусловно недоступен, см. security-фикс 2026-08-11).
+        """
+        from unittest.mock import patch
+        with patch('payments.webhooks.get_handler') as mock_get_handler:
+            mock_get_handler.return_value.process_webhook.return_value = {
+                'external_id': self.payment.external_id, 'status': status,
+            }
+            return self.client.post(f'/api/payments/webhook/{self.provider.slug}/')
 
     def test_failed_payment_cancels_awaiting_booking(self):
         from django.core import mail

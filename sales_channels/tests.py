@@ -56,15 +56,12 @@ class ChannelWebhookTests(APITestCase):
             connection=self.connection, unit=self.unit, external_unit_id='ext-1'
         )
 
-    def test_webhook_creates_booking_from_channel(self):
-        url = f'/api/channels/webhook/{self.channel.slug}/{self.owner.public_key or ""}/'
-        # public_key может быть не сгенерирован — генерируем перед вызовом
-        if not self.owner.public_key:
-            self.owner.generate_public_key()
-            url = f'/api/channels/webhook/{self.channel.slug}/{self.owner.public_key}/'
+    def _url(self, secret=None):
+        return f'/api/channels/webhook/{self.channel.slug}/{secret or self.connection.webhook_secret}/'
 
+    def test_webhook_creates_booking_from_channel(self):
         resp = self.client.post(
-            url, data=json.dumps({'external_unit_id': 'ext-1'}), content_type='application/json'
+            self._url(), data=json.dumps({'external_unit_id': 'ext-1'}), content_type='application/json'
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         booking = Booking.objects.get(id=resp.json()['booking_id'])
@@ -72,6 +69,37 @@ class ChannelWebhookTests(APITestCase):
         self.assertTrue(booking.is_manual)
         self.assertEqual(booking.unit_id, self.unit.id)
         self.assertEqual(booking.channel_connection_id, self.connection.id)
+
+    def test_webhook_rejects_owners_public_key_instead_of_webhook_secret(self):
+        """
+        Баг из аудита безопасности: раньше подключение искалось по
+        User.public_key — тому же ключу, что открыто встроен в публичный
+        скрипт виджета бронирования (не секрет по дизайну). Теперь вебхук
+        принимает только ChannelConnection.webhook_secret — свой на каждое
+        подключение, никогда не светится в публичном виджете.
+        """
+        self.owner.generate_public_key()
+        resp = self.client.post(
+            self._url(secret=self.owner.public_key),
+            data=json.dumps({'external_unit_id': 'ext-1'}), content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_webhook_rejects_double_booking_on_occupied_dates(self):
+        """
+        Раньше вебхук создавал Booking(status='confirmed') безусловно, без
+        проверки доступности — юнит можно было задвоить поверх уже
+        существующей брони (прямой/через виджет/другой канал).
+        """
+        from datetime import date, timedelta
+        Booking.objects.create(
+            unit=self.unit, check_in=date.today() + timedelta(days=10), check_out=date.today() + timedelta(days=13),
+            guests_count=1, total_price=1000, status='confirmed', is_manual=True,
+        )
+        resp = self.client.post(
+            self._url(), data=json.dumps({'external_unit_id': 'ext-1'}), content_type='application/json'
+        )
+        self.assertEqual(resp.status_code, 409, resp.content)
 
 
 class ChannelConnectionTariffLimitTests(APITestCase):

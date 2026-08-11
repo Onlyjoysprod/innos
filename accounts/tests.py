@@ -56,10 +56,82 @@ class RegistrationFlowTests(APITestCase):
         self.assertIsNone(user.subscription_expires_at)
         self.assertFalse(user.has_active_subscription())
 
+    def test_register_accepts_optional_profile_fields(self):
+        resp = self.client.post('/api/v1/register/', data={
+            'username': 'fullform', 'email': 'fullform@test.local',
+            'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+79990000000', 'company_name': 'Fullform Co',
+            'legal_name': 'ООО Фуллформ', 'inn': '7701234567', 'ogrn': '1027700132195',
+            'legal_address': 'г. Москва, ул. Тестовая, д. 1',
+            'timezone': 'Europe/Moscow', 'language': 'ru',
+            'check_in_time': '14:00', 'check_out_time': '12:00',
+            'child_price_age_from': 3, 'child_price_age_to': 12,
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+
+        user = User.objects.get(username='fullform')
+        self.assertEqual(user.legal_name, 'ООО Фуллформ')
+        self.assertEqual(user.inn, '7701234567')
+        self.assertEqual(user.ogrn, '1027700132195')
+        self.assertEqual(user.legal_address, 'г. Москва, ул. Тестовая, д. 1')
+        self.assertEqual(user.timezone, 'Europe/Moscow')
+        self.assertEqual(user.language, 'ru')
+        self.assertEqual(str(user.check_in_time), '14:00:00')
+        self.assertEqual(str(user.check_out_time), '12:00:00')
+        self.assertEqual(user.child_price_age_from, 3)
+        self.assertEqual(user.child_price_age_to, 12)
+
+    def test_register_rejects_incomplete_child_age_range(self):
+        """validate_child_age_settings — та же валидация, что и в UserProfileUpdateSerializer."""
+        resp = self.client.post('/api/v1/register/', data={
+            'username': 'partial_age', 'email': 'partial_age@test.local',
+            'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+79990000000', 'company_name': 'Partial Age Co',
+            'child_price_age_from': 3,
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(User.objects.filter(username='partial_age').exists())
+
     def test_cannot_confirm_with_wrong_token(self):
         import uuid
         resp = self.client.get(f'/api/v1/confirm-email/{uuid.uuid4()}/')
         self.assertEqual(resp.status_code, 404)
+
+    def test_confirming_same_token_twice_is_idempotent(self):
+        """
+        Баг из промпта фронта: двойной клик/ретрай сети по той же ссылке —
+        второй запрос должен вернуть 200 "уже подтверждён", а не 404, раз
+        сама операция уже реально произошла.
+        """
+        resp = self.client.post('/api/v1/register/', data={
+            'username': 'doubleclick', 'email': 'doubleclick@test.local',
+            'password': 'TestPass123!', 'password_confirm': 'TestPass123!',
+            'phone': '+79990000000', 'company_name': 'Doubleclick Co',
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        confirmation = EmailConfirmation.objects.get(user__username='doubleclick')
+
+        first = self.client.get(f'/api/v1/confirm-email/{confirmation.token}/')
+        self.assertEqual(first.status_code, 200)
+        second = self.client.get(f'/api/v1/confirm-email/{confirmation.token}/')
+        self.assertEqual(second.status_code, 200)
+
+        user = User.objects.get(username='doubleclick')
+        self.assertTrue(user.is_active)
+
+    def test_expired_unconfirmed_token_still_rejected(self):
+        """Порядок проверок поменялся (confirmed раньше is_expired) — просроченный НЕподтверждённый токен всё ещё 400."""
+        user = User.objects.create_user(
+            username='expired_user', email='expired_user@test.local', password='TestPass123!', is_active=False
+        )
+        confirmation = EmailConfirmation.objects.create(user=user)
+        confirmation.created_at = timezone.now() - timedelta(hours=25)
+        confirmation.save(update_fields=['created_at'])
+
+        resp = self.client.get(f'/api/v1/confirm-email/{confirmation.token}/')
+        self.assertEqual(resp.status_code, 400)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
 
     def test_register_rejects_duplicate_email(self):
         self.client.post('/api/v1/register/', data={
@@ -162,6 +234,43 @@ class ResendConfirmationTests(APITestCase):
         self.assertEqual(statuses[3], 429)
 
 
+class PasswordResetRequestTests(APITestCase):
+    """
+    Баг из аудита безопасности: раньше запрос сброса пароля для
+    незарегистрированного email возвращал явную 400 "пользователь не
+    найден" — перебором email можно было узнать, кто зарегистрирован.
+    Теперь ведёт себя как ResendConfirmationView — один и тот же 200
+    независимо от существования аккаунта.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('reset_pw_user', tariff=self.trial, email='reset_pw@test.local')
+
+    def test_existing_email_returns_generic_200(self):
+        resp = self.client.post('/api/v1/password-reset/', data={'email': 'reset_pw@test.local'}, format='json')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_nonexistent_email_also_returns_generic_200_not_400(self):
+        resp = self.client.post('/api/v1/password-reset/', data={'email': 'nobody@test.local'}, format='json')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_response_identical_for_existing_and_nonexistent_email_no_enumeration(self):
+        resp_real = self.client.post('/api/v1/password-reset/', data={'email': 'reset_pw@test.local'}, format='json')
+        cache.clear()  # изолируем от throttle между двумя вызовами в этом тесте
+        resp_fake = self.client.post('/api/v1/password-reset/', data={'email': 'nobody@test.local'}, format='json')
+        self.assertEqual(resp_real.data, resp_fake.data)
+
+    def test_throttle_blocks_after_three_requests_per_hour(self):
+        statuses = []
+        for i in range(4):
+            resp = self.client.post('/api/v1/password-reset/', data={'email': f'reset_x{i}@test.local'}, format='json')
+            statuses.append(resp.status_code)
+        self.assertEqual(statuses[:3], [200, 200, 200])
+        self.assertEqual(statuses[3], 429)
+
+
 class LogoutBlacklistTests(APITestCase):
     def setUp(self):
         self.user = create_active_user('logoutuser')
@@ -216,7 +325,7 @@ class TariffSubscribeTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_provider__',
             defaults=dict(name='Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         self.user = create_active_user('subscriber', tariff=self.trial)
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -292,7 +401,37 @@ class TariffSubscribeTests(APITestCase):
         resp = self.client.post(f'/api/v1/tariffs/{self.trial.id}/subscribe/')
         self.assertEqual(resp.status_code, 400)
 
-    def test_webhook_activates_subscription(self):
+    def test_test_payment_page_activates_subscription(self):
+        """
+        Тестовый провайдер (TestPaymentHandler) заканчивает оплату синхронно
+        через страницу-эмулятор (payments.views_public.TestPaymentPageView),
+        а не через POST /api/payments/webhook/<slug>/ — см.
+        test_payment_webhook_rejects_test_provider_payload ниже: у него
+        (пока) нет реальной внешней интеграции, которой есть смысл слать
+        неподписанный вебхук, и раньше это было дырой (см. security-фикс
+        2026-08-11 в payments/handlers.py).
+        """
+        resp = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
+        payment = Payment.objects.get(id=resp.data['id'])
+
+        pay_resp = self.client.post(f'/payments/test-pay/{payment.external_id}/', data={'action': 'pay'})
+        self.assertEqual(pay_resp.status_code, 200)
+
+        self.user.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(self.user.tariff_id, self.tariff_a.id)
+        self.assertTrue(self.user.has_active_subscription())
+
+    def test_payment_webhook_rejects_test_provider_payload(self):
+        """
+        Раньше POST /api/payments/webhook/<slug>/ с {"external_id": ...,
+        "status": "paid"} активировал подписку без реальной оплаты — external_id
+        открыто отдаётся клиенту в PaymentSerializer, так что это мог сделать
+        кто угодно сам себе. TestPaymentHandler.process_webhook теперь
+        безусловно недоступен (платёж по нему завершается только синхронно
+        через test-pay страницу) — вебхук отклоняется, подписка НЕ активируется.
+        """
         resp = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
         payment = Payment.objects.get(id=resp.data['id'])
 
@@ -302,13 +441,12 @@ class TariffSubscribeTests(APITestCase):
             data=json.dumps({'external_id': payment.external_id, 'status': 'paid'}),
             content_type='application/json',
         )
-        self.assertEqual(webhook_resp.status_code, 200)
+        self.assertEqual(webhook_resp.status_code, 400)
 
         self.user.refresh_from_db()
         payment.refresh_from_db()
-        self.assertEqual(payment.status, 'paid')
-        self.assertEqual(self.user.tariff_id, self.tariff_a.id)
-        self.assertTrue(self.user.has_active_subscription())
+        self.assertNotEqual(payment.status, 'paid')
+        self.assertNotEqual(self.user.tariff_id, self.tariff_a.id)
 
 
 class HasActiveSubscriptionPermissionTests(APITestCase):
@@ -813,6 +951,53 @@ class TariffPlanTrialUniquenessTests(APITestCase):
         self.assertFalse(variant_b.is_for_all)
 
 
+class TariffPlanRecommendedUniquenessTests(APITestCase):
+    """
+    TariffPlan.save() — ровно один план с is_recommended=True одновременно.
+    Тот же механизм, что и у is_trial, но независимый и без побочных
+    эффектов на Tariff.is_for_all — is_recommended чисто для фронтового
+    бейджа.
+    """
+
+    def test_saving_new_recommended_plan_unsets_previous_one(self):
+        old_plan = TariffPlan.objects.create(name='__recommended_old_plan__', is_recommended=True)
+        new_plan = TariffPlan.objects.create(name='__recommended_new_plan__', is_recommended=True)
+
+        old_plan.refresh_from_db()
+        self.assertFalse(old_plan.is_recommended)
+        new_plan.refresh_from_db()
+        self.assertTrue(new_plan.is_recommended)
+
+    def test_flipping_existing_plan_to_recommended_unsets_previous_one(self):
+        old_plan = TariffPlan.objects.create(name='__recommended_flip_old_plan__', is_recommended=True)
+        other_plan = TariffPlan.objects.create(name='__recommended_flip_new_plan__', is_recommended=False)
+
+        other_plan.is_recommended = True
+        other_plan.save()
+
+        old_plan.refresh_from_db()
+        self.assertFalse(old_plan.is_recommended)
+        other_plan.refresh_from_db()
+        self.assertTrue(other_plan.is_recommended)
+
+    def test_saving_non_recommended_plan_does_not_touch_existing_recommended(self):
+        recommended_plan = TariffPlan.objects.create(name='__recommended_untouched_plan__', is_recommended=True)
+        other_plan = TariffPlan.objects.create(name='__recommended_other_plan__', is_recommended=False)
+
+        other_plan.description = 'updated'
+        other_plan.save()
+
+        recommended_plan.refresh_from_db()
+        self.assertTrue(recommended_plan.is_recommended)
+
+    def test_trial_and_recommended_flags_are_independent(self):
+        """Один план может одновременно быть и пробным, и рекомендуемым — это разные флаги."""
+        plan = TariffPlan.objects.create(name='__recommended_and_trial_plan__', is_trial=True, is_recommended=True)
+        plan.refresh_from_db()
+        self.assertTrue(plan.is_trial)
+        self.assertTrue(plan.is_recommended)
+
+
 class TariffPlanGroupingApiTests(APITestCase):
     """
     GET /api/v1/tariffs/ — plan вложен целиком (не просто id), чтобы фронт
@@ -843,6 +1028,21 @@ class TariffPlanGroupingApiTests(APITestCase):
         # Лимиты/is_trial больше не дублируются на верхнем уровне варианта.
         self.assertNotIn('max_hotels', row_1m)
         self.assertNotIn('is_trial', row_1m)
+
+    def test_anonymous_can_list_and_retrieve_tariffs(self):
+        """Публичный лендинг показывает тарифы до регистрации — list/retrieve не требуют авторизации."""
+        self.client.credentials()  # сбрасываем авторизацию из setUp
+        list_resp = self.client.get('/api/v1/tariffs/')
+        self.assertEqual(list_resp.status_code, 200)
+
+        retrieve_resp = self.client.get(f'/api/v1/tariffs/{self.variant_1m.id}/')
+        self.assertEqual(retrieve_resp.status_code, 200)
+
+    def test_anonymous_cannot_subscribe(self):
+        """subscribe остаётся авторизованным действием — дефолт вьюсета его не затрагивает."""
+        self.client.credentials()  # сбрасываем авторизацию из setUp
+        resp = self.client.post(f'/api/v1/tariffs/{self.variant_1m.id}/subscribe/')
+        self.assertEqual(resp.status_code, 401)
 
 
 class SuperuserOwnerPickerTests(APITestCase):

@@ -67,7 +67,7 @@ class PaymentProvider(models.Model):
         blank=True,
         null=True,
         verbose_name='Класс-обработчик',
-        help_text='Например: payments.handlers.StripeHandler'
+        help_text='Например: payments.handlers.TestPaymentHandler (обязателен — без него платежи через этого провайдера принимать нельзя, см. get_handler)'
     )
     
     slug = models.SlugField(

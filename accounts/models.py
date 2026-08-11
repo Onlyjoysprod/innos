@@ -71,6 +71,11 @@ class TariffPlan(models.Model):
     )
 
     is_trial = models.BooleanField(default=False, verbose_name='Пробный план')
+    is_recommended = models.BooleanField(
+        default=False, verbose_name='Рекомендуемый план',
+        help_text='Чисто для фронта — пометить план бейджем "рекомендуем". Ни на что в бэкенде не '
+                   'влияет. Как и is_trial, одновременно может быть выставлен только у одного плана.'
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -85,22 +90,25 @@ class TariffPlan(models.Model):
 
     def save(self, *args, **kwargs):
         """
-        Пробный план — всегда ровно один. При сохранении плана с
-        is_trial=True все ОСТАЛЬНЫЕ планы теряют этот флаг, а заодно все
-        Tariff-варианты бывшего пробного плана теряют is_for_all (чтобы не
-        всплыли в публичном списке как обычный платный вариант без явного
-        решения администратора).
+        Пробный план и рекомендуемый план — каждый всегда ровно один
+        (независимо друг от друга — план теоретически может быть и тем, и
+        другим сразу). При сохранении плана с is_trial=True все ОСТАЛЬНЫЕ
+        планы теряют этот флаг, а заодно все Tariff-варианты бывшего
+        пробного плана теряют is_for_all (чтобы не всплыли в публичном
+        списке как обычный платный вариант без явного решения
+        администратора). is_recommended — чисто фронтовая пометка "показать
+        бейджем", без побочных эффектов на Tariff.
         """
-        if self.is_trial:
-            with db_transaction.atomic():
+        with db_transaction.atomic():
+            if self.is_trial:
                 other_trial_plan_ids = list(
                     TariffPlan.objects.filter(is_trial=True).exclude(pk=self.pk).values_list('pk', flat=True)
                 )
                 if other_trial_plan_ids:
                     TariffPlan.objects.filter(pk__in=other_trial_plan_ids).update(is_trial=False)
                     Tariff.objects.filter(plan_id__in=other_trial_plan_ids).update(is_for_all=False)
-                super().save(*args, **kwargs)
-        else:
+            if self.is_recommended:
+                TariffPlan.objects.filter(is_recommended=True).exclude(pk=self.pk).update(is_recommended=False)
             super().save(*args, **kwargs)
 
 

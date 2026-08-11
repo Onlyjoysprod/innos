@@ -186,7 +186,7 @@ class PaymentIntegrationTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_notif_provider__',
             defaults=dict(name='Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
 
     def test_service_fee_payment_notifies_unit_stakeholders(self):

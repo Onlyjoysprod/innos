@@ -232,6 +232,24 @@ class UnitServicesBreakdownApiTests(APITestCase):
         self.assertIn('Завтрак', included_names)
         self.assertNotIn('Завтрак', optional_names)
 
+    def test_rate_plan_id_of_another_owner_is_rejected(self):
+        """
+        Баг из аудита безопасности: rate_plan_id резолвился без фильтра по
+        владельцу — можно было подставить чужой тариф и увидеть состав его
+        included_services. Теперь чужой rate_plan_id ведёт себя как
+        несуществующий (404-эквивалент — ValidationError), а не раскрывает
+        чужие данные.
+        """
+        other_owner = create_active_user('breakdown_other_owner', tariff=make_tariff('__breakdown_other_tariff__'))
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_unit = Unit.objects.create(hotel=other_hotel, name='OR', adult_capacity=2)
+        other_rate_plan = make_rate_plan_with_price(other_owner, other_unit, '2026-08-01', '2026-08-05', 2000)
+
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/services_breakdown/?rate_plan_id={other_rate_plan.id}'
+        )
+        self.assertEqual(resp.status_code, 400)
+
 
 class CategoryServiceApiTests(APITestCase):
     """CRUD услуг на уровне категории (/api/v1/unit-categories/{id}/...) + UnitViewSet.effective_services."""
@@ -379,6 +397,19 @@ class UnitCheckinOptionsApiTests(APITestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.data['early_checkin']['available'])
+
+    def test_rate_plan_id_of_another_owner_is_rejected(self):
+        """Тот же баг из аудита, что и в services_breakdown — rate_plan_id резолвился без фильтра по владельцу."""
+        other_owner = create_active_user('checkin_preview_other_owner', tariff=make_tariff('__checkin_preview_other_tariff__'))
+        other_hotel = Hotel.objects.create(user=other_owner, name='OH', address='A', city='C', country='C')
+        other_unit = Unit.objects.create(hotel=other_hotel, name='OR', adult_capacity=2)
+        other_rate_plan = make_rate_plan_with_price(other_owner, other_unit, '2026-08-01', '2026-08-10', 2000)
+
+        resp = self.client.get(
+            f'/api/v1/units/{self.unit.id}/checkin_options/'
+            f'?rate_plan_id={other_rate_plan.id}&check_in=2026-08-05&check_out=2026-08-08'
+        )
+        self.assertEqual(resp.status_code, 400)
 
 
 class UnitDuplicateTests(APITestCase):

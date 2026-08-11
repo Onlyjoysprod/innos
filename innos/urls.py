@@ -112,7 +112,7 @@ urlpatterns = [
     # Страница-эмулятор тестового провайдера (payments.handlers.TestPaymentHandler)
     # — вне /api/, обычная HTML-страница для перехода браузером, не JSON-эндпоинт.
     path('payments/test-pay/<str:external_id>/', TestPaymentPageView.as_view(), name='test-payment-page'),
-    path('api/channels/webhook/<slug:channel_slug>/<str:public_key>/', channel_webhook, name='channel-webhook'),
+    path('api/channels/webhook/<slug:channel_slug>/<str:webhook_secret>/', channel_webhook, name='channel-webhook'),
     path('api/widget/', include('widget.urls')),
     path('api/v1/', include(v1_patterns)),
 ]

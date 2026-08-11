@@ -51,6 +51,14 @@ class ChannelConnection(models.Model):
         max_length=255, blank=True, null=True,
         verbose_name='ID объекта размещения в канале'
     )
+    webhook_secret = models.CharField(
+        max_length=64, unique=True, editable=False, db_index=True,
+        verbose_name='Секрет вебхука',
+        help_text='Генерируется автоматически при создании подключения. НЕ совпадает с '
+                   'User.public_key (тот встраивается в публичный скрипт виджета бронирования — '
+                   'не секрет по дизайну) — сообщается только настоящему каналу продаж при '
+                   'настройке его исходящего вебхука. См. sales_channels.webhooks.channel_webhook.'
+    )
     is_active = models.BooleanField(default=True, verbose_name='Активно')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -64,6 +72,12 @@ class ChannelConnection(models.Model):
 
     def __str__(self):
         return f'{self.user.username} — {self.channel.name}'
+
+    def save(self, *args, **kwargs):
+        if not self.webhook_secret:
+            import uuid
+            self.webhook_secret = uuid.uuid4().hex
+        super().save(*args, **kwargs)
 
 
 class UnitChannelMapping(models.Model):

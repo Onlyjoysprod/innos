@@ -741,6 +741,16 @@ class BookingSerializer(serializers.ModelSerializer):
         validated_data.pop('payment_type', None)
         validated_data.pop('guests', None)
         validated_data.pop('additional_service_ids', None)
+        # status меняется только через выделенные действия (confirm/cancel/
+        # check_in/check_out) — те содержат нужную бизнес-логику (расчёт
+        # возврата, owner_settlement_amount_at_cancellation, уведомления,
+        # проверки состояния). Прямой PATCH {"status": ...} раньше тихо
+        # менял статус в обход всего этого — молча игнорируем, как и
+        # остальные виртуальные/защищённые поля выше (см. security-аудит
+        # 2026-08-11). При создании (create(), ниже) status по-прежнему
+        # можно передать явно — там нет предыдущего состояния, которое
+        # можно было бы обойти.
+        validated_data.pop('status', None)
 
         should_recalculate = (
             'total_price' not in validated_data

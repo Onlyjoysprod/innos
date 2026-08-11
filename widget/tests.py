@@ -45,7 +45,7 @@ class WidgetBookingFlowTests(APITestCase):
             slug='__test_widget_provider__',
             defaults=dict(
                 name='Widget Test Provider', config={}, is_active=True, is_default=True,
-                commission_percent=0, commission_fixed=0, handler_class=''
+                commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler'
             )
         )
 
@@ -312,7 +312,7 @@ class WidgetBookingFlowTests(APITestCase):
         self.owner.platform_commission = commission
         self.owner.save()
 
-    def test_pay_and_webhook_moves_booking_to_pending_not_confirmed(self):
+    def test_pay_via_test_payment_page_moves_booking_to_pending_not_confirmed(self):
         """
         Сервисный сбор — не оплата проживания: успешный платёж снимает
         awaiting_payment, но переводит бронь в pending (не confirmed).
@@ -321,6 +321,10 @@ class WidgetBookingFlowTests(APITestCase):
         оплаченный сбор виден отдельно в get_service_fee_paid_amount(), а
         amount_due (total_price минус ОБЕ части) всё равно уменьшается на
         сумму сбора.
+
+        Оплата симулируется через test-pay страницу (TestPaymentPageView),
+        не через POST /api/payments/webhook/<slug>/ — тот теперь безусловно
+        отклоняет TestPaymentHandler, см. security-фикс 2026-08-11.
         """
         self._set_owner_service_fee_commission()
         booking_id, token = self._create_booking()
@@ -341,12 +345,8 @@ class WidgetBookingFlowTests(APITestCase):
         self.assertEqual(payment.user_id, self.owner.id)
         self.assertEqual(payment.booking_id, booking.id)
 
-        webhook_resp = self.client.post(
-            f'/api/payments/webhook/{self.provider.slug}/',
-            data=json.dumps({'external_id': payment.external_id, 'status': 'paid'}),
-            content_type='application/json',
-        )
-        self.assertEqual(webhook_resp.status_code, 200)
+        pay_resp = self.client.post(f'/payments/test-pay/{payment.external_id}/', data={'action': 'pay'})
+        self.assertEqual(pay_resp.status_code, 200)
 
         payment.refresh_from_db()
         booking.refresh_from_db()

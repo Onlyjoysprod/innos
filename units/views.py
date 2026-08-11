@@ -301,7 +301,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
         if rate_plan_id:
             from rateplans.models import RatePlan
             try:
-                rate_plan = RatePlan.objects.get(id=rate_plan_id)
+                rate_plan = RatePlan.objects.get(id=rate_plan_id, owner=get_effective_owner(request))
             except RatePlan.DoesNotExist:
                 raise ValidationError({'detail': _('Тариф не найден')})
 
@@ -353,7 +353,7 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
 
         from rateplans.models import RatePlan
         try:
-            rate_plan = RatePlan.objects.get(id=rate_plan_id)
+            rate_plan = RatePlan.objects.get(id=rate_plan_id, owner=get_effective_owner(request))
         except RatePlan.DoesNotExist:
             raise ValidationError({'detail': _('Тариф не найден')})
 

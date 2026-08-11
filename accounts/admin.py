@@ -36,9 +36,9 @@ class HotelInline(admin.TabularInline):
 class TariffPlanAdmin(admin.ModelAdmin):
     list_display = [
         'name', 'max_hotels', 'max_units', 'max_services', 'max_managers',
-        'max_sales_channels', 'max_widgets', 'is_trial',
+        'max_sales_channels', 'max_widgets', 'is_trial', 'is_recommended',
     ]
-    list_filter = ['is_trial']
+    list_filter = ['is_trial', 'is_recommended']
     search_fields = ['name']
     ordering = ['name']
 

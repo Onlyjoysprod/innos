@@ -127,39 +127,20 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f'  {created_count} tariffs created'))
 
     def seed_payment_providers(self):
-        """Создание платёжных провайдеров"""
+        """
+        Создание платёжных провайдеров. Раньше здесь были ещё Stripe/YooKassa
+        с handler_class, ссылающимся на несуществующие классы — get_handler()
+        тогда молча откатывался на незащищённую тестовую заглушку для любого
+        провайдера без реально существующего обработчика (см. security-фикс
+        2026-08-11 в payments/handlers.py). Убраны, пока не появится реальная
+        интеграция — держать в сидах провайдера, платежи через который были
+        бы приняты через дыру в безопасности, хуже, чем не держать вовсе.
+        """
         providers_data = [
             {
-                'name': 'Stripe (тестовый)',
+                'name': 'Т-Банк',
                 'is_active': True,
                 'is_default': True,
-                'slug': 'stripe',
-                'commission_percent': 2.9,
-                'commission_fixed': 0.30,
-                'payment_link_ttl_minutes': 30,
-                'config': {
-                    'api_key': 'sk_test_xxx',
-                    'publishable_key': 'pk_test_xxx',
-                },
-                'handler_class': 'payments.handlers.StripeHandler'
-            },
-            {
-                'name': 'YooKassa (тестовый)',
-                'is_active': True,
-                'is_default': False,
-                'slug': 'yookassa',
-                'commission_percent': 0,
-                'commission_fixed': 0,
-                'config': {
-                    'shop_id': '123456',
-                    'api_key': 'test_xxx',
-                },
-                'handler_class': 'payments.handlers.YooKassaHandler'
-            },
-            {
-                'name': 'Tinkoff (тестовый)',
-                'is_active': False,
-                'is_default': False,
                 'slug': 'tinkoff',
                 'commission_percent': 2.5,
                 'commission_fixed': 0,
@@ -167,7 +148,13 @@ class Command(BaseCommand):
                     'terminal_key': 'TinkoffTerminal',
                     'api_url': 'https://securepay.tinkoff.ru/v2/',
                 },
-                'handler_class': 'payments.handlers.TinkoffHandler'
+                # Реальной интеграции с Т-Банком ещё нет — явно привязан к
+                # тестовой заглушке (эмулирует хостинг-страницу провайдера,
+                # см. payments.views_public.TestPaymentPageView), а не к
+                # несуществующему классу. Когда появится реальная интеграция —
+                # заменить на payments.handlers.TinkoffHandler (класс с
+                # реальной проверкой подписи вебхука).
+                'handler_class': 'payments.handlers.TestPaymentHandler',
             },
             {
                 'name': 'Баланс',

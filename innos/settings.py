@@ -352,6 +352,7 @@ REST_FRAMEWORK = {
         'user': '300/min',  # Авторизованные — 300 запросов в минуту
         'register': '3/hour',
         'resend_confirmation': '3/hour',
+        'password_reset': '3/hour',
         'widget_booking': '10/hour',
         'widget_booking_per_key': '60/hour',
     },

@@ -1073,6 +1073,23 @@ class BookingStateMachineTests(APITestCase):
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.status, 'awaiting_payment')
 
+    def test_direct_status_patch_is_ignored(self):
+        """
+        Баг из аудита безопасности: PATCH {"status": ...} менял статус
+        напрямую, в обход confirm()/cancel_booking() (расчёт возврата,
+        owner_settlement_amount_at_cancellation, уведомления). Теперь
+        status в теле PATCH молча игнорируется — как и остальные
+        защищённые поля (payment_type/guests/additional_service_ids) —
+        менять статус можно только через confirm/cancel/check_in/check_out.
+        """
+        resp = self.client.patch(
+            f'/api/v1/bookings/{self.booking.id}/', data={'status': 'canceled'}, format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'pending')
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.status, 'pending')
+
 
 class BookingAwaitingPaymentStatusTests(APITestCase):
     """
@@ -1263,13 +1280,13 @@ class BookingCancellationRefundTests(APITestCase):
         PaymentProvider.objects.get_or_create(
             slug='__test_cancel_refund_provider__',
             defaults=dict(name='Cancel Refund Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('2'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         self.provider = PaymentProvider.objects.get(slug='__test_cancel_refund_provider__')
         PaymentProvider.objects.get_or_create(
             slug='__test_cancel_refund_provider_free__',
             defaults=dict(name='Cancel Refund Provider (no fee)', config={}, is_active=False, is_default=False,
-                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='')
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'), handler_class='payments.handlers.TestPaymentHandler')
         )
         self.free_provider = PaymentProvider.objects.get(slug='__test_cancel_refund_provider_free__')
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
@@ -1450,7 +1467,7 @@ class ServiceFeeRefundWindowTests(APITestCase):
         self.provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_refund_window_provider__',
             defaults=dict(name='Refund Window Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
 
@@ -1749,7 +1766,7 @@ class RecordManualRefundTests(APITestCase):
         provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_manual_refund_fee_provider__',
             defaults=dict(name='Manual Refund Fee Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         fee_payment = Payment.objects.create(
             user=self.owner, booking=booking, provider=provider, amount=Decimal('150'),

@@ -39,13 +39,15 @@ class PaymentHandler:
 class TestPaymentHandler(PaymentHandler):
     """
     Имитационный обработчик — заглушка на месте будущего реального эквайринга
-    (Т-Банк и т.п.). create_payment отдаёт ссылку на настоящую HTML-страницу
-    (payments.views_public.TestPaymentPageView), которая показывает сумму и
-    кнопку "Оплатить" — эмулирует хостинг-страницу провайдера с вводом
-    платёжных данных, а не просто мгновенно помечает платёж оплаченным.
-    Гость там же может "отказаться" от оплаты — платёж уходит в failed так
-    же, как отказ на реальной странице эквайринга. См. TestPaymentPageView
-    для того, что происходит по нажатию кнопок, и
+    Т-Банка, ЯВНО привязана к провайдеру "Т-Банк" через его handler_class
+    (не откат по умолчанию для любого провайдера без своего обработчика —
+    см. get_handler ниже). create_payment отдаёт ссылку на настоящую
+    HTML-страницу (payments.views_public.TestPaymentPageView), которая
+    показывает сумму и кнопку "Оплатить" — эмулирует хостинг-страницу
+    провайдера с вводом платёжных данных, а не просто мгновенно помечает
+    платёж оплаченным. Гость там же может "отказаться" от оплаты — платёж
+    уходит в failed так же, как отказ на реальной странице эквайринга. См.
+    TestPaymentPageView для того, что происходит по нажатию кнопок, и
     payments.services.apply_payment_status_update для общей с вебхуком логики.
     """
 
@@ -70,28 +72,25 @@ class TestPaymentHandler(PaymentHandler):
 
     def process_webhook(self, request):
         """
-        Ожидает POST с JSON:
-        {
-            "external_id": "test_abc123",
-            "status": "paid"   # или failed, canceled
-        }
+        Нет реального внешнего провайдера, которому есть куда слать
+        неподписанный статус — завершение платежа идёт синхронно через
+        TestPaymentPageView.post() (нажатие "Оплатить"/"Ошибка при оплате"),
+        которая сама вызывает apply_payment_status_update напрямую, без
+        похода через POST /api/payments/webhook/<slug>/.
+
+        РАНЬШЕ здесь принимался {"external_id": ..., "status": "paid"} без
+        какой-либо проверки подлинности — т.к. external_id открыто
+        возвращается клиенту в PaymentSerializer, это позволяло ЛЮБОМУ
+        пользователю пометить оплаченным СВОЙ ЖЕ pending-платёж (подписку,
+        сервисный сбор, пополнение баланса) без реальной оплаты, просто
+        вызвав этот эндпоинт напрямую. Раз синхронного пути достаточно —
+        реального публичного вебхука для этого обработчика попросту не
+        должно существовать (тот же принцип, что и у BalanceHandler ниже).
         """
-        import json
-        try:
-            data = json.loads(request.body)
-        except json.JSONDecodeError:
-            raise ValueError("Invalid JSON")
-
-        external_id = data.get('external_id')
-        status = data.get('status')
-
-        if not external_id or not status:
-            raise ValueError("Missing external_id or status")
-
-        return {
-            'external_id': external_id,
-            'status': status,
-        }
+        raise NotImplementedError(
+            'У тестового провайдера (Т-Банк, заглушка) нет вебхука — платёж завершается '
+            'синхронно через страницу оплаты (TestPaymentPageView)'
+        )
 
     def refund_payment(self, payment):
         # Имитация: всегда успешно, как и остальные методы этого хендлера.
@@ -121,14 +120,32 @@ class BalanceHandler(PaymentHandler):
 
 
 def get_handler(provider):
-    """Возвращает экземпляр обработчика для провайдера."""
+    """
+    Возвращает экземпляр обработчика для провайдера — по явно указанному
+    provider.handler_class, никакого отката по умолчанию.
+
+    РАНЬШЕ отсутствующий/битый handler_class молча откатывался на
+    TestPaymentHandler (незащищённая заглушка без проверки подлинности
+    вебхука) — это значило, что провайдер, для которого забыли/не успели
+    написать реальный обработчик (или указали его с опечаткой), тихо начинал
+    принимать поддельные "оплачено" от кого угодно, без единого предупреждения.
+    Теперь это явная ошибка конфигурации — провайдер без корректного
+    handler_class нельзя использовать для приёма платежей вовсе.
+    """
+    from django.core.exceptions import ImproperlyConfigured
+
     if not provider.handler_class:
-        return TestPaymentHandler(provider)
+        raise ImproperlyConfigured(
+            f'У провайдера "{provider.name}" (id={provider.id}) не указан handler_class — '
+            f'платежи через него принимать нельзя.'
+        )
     try:
         module_path, class_name = provider.handler_class.rsplit('.', 1)
         module = importlib.import_module(module_path)
         handler_class = getattr(module, class_name)
-        return handler_class(provider)
-    except (ImportError, AttributeError):
-        # Если класс не найден, используем тестовый обработчик
-        return TestPaymentHandler(provider)
+    except (ImportError, AttributeError, ValueError) as e:
+        raise ImproperlyConfigured(
+            f'Провайдер "{provider.name}" (id={provider.id}) ссылается на несуществующий '
+            f'handler_class "{provider.handler_class}": {e}'
+        )
+    return handler_class(provider)

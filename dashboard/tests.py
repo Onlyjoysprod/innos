@@ -81,7 +81,7 @@ class DashboardStatsTests(APITestCase):
         provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_dashboard_provider__',
             defaults=dict(name='Dashboard Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         # Сервисный сбор платформы — не доход владельца.
         Payment.objects.create(
@@ -194,7 +194,7 @@ class DashboardStatsTests(APITestCase):
         provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_dashboard_month_provider__',
             defaults=dict(name='Dashboard Month Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         Payment.objects.create(
             user=self.user, booking=booking, provider=provider, amount=1000,
@@ -238,7 +238,7 @@ class DashboardStatsTests(APITestCase):
         provider, _ = PaymentProvider.objects.get_or_create(
             slug='__test_dashboard_amount_due_provider__',
             defaults=dict(name='Dashboard AmountDue Test Provider', config={}, is_active=True, is_default=True,
-                          commission_percent=0, commission_fixed=0, handler_class='')
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
         )
         Payment.objects.create(
             user=self.user, booking=booking, provider=provider, amount=500,
