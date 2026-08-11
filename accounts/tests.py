@@ -5,7 +5,7 @@ from rest_framework.test import APITestCase
 from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.models import User, EmailConfirmation
+from accounts.models import User, EmailConfirmation, TariffPlan
 from accounts.testing_utils import (
     make_tariff, make_trial_tariff, create_active_user, create_frozen_user, create_manager_user, make_test_image,
 )
@@ -269,6 +269,24 @@ class TariffSubscribeTests(APITestCase):
         resp = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')  # max_hotels=1
         self.assertEqual(resp.status_code, 400)
         self.assertIn('hotels', resp.data.get('limits_exceeded', {}))
+
+    def test_subscribe_blocked_when_over_widget_limit(self):
+        from widget.models import Widget
+        Widget.objects.create(user=self.user, name='W1')  # tariff_a.max_widgets=1 (дефолт)
+        Widget.objects.create(user=self.user, name='W2')
+
+        resp = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('widgets', resp.data.get('limits_exceeded', {}))
+
+    def test_subscribe_blocked_when_over_sales_channel_limit(self):
+        from sales_channels.models import SalesChannel, ChannelConnection
+        channel = SalesChannel.objects.create(name='Test Channel', slug='__limit_test_channel__', is_active=True)
+        ChannelConnection.objects.create(user=self.user, channel=channel)  # tariff_a.max_sales_channels=0 (дефолт)
+
+        resp = self.client.post(f'/api/v1/tariffs/{self.tariff_a.id}/subscribe/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('sales_channels', resp.data.get('limits_exceeded', {}))
 
     def test_cannot_subscribe_to_trial_tariff(self):
         resp = self.client.post(f'/api/v1/tariffs/{self.trial.id}/subscribe/')
@@ -721,6 +739,110 @@ class AutoRenewTrialRestrictionTests(APITestCase):
         self.trial_user.auto_renew = True
         with self.assertRaises(DjangoValidationError):
             self.trial_user.full_clean()
+
+
+class TariffPlanTrialUniquenessTests(APITestCase):
+    """
+    TariffPlan.save() — ровно один план с is_trial=True одновременно.
+    Раньше эта логика жила прямо на Tariff.save() (до выделения TariffPlan,
+    см. [[project_tariff_plan_split]]-era work) — теперь трайл общий для
+    всех Tariff-вариантов (сроков) одного плана, поэтому и уникальность
+    проверяется на уровне плана, а is_for_all по-прежнему гасится у КАЖДОГО
+    Tariff-варианта бывшего пробного плана.
+    """
+
+    def test_saving_new_trial_plan_unsets_previous_one(self):
+        old_plan = TariffPlan.objects.create(name='__uniqueness_old_plan__', is_trial=True)
+        old_tariff = make_tariff('__uniqueness_old_tariff__', plan=old_plan, is_for_all=True)
+
+        new_plan = TariffPlan.objects.create(name='__uniqueness_new_plan__', is_trial=True)
+
+        old_plan.refresh_from_db()
+        self.assertFalse(old_plan.is_trial)
+        old_tariff.refresh_from_db()
+        self.assertFalse(old_tariff.is_for_all)  # скрыт из публичного списка
+        new_plan.refresh_from_db()
+        self.assertTrue(new_plan.is_trial)
+
+    def test_flipping_existing_plan_to_trial_unsets_previous_one(self):
+        old_plan = TariffPlan.objects.create(name='__uniqueness_flip_old_plan__', is_trial=True)
+        old_tariff = make_tariff('__uniqueness_flip_old_tariff__', plan=old_plan, is_for_all=True)
+        other_plan = TariffPlan.objects.create(name='__uniqueness_flip_new_plan__', is_trial=False)
+        other_tariff = make_tariff('__uniqueness_flip_new_tariff__', plan=other_plan, is_for_all=True)
+
+        other_plan.is_trial = True
+        other_plan.save()
+
+        old_plan.refresh_from_db()
+        self.assertFalse(old_plan.is_trial)
+        old_tariff.refresh_from_db()
+        self.assertFalse(old_tariff.is_for_all)
+        other_plan.refresh_from_db()
+        self.assertTrue(other_plan.is_trial)
+        other_tariff.refresh_from_db()
+        self.assertTrue(other_tariff.is_for_all)  # свой is_for_all не тронут
+
+    def test_saving_non_trial_plan_does_not_touch_existing_trial(self):
+        trial_plan = TariffPlan.objects.create(name='__uniqueness_untouched_plan__', is_trial=True)
+        trial_tariff = make_tariff('__uniqueness_untouched_tariff__', plan=trial_plan, is_for_all=True)
+        paid_plan = TariffPlan.objects.create(name='__uniqueness_paid_plan__', is_trial=False)
+
+        paid_plan.description = 'updated'
+        paid_plan.save()
+
+        trial_plan.refresh_from_db()
+        self.assertTrue(trial_plan.is_trial)
+        trial_tariff.refresh_from_db()
+        self.assertTrue(trial_tariff.is_for_all)
+
+    def test_multiple_tariffs_sharing_a_trial_plan_all_lose_is_for_all(self):
+        """
+        Несколько Tariff-вариантов (сроков) одного пробного плана — при
+        демоушене плана все они, а не только первый попавшийся, теряют
+        is_for_all.
+        """
+        old_plan = TariffPlan.objects.create(name='__uniqueness_multi_old_plan__', is_trial=True)
+        variant_a = make_tariff('__uniqueness_multi_variant_a__', plan=old_plan, is_for_all=True)
+        variant_b = make_tariff('__uniqueness_multi_variant_b__', plan=old_plan, is_for_all=True)
+
+        TariffPlan.objects.create(name='__uniqueness_multi_new_plan__', is_trial=True)
+
+        variant_a.refresh_from_db()
+        variant_b.refresh_from_db()
+        self.assertFalse(variant_a.is_for_all)
+        self.assertFalse(variant_b.is_for_all)
+
+
+class TariffPlanGroupingApiTests(APITestCase):
+    """
+    GET /api/v1/tariffs/ — plan вложен целиком (не просто id), чтобы фронт
+    мог сгруппировать варианты по plan.id и показать план один раз с общими
+    лимитами, а сроки/цены — отдельно под ним.
+    """
+
+    def setUp(self):
+        self.plan = TariffPlan.objects.create(
+            name='__grouping_plan__', max_hotels=7, max_units=70, is_trial=False,
+        )
+        self.variant_1m = make_tariff('__grouping_1m__', plan=self.plan, duration_days=30, price=100)
+        self.variant_6m = make_tariff('__grouping_6m__', plan=self.plan, duration_days=182, price=500)
+        self.user = create_active_user('grouping_user', tariff=make_trial_tariff())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_variants_of_same_plan_share_nested_plan_payload(self):
+        resp = self.client.get('/api/v1/tariffs/')
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        by_name = {row['name']: row for row in results}
+
+        row_1m, row_6m = by_name['__grouping_1m__'], by_name['__grouping_6m__']
+        self.assertEqual(row_1m['plan']['id'], row_6m['plan']['id'])
+        self.assertEqual(row_1m['plan']['max_hotels'], 7)
+        self.assertEqual(row_1m['duration_days'], 30)
+        self.assertEqual(row_6m['duration_days'], 182)
+        # Лимиты/is_trial больше не дублируются на верхнем уровне варианта.
+        self.assertNotIn('max_hotels', row_1m)
+        self.assertNotIn('is_trial', row_1m)
 
 
 class SuperuserOwnerPickerTests(APITestCase):

@@ -1,8 +1,11 @@
+from datetime import timedelta
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from accounts.models import TariffPlan
 from accounts.testing_utils import make_tariff, make_trial_tariff, create_active_user
 from payments.models import Payment, PaymentProvider
 from payments.services import create_subscription_payment
@@ -265,6 +268,20 @@ class SubscriptionBalancePaymentTests(APITestCase):
         self.assertEqual(payment.provider_id, self.gateway.id)
         self.assertEqual(payment.status, 'pending')
 
+    def test_create_subscription_payment_rejects_trial_tariff_directly(self):
+        """
+        Защита от повторного назначения пробного тарифа должна жить в самой
+        create_subscription_payment (единая точка входа), а не только в
+        TariffViewSet.subscribe — иначе любой другой вызывающий код (сейчас
+        или в будущем) мог бы обойти проверку и "откатить" владельца на
+        пробный тариф второй раз в обход API-эндпоинта.
+        """
+        from rest_framework.exceptions import ValidationError
+
+        user = create_active_user('trial_bypass_user', tariff=self.paid_tariff, balance=Decimal('1000'))
+        with self.assertRaises(ValidationError):
+            create_subscription_payment(user, self.trial)
+
     def test_subscribe_endpoint_accepts_explicit_provider_id(self):
         """Фронт должен иметь возможность явно выбрать способ оплаты, а не только полагаться на авто-приоритет баланса."""
         user = create_active_user('choosy_user', tariff=self.trial, balance=Decimal('1000'))
@@ -287,6 +304,75 @@ class SubscriptionBalancePaymentTests(APITestCase):
             f'/api/v1/tariffs/{self.paid_tariff.id}/subscribe/', data={'provider_id': 999999}, format='json'
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class SubscriptionRenewalPlanSwitchTests(APITestCase):
+    """
+    Payment._activate_subscription — покупка тарифа ТОГО ЖЕ плана продлевает
+    остаток срока; покупка тарифа ДРУГОГО плана остаток сжигает и считает
+    новый срок от текущего момента (см. вопрос владельца про Базовый ->
+    Бизнес — раньше остаток молча наследовался, это было похоже на дыру).
+    """
+
+    def setUp(self):
+        self.basic_plan = TariffPlan.objects.create(
+            name='__renewal_basic_plan__', max_hotels=5, max_units=50, max_services=50,
+        )
+        self.basic_1m = make_tariff('__renewal_basic_1m__', plan=self.basic_plan, duration_days=30, price=100)
+        self.basic_6m = make_tariff('__renewal_basic_6m__', plan=self.basic_plan, duration_days=182, price=500)
+        self.business_plan = TariffPlan.objects.create(
+            name='__renewal_business_plan__', max_hotels=20, max_units=200, max_services=200,
+        )
+        self.business_1m = make_tariff('__renewal_business_1m__', plan=self.business_plan, duration_days=30, price=1000)
+
+        PaymentProvider.objects.get_or_create(
+            slug='balance',
+            defaults=dict(name='Баланс', config={}, is_active=True, is_default=False,
+                          commission_percent=0, commission_fixed=0,
+                          handler_class='payments.handlers.BalanceHandler')
+        )
+
+    def _make_active_user(self, tariff, days_remaining):
+        user = create_active_user('renewal_user', tariff=tariff, balance=Decimal('100000'))
+        user.subscription_expires_at = timezone.now() + timedelta(days=days_remaining)
+        user.save(update_fields=['subscription_expires_at'])
+        return user
+
+    def test_same_plan_purchase_extends_remaining_days(self):
+        user = self._make_active_user(self.basic_1m, days_remaining=20)
+        expiry_before = user.subscription_expires_at
+
+        payment = create_subscription_payment(user, self.basic_6m)
+        self.assertEqual(payment.status, 'paid')
+
+        user.refresh_from_db()
+        self.assertEqual(user.tariff_id, self.basic_6m.id)
+        expected = expiry_before + timedelta(days=182)
+        self.assertLess(abs((user.subscription_expires_at - expected).total_seconds()), 5)
+
+    def test_different_plan_purchase_discards_remaining_days(self):
+        user = self._make_active_user(self.basic_1m, days_remaining=20)
+
+        payment = create_subscription_payment(user, self.business_1m)
+        self.assertEqual(payment.status, 'paid')
+
+        user.refresh_from_db()
+        self.assertEqual(user.tariff_id, self.business_1m.id)
+        expected = timezone.now() + timedelta(days=30)
+        self.assertLess(abs((user.subscription_expires_at - expected).total_seconds()), 5)
+
+    def test_first_ever_purchase_with_no_prior_tariff_starts_fresh(self):
+        """Нет текущей активной подписки вовсе — считать не от чего, обычный случай, а не 'другой план'."""
+        from accounts.testing_utils import create_frozen_user
+        user = create_frozen_user('renewal_frozen_user', balance=Decimal('100000'))
+
+        payment = create_subscription_payment(user, self.basic_1m)
+        self.assertEqual(payment.status, 'paid')
+
+        user.refresh_from_db()
+        self.assertEqual(user.tariff_id, self.basic_1m.id)
+        expected = timezone.now() + timedelta(days=30)
+        self.assertLess(abs((user.subscription_expires_at - expected).total_seconds()), 5)
 
 
 class SubscriptionCommissionTests(APITestCase):

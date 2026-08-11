@@ -338,7 +338,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         data = {
             'subscription': {
-                'tariff': user.tariff.name if user.tariff else None,
+                'tariff': user.tariff.plan.name if user.tariff else None,
                 'is_active': user.has_active_subscription(),
                 'expires_at': expires_at,
                 'days_remaining': days_remaining,

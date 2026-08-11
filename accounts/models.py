@@ -29,12 +29,20 @@ def _default_manager_notification_categories():
     return list(MANAGER_NOTIFICATION_CATEGORIES)
 
 
-class Tariff(models.Model):
-    """Тариф пользователя (отдельная строка на каждую пару план × длительность)"""
-    name = models.CharField(max_length=100, verbose_name='Название тарифа')
+class TariffPlan(models.Model):
+    """
+    Продуктовый план тарифа (например "Пробный"/"Базовый"/"Бизнес") — общие
+    для всех сроков подписки ограничения и признак пробного плана. Одна
+    строка на план, НЕ на конкретный купленный срок — те живут в Tariff
+    (price/duration_days/is_active/is_for_all), которая ссылается сюда через
+    Tariff.plan. До этой модели max_*/is_trial дублировались в каждой строке
+    Tariff одного плана (по одной на "Базовый 1/6/12 месяцев") — правка
+    лимита требовала синхронно менять несколько строк вручную и создавала
+    риск рассинхрона; теперь источник истины один на план.
+    """
+    name = models.CharField(max_length=100, verbose_name='Название плана')
     description = models.TextField(blank=True, null=True, verbose_name='Описание')
 
-    # Ограничения
     max_hotels = models.PositiveIntegerField(default=1, verbose_name='Максимум отелей')
     max_units = models.PositiveIntegerField(
         default=10,
@@ -62,11 +70,63 @@ class Tariff(models.Model):
                    'widget.views.WidgetViewSet.perform_create.'
     )
 
+    is_trial = models.BooleanField(default=False, verbose_name='Пробный план')
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tariff_plans'
+        verbose_name = 'План тарифа'
+        verbose_name_plural = 'Планы тарифов'
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        """
+        Пробный план — всегда ровно один. При сохранении плана с
+        is_trial=True все ОСТАЛЬНЫЕ планы теряют этот флаг, а заодно все
+        Tariff-варианты бывшего пробного плана теряют is_for_all (чтобы не
+        всплыли в публичном списке как обычный платный вариант без явного
+        решения администратора).
+        """
+        if self.is_trial:
+            with db_transaction.atomic():
+                other_trial_plan_ids = list(
+                    TariffPlan.objects.filter(is_trial=True).exclude(pk=self.pk).values_list('pk', flat=True)
+                )
+                if other_trial_plan_ids:
+                    TariffPlan.objects.filter(pk__in=other_trial_plan_ids).update(is_trial=False)
+                    Tariff.objects.filter(plan_id__in=other_trial_plan_ids).update(is_for_all=False)
+                super().save(*args, **kwargs)
+        else:
+            super().save(*args, **kwargs)
+
+
+class Tariff(models.Model):
+    """
+    Купленный/выбираемый вариант тарифа — конкретный срок подписки (price,
+    duration_days) конкретного TariffPlan. Ограничения (max_hotels и т.п.) и
+    признак пробного тарифа общие для всех вариантов одного плана — читаются
+    через свойства ниже, делегирующие в self.plan, чтобы не переписывать
+    десяток мест по кодовой базе (perform_create-лимиты в hotels/units/
+    services/sales_channels/widget, payments.services.get_tariff_limit_violations
+    и т.д.), которые как читали tariff.max_hotels/tariff.is_trial, так и
+    продолжают это делать.
+    """
+    plan = models.ForeignKey(TariffPlan, on_delete=models.PROTECT, related_name='tariffs', verbose_name='План')
+    name = models.CharField(max_length=100, verbose_name='Название тарифа')
+    description = models.TextField(
+        blank=True, null=True, verbose_name='Описание варианта',
+        help_text='Особенность именно этого срока (например скидка за предоплату) — общее описание '
+                   'плана живёт на TariffPlan.description.'
+    )
+
     # Дополнительные возможности
     is_active = models.BooleanField(default=True, verbose_name='Активен')
     price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Цена тарифа')
     duration_days = models.PositiveIntegerField(default=30, verbose_name='Длительность подписки (дней)')
-    is_trial = models.BooleanField(default=False, verbose_name='Пробный тариф')
     is_for_all = models.BooleanField(
         default=True,
         verbose_name='Доступен для самостоятельного выбора',
@@ -83,6 +143,34 @@ class Tariff(models.Model):
 
     def __str__(self):
         return f"{self.name} (отелей: {self.max_hotels}, единиц: {self.max_units})"
+
+    @property
+    def max_hotels(self):
+        return self.plan.max_hotels
+
+    @property
+    def max_units(self):
+        return self.plan.max_units
+
+    @property
+    def max_services(self):
+        return self.plan.max_services
+
+    @property
+    def max_managers(self):
+        return self.plan.max_managers
+
+    @property
+    def max_sales_channels(self):
+        return self.plan.max_sales_channels
+
+    @property
+    def max_widgets(self):
+        return self.plan.max_widgets
+
+    @property
+    def is_trial(self):
+        return self.plan.is_trial
 
 
 class User(AbstractUser):

@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from PIL import Image
 
-from accounts.models import Tariff
+from accounts.models import Tariff, TariffPlan
 
 User = get_user_model()
 
@@ -29,14 +29,43 @@ def make_test_image(name='test.png', fmt='PNG', size=(2, 2)):
     return buf
 
 
+PLAN_FIELDS = {
+    'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels', 'max_widgets', 'is_trial',
+}
+
+
 def make_tariff(name, **kwargs):
-    defaults = dict(
-        is_active=True, is_for_all=True, is_trial=False,
-        duration_days=30, price=0,
-        max_hotels=5, max_units=50, max_services=50,
-    )
-    defaults.update(kwargs)
-    tariff, _ = Tariff.objects.get_or_create(name=name, defaults=defaults)
+    """
+    Тестовый тариф — по умолчанию с собственным (1:1, названным по тарифу)
+    TariffPlan, чтобы тесты не завязывались на общие планы друг друга. kwargs
+    прозрачно разъезжаются между Tariff и TariffPlan по имени поля — вызывающему
+    коду не нужно знать про это разделение, max_hotels=... /is_trial=...
+    работают как и раньше, до появления TariffPlan (см. accounts.models.Tariff
+    property-обёрток). Передать существующий план явно — kwargs['plan'].
+    """
+    plan_kwargs = {k: v for k, v in kwargs.items() if k in PLAN_FIELDS}
+    tariff_kwargs = {k: v for k, v in kwargs.items() if k not in PLAN_FIELDS}
+
+    plan = tariff_kwargs.pop('plan', None)
+    if plan is None:
+        plan_defaults = dict(
+            max_hotels=5, max_units=50, max_services=50,
+            max_managers=0, max_sales_channels=0, max_widgets=1, is_trial=False,
+        )
+        plan_defaults.update(plan_kwargs)
+        plan, created = TariffPlan.objects.get_or_create(name=f'__plan_for_{name}__', defaults=plan_defaults)
+        if not created and plan_kwargs:
+            for key, value in plan_kwargs.items():
+                setattr(plan, key, value)
+            plan.save()
+
+    tariff_defaults = dict(is_active=True, is_for_all=True, duration_days=30, price=0)
+    tariff_defaults.update(tariff_kwargs)
+    tariff_defaults['plan'] = plan
+    tariff, created = Tariff.objects.get_or_create(name=name, defaults=tariff_defaults)
+    if not created and tariff.plan_id != plan.id:
+        tariff.plan = plan
+        tariff.save(update_fields=['plan'])
     return tariff
 
 

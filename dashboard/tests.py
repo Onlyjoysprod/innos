@@ -20,7 +20,7 @@ class DashboardStatsTests(APITestCase):
     def test_stats_empty_account(self):
         resp = self.client.get('/api/v1/dashboard/stats/')
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data['subscription']['tariff'], self.trial.name)
+        self.assertEqual(resp.data['subscription']['tariff'], self.trial.plan.name)
         self.assertTrue(resp.data['subscription']['is_active'])
         self.assertEqual(resp.data['counts']['hotels'], 0)
         self.assertEqual(resp.data['bookings']['total'], 0)

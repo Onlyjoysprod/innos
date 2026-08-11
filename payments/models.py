@@ -524,14 +524,26 @@ class Payment(models.Model):
             self.save()
 
     def _activate_subscription(self):
-        """Продлевает подписку пользователя на срок оплаченного тарифа"""
+        """
+        Активирует оплаченный тариф пользователю — продлевает остаток срока,
+        только если новый тариф из ТОГО ЖЕ плана (TariffPlan), что и текущий
+        (например Базовый 1 месяц -> Базовый 6 месяцев — просто докупает
+        подольше на то же лимиты). Если план другой (апгрейд/даунгрейд на
+        принципиально другой набор лимитов, например Базовый -> Бизнес) —
+        остаток старого срока СГОРАЕТ, новый срок считается от текущего
+        момента: иначе получалась бы дыра — оплата дорогого тарифа "задним
+        числом" наследовала бы неиспользованные дни дешёвого, business ничего
+        с этого не выигрывает и не проигрывает, просто это другой продукт.
+        Фронт обязан предупреждать пользователя об этом ДО оплаты (сравнивая
+        plan.id нового тарифа и tariff.plan.id текущего).
+        """
         if not self.tariff:
             return
         user = self.user
         now = timezone.now()
-        base = user.subscription_expires_at if (
-            user.subscription_expires_at and user.subscription_expires_at > now
-        ) else now
+        currently_active = user.subscription_expires_at and user.subscription_expires_at > now
+        same_plan = currently_active and user.tariff_id and user.tariff.plan_id == self.tariff.plan_id
+        base = user.subscription_expires_at if same_plan else now
         user.subscription_expires_at = base + timedelta(days=self.tariff.duration_days)
         user.tariff = self.tariff
         # update_fields обязателен: self.user — закэшированный объект, который

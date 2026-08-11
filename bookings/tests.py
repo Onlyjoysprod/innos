@@ -417,6 +417,36 @@ class BookingResizePartialUpdateTests(APITestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 400)
 
+    def test_resize_single_field_check_out_stretching_over_neighbor_is_rejected(self):
+        """
+        Баг из промпта фронта: перетягивание края брони в шахматке шлёт PATCH
+        только с одним полем ({check_out}, без check_in) — до фикса check_in
+        резолвился в None, вся проверка доступности (is_available_for_dates и
+        всё, что ниже по коду) молча пропускалась, и бронь можно было
+        растянуть поверх соседней.
+        """
+        Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan,
+            check_in=date(2026, 8, 20), check_out=date(2026, 8, 23),
+            guests_count=1, total_price=3000, source='owner', status='pending',
+        )
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'check_out': '2026-08-21',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_resize_single_field_check_in_stretching_over_neighbor_is_rejected(self):
+        """Зеркало — PATCH только с check_in, растягивающий бронь назад поверх соседней."""
+        Booking.objects.create(
+            unit=self.unit, rate_plan=self.rate_plan,
+            check_in=date(2026, 8, 5), check_out=date(2026, 8, 8),
+            guests_count=1, total_price=3000, source='owner', status='pending',
+        )
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'check_in': '2026-08-07',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
 
 class EarlyLateCheckinBookingApiTests(APITestCase):
     """Доплата за ранний заезд/поздний выезд при создании обычной брони через API."""

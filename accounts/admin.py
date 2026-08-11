@@ -4,7 +4,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.urls import reverse
 from django.utils.html import format_html
-from .models import User, Tariff, Transaction
+from .models import User, Tariff, TariffPlan, Transaction
 from hotels.models import Hotel
 from payments.models import PlatformCommission
 
@@ -32,15 +32,24 @@ class HotelInline(admin.TabularInline):
     ordering = ['-created_at']
 
 
+@admin.register(TariffPlan)
+class TariffPlanAdmin(admin.ModelAdmin):
+    list_display = [
+        'name', 'max_hotels', 'max_units', 'max_services', 'max_managers',
+        'max_sales_channels', 'max_widgets', 'is_trial',
+    ]
+    list_filter = ['is_trial']
+    search_fields = ['name']
+    ordering = ['name']
+
+
 @admin.register(Tariff)
 class TariffAdmin(admin.ModelAdmin):
-    list_display = [
-        'name', 'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels', 'max_widgets',
-        'price', 'duration_days', 'is_trial', 'is_for_all', 'is_active'
-    ]
-    list_filter = ['is_active', 'is_trial', 'is_for_all']
+    list_display = ['name', 'plan', 'price', 'duration_days', 'is_for_all', 'is_active']
+    list_filter = ['is_active', 'is_for_all', 'plan']
     search_fields = ['name']
     ordering = ['-created_at']
+    autocomplete_fields = ['plan']
 
 
 @admin.register(Transaction)

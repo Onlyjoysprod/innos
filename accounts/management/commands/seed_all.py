@@ -1,6 +1,6 @@
 from decimal import Decimal
 from django.core.management.base import BaseCommand
-from accounts.models import Tariff, User, Transaction
+from accounts.models import Tariff, TariffPlan, User, Transaction
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory, UnitService
 from rateplans.models import RatePlan, RatePlanUnit, RatePlanPeriod
@@ -50,109 +50,74 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS('All data seeded successfully!'))
 
     def seed_tariffs(self):
-        """Создание тарифов"""
-        tariffs_data = [
-            {
+        """Создание планов тарифов (общие лимиты — TariffPlan) и вариантов по срокам (Tariff)."""
+        plans_data = {
+            'trial': {
                 'name': 'Пробный',
                 'description': 'Пробный период на 7 дней',
-                'max_hotels': 1,
-                'max_units': 10,
-                'max_services': 20,
-                'max_managers': 0,
-                'max_sales_channels': 0,
-                'max_widgets': 3,
-                'price': 0,
-                'duration_days': 7,
+                'max_hotels': 1, 'max_units': 10, 'max_services': 20,
+                'max_managers': 0, 'max_sales_channels': 0, 'max_widgets': 3,
                 'is_trial': True,
-                'is_for_all': True,
-                'is_active': True,
             },
-            {
-                'name': 'Базовый 1 месяц',
+            'basic': {
+                'name': 'Базовый',
                 'description': 'Для небольших отелей',
-                'max_hotels': 5,
-                'max_units': 50,
-                'max_services': 100,
-                'max_managers': 3,
-                'max_sales_channels': 1,
-                'max_widgets': 5,
-                'price': 499,
-                'duration_days': 30,
-                'is_active': True,
+                'max_hotels': 5, 'max_units': 50, 'max_services': 100,
+                'max_managers': 3, 'max_sales_channels': 1, 'max_widgets': 5,
             },
-            {
-                'name': 'Базовый 6 месяцев',
-                'description': 'Для небольших отелей (скидка за полугодовую оплату)',
-                'max_hotels': 5,
-                'max_units': 50,
-                'max_services': 100,
-                'max_managers': 3,
-                'max_sales_channels': 1,
-                'max_widgets': 5,
-                'price': 2695,
-                'duration_days': 182,
-                'is_active': True,
-            },
-            {
-                'name': 'Базовый 12 месяцев',
-                'description': 'Для небольших отелей (скидка за годовую оплату)',
-                'max_hotels': 5,
-                'max_units': 50,
-                'max_services': 100,
-                'max_managers': 3,
-                'max_sales_channels': 1,
-                'max_widgets': 5,
-                'price': 4790,
-                'duration_days': 365,
-                'is_active': True,
-            },
-            {
-                'name': 'Бизнес 1 месяц',
+            'business': {
+                'name': 'Бизнес',
                 'description': 'Для крупных сетей отелей',
-                'max_hotels': 20,
-                'max_units': 200,
-                'max_services': 500,
-                'max_managers': 10,
-                'max_sales_channels': 3,
-                'max_widgets': 10,
-                'price': 1499,
-                'duration_days': 30,
-                'is_active': True,
+                'max_hotels': 20, 'max_units': 200, 'max_services': 500,
+                'max_managers': 10, 'max_sales_channels': 3, 'max_widgets': 10,
+            },
+        }
+
+        plans = {}
+        for key, plan_data in plans_data.items():
+            plan, created = TariffPlan.objects.get_or_create(name=plan_data['name'], defaults=plan_data)
+            plans[key] = plan
+            if created:
+                self.stdout.write(self.style.SUCCESS(f'  TariffPlan created: {plan.name}'))
+            else:
+                self.stdout.write(self.style.WARNING(f'  TariffPlan already exists: {plan.name}'))
+
+        tariffs_data = [
+            {
+                'plan': 'trial', 'name': 'Пробный', 'description': 'Пробный период на 7 дней',
+                'price': 0, 'duration_days': 7, 'is_for_all': True, 'is_active': True,
             },
             {
-                'name': 'Бизнес 6 месяцев',
-                'description': 'Для крупных сетей отелей (скидка за полугодовую оплату)',
-                'max_hotels': 20,
-                'max_units': 200,
-                'max_services': 500,
-                'max_managers': 10,
-                'max_sales_channels': 3,
-                'max_widgets': 10,
-                'price': 8095,
-                'duration_days': 182,
-                'is_active': True,
+                'plan': 'basic', 'name': 'Базовый 1 месяц',
+                'price': 499, 'duration_days': 30, 'is_active': True,
             },
             {
-                'name': 'Бизнес 12 месяцев',
-                'description': 'Для крупных сетей отелей (скидка за годовую оплату)',
-                'max_hotels': 20,
-                'max_units': 200,
-                'max_services': 500,
-                'max_managers': 10,
-                'max_sales_channels': 3,
-                'max_widgets': 10,
-                'price': 14390,
-                'duration_days': 365,
-                'is_active': True,
+                'plan': 'basic', 'name': 'Базовый 6 месяцев', 'description': 'Скидка за полугодовую оплату',
+                'price': 2695, 'duration_days': 182, 'is_active': True,
+            },
+            {
+                'plan': 'basic', 'name': 'Базовый 12 месяцев', 'description': 'Скидка за годовую оплату',
+                'price': 4790, 'duration_days': 365, 'is_active': True,
+            },
+            {
+                'plan': 'business', 'name': 'Бизнес 1 месяц',
+                'price': 1499, 'duration_days': 30, 'is_active': True,
+            },
+            {
+                'plan': 'business', 'name': 'Бизнес 6 месяцев', 'description': 'Скидка за полугодовую оплату',
+                'price': 8095, 'duration_days': 182, 'is_active': True,
+            },
+            {
+                'plan': 'business', 'name': 'Бизнес 12 месяцев', 'description': 'Скидка за годовую оплату',
+                'price': 14390, 'duration_days': 365, 'is_active': True,
             },
         ]
 
         created_count = 0
         for tariff_data in tariffs_data:
-            tariff, created = Tariff.objects.get_or_create(
-                name=tariff_data['name'],
-                defaults=tariff_data
-            )
+            tariff_data = dict(tariff_data)
+            tariff_data['plan'] = plans[tariff_data['plan']]
+            tariff, created = Tariff.objects.get_or_create(name=tariff_data['name'], defaults=tariff_data)
             if created:
                 created_count += 1
                 self.stdout.write(self.style.SUCCESS(f'  Tariff created: {tariff.name}'))
@@ -920,7 +885,7 @@ class Command(BaseCommand):
 
         if created:
             user.set_password(password)
-            tariff = Tariff.objects.get(is_trial=True)
+            tariff = Tariff.objects.get(plan__is_trial=True)
             user.tariff = tariff
             user.subscription_expires_at = timezone.now() + timedelta(days=tariff.duration_days)
             user.company_name = 'Тестовая компания'
@@ -1093,7 +1058,7 @@ class Command(BaseCommand):
 
         if created:
             user.set_password(password)
-            tariff = Tariff.objects.get(is_trial=True)
+            tariff = Tariff.objects.get(plan__is_trial=True)
             user.tariff = tariff
             user.subscription_expires_at = timezone.now() + timedelta(days=tariff.duration_days)
             user.company_name = 'Тестовая компания 2'

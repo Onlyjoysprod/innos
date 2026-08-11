@@ -379,8 +379,15 @@ class BookingSerializer(serializers.ModelSerializer):
         unit = data.get('unit', getattr(self.instance, 'unit', None))
         rate_plan = data.get('rate_plan', getattr(self.instance, 'rate_plan', None))
         guests = data.get('guests', [])
-        check_in = data.get('check_in')
-        check_out = data.get('check_out')
+        # Тот же fallback, что и для unit/rate_plan выше — иначе partial PATCH
+        # только одним из двух полей (например, перетягивание края брони в
+        # шахматке дашборда — {check_in} ИЛИ {check_out} по отдельности)
+        # оставляет второе None, и весь блок проверок ниже (пересечение с
+        # другими бронями, мин. срок, is_checkin_allowed, окно продаж,
+        # find_unavailable_dates), завязанный на "check_in and check_out",
+        # тихо пропускается — бронь можно растянуть поверх соседней.
+        check_in = data.get('check_in', getattr(self.instance, 'check_in', None))
+        check_out = data.get('check_out', getattr(self.instance, 'check_out', None))
 
         # Проверка: указаны гости (только при создании — partial update может
         # не трогать состав гостей вовсе, например PATCH одного comment)

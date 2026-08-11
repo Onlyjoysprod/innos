@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from .models import User, Tariff, Transaction, MANAGER_NOTIFICATION_CATEGORIES
+from .models import User, Tariff, TariffPlan, Transaction, MANAGER_NOTIFICATION_CATEGORIES
 from .utils import get_user_attempts, reset_attempts
 
 
@@ -141,10 +141,31 @@ class ChangePasswordSerializer(serializers.Serializer):
         return data
 
 
+class TariffPlanSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TariffPlan
+        fields = [
+            'id', 'name', 'description', 'max_hotels', 'max_units', 'max_services',
+            'max_managers', 'max_sales_channels', 'max_widgets', 'is_trial',
+        ]
+
+
 class TariffSerializer(serializers.ModelSerializer):
+    """
+    plan вложен целиком (не просто id) — фронт группирует список тарифов по
+    plan.id и показывает план (название/лимиты/is_trial) один раз, а под ним
+    — варианты по срокам (price/duration_days каждой строки Tariff). Лимиты/
+    is_trial больше не дублируются на верхнем уровне ответа — раньше это были
+    поля самого Tariff, теперь общий источник истины — вложенный plan.
+    """
+    plan = TariffPlanSerializer(read_only=True)
+
     class Meta:
         model = Tariff
-        fields = '__all__'
+        fields = [
+            'id', 'plan', 'name', 'description', 'price', 'duration_days',
+            'is_active', 'is_for_all', 'created_at', 'updated_at',
+        ]
 
 
 class TransactionSerializer(serializers.ModelSerializer):
@@ -278,7 +299,7 @@ class RegisterSerializer(serializers.ModelSerializer):
             user.subscription_expires_at = None
         else:
             trial_tariff = chosen_tariff if (chosen_tariff and chosen_tariff.is_trial) else (
-                Tariff.objects.filter(is_active=True, is_trial=True).first()
+                Tariff.objects.filter(is_active=True, plan__is_trial=True).first()
             )
             if trial_tariff:
                 user.tariff = trial_tariff

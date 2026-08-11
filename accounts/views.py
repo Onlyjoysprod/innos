@@ -28,6 +28,7 @@ from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle
 from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from uploads.serializers import UploadSerializer
+from payments.serializers import PaymentSerializer
 
 from .models import Tariff, Transaction, EmailConfirmation
 from .serializers import (
@@ -349,6 +350,18 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = TariffSerializer
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=inline_serializer('SubscribeRequest', {
+            'provider_id': serializers.IntegerField(
+                required=False,
+                help_text='Явный выбор способа оплаты — id из GET /api/v1/payment-providers/. '
+                          'Не указан — сервер выбирает сам (баланс, если хватает, иначе провайдер по умолчанию).',
+            ),
+        }),
+        responses={200: PaymentSerializer, 201: PaymentSerializer},
+        description='Оформить/продлить подписку на тариф — создаёт (или возвращает уже существующий '
+                     'неоплаченный) Payment(payment_type=subscription), не Tariff.',
+    )
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsAccountOwner])
     def subscribe(self, request, pk=None):
         """
@@ -375,11 +388,8 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
         provider_id — список активных провайдеров: GET /api/v1/payment-providers/.
         """
         tariff = self.get_object()
-        if tariff.is_trial:
-            raise ValidationError({'detail': _('Пробный тариф назначается автоматически при регистрации')})
 
         from payments.models import PaymentProvider
-        from payments.serializers import PaymentSerializer
         from payments.services import create_subscription_payment, get_pending_subscription_payment
 
         provider = None

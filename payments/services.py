@@ -31,12 +31,18 @@ def get_tariff_limit_violations(user, tariff):
     """
     Проверяет, укладывается ли текущее количество объектов пользователя
     в лимиты указанного тарифа. Возвращает dict {ресурс: сообщение} —
-    пустой, если тариф подходит.
+    пустой, если тариф подходит. Покрывает ВСЕ ограничения TariffPlan —
+    если добавляется новый max_* туда, сюда нужно добавить парную проверку
+    (см. feedback_thorough_restriction_inventory-style напоминание: раньше
+    здесь не хватало max_sales_channels/max_widgets — понижение тарифа с
+    превышением по ним проходило бы без ошибки).
     """
     from django.db.models import Q
     from hotels.models import Hotel
     from units.models import Unit
     from services.models import Service
+    from sales_channels.models import ChannelConnection
+    from widget.models import Widget
 
     violations = {}
 
@@ -64,6 +70,18 @@ def get_tariff_limit_violations(user, tariff):
             'У вас %(count)s менеджер(ов), тариф "%(tariff)s" поддерживает максимум %(max)s'
         ) % {'count': manager_count, 'tariff': tariff.name, 'max': tariff.max_managers}
 
+    channel_count = ChannelConnection.objects.filter(user=user).count()
+    if channel_count > tariff.max_sales_channels:
+        violations['sales_channels'] = _(
+            'У вас %(count)s подключений каналов продаж, тариф "%(tariff)s" поддерживает максимум %(max)s'
+        ) % {'count': channel_count, 'tariff': tariff.name, 'max': tariff.max_sales_channels}
+
+    widget_count = Widget.objects.filter(user=user).count()
+    if widget_count > tariff.max_widgets:
+        violations['widgets'] = _(
+            'У вас %(count)s виджетов, тариф "%(tariff)s" поддерживает максимум %(max)s'
+        ) % {'count': widget_count, 'tariff': tariff.name, 'max': tariff.max_widgets}
+
     return violations
 
 
@@ -90,6 +108,21 @@ def create_subscription_payment(user, tariff, provider=None):
     """
     from .models import Payment, PaymentProvider
     from .handlers import get_handler
+
+    # Пробный тариф назначается ровно двумя путями — один раз при регистрации
+    # (accounts.serializers.RegisterSerializer) либо вручную суперпользователем
+    # через админку (Tariff.save() гарантирует единственность is_trial=True).
+    # Через платёж/подписку он не оформляется никогда — иначе владелец,
+    # переключившийся на платный тариф, мог бы "откатиться" на пробный снова
+    # через тот же API. Проверка именно здесь, а не только в вызывающем
+    # TariffViewSet.subscribe — единая точка входа для ЛЮБОГО будущего
+    # вызывающего кода (автопродление уже физически не может передать сюда
+    # пробный тариф, т.к. с него самого нельзя включить auto_renew, но это не
+    # повод пропускать проверку на уровне сервиса).
+    if tariff.is_trial:
+        raise ValidationError({
+            'detail': _('Пробный тариф нельзя оформить через подписку — назначается только при регистрации')
+        })
 
     existing = get_pending_subscription_payment(user)
     if existing:
