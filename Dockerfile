@@ -44,6 +44,12 @@ COPY --chown=appuser:appuser . .
 # git не сохранил исполняемый бит у docker-entrypoint.sh (100644 в индексе) —
 # без явного chmod здесь контейнер падает при старте: "permission denied".
 RUN chmod +x docker-entrypoint.sh
+# Саму директорию /app создал ещё root (WORKDIR выше, до USER appuser) —
+# COPY --chown красит только скопированное содержимое, а не родительскую
+# папку. Без этого appuser не может создать в /app новые поддиректории
+# (staticfiles/ при collectstatic, media/ при первой загрузке файла) —
+# PermissionError при старте контейнера.
+RUN chown appuser:appuser /app
 
 USER appuser
 
