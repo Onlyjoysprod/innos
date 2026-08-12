@@ -1,0 +1,4 @@
+# Скрипты, запускаемые внутри Linux-контейнеров (docker-entrypoint.sh и
+# т.п.), должны всегда иметь LF — CRLF в шебанге ломает exec ("no such
+# file or directory", ядро ищет несуществующий "/bin/bash\r").
+*.sh text eol=lf
