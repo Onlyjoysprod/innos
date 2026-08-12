@@ -1,9 +1,9 @@
 # innos/urls.py
 
 from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import path, include
+from django.views.static import serve as static_serve
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
@@ -117,11 +117,20 @@ urlpatterns = [
     path('api/v1/', include(v1_patterns)),
 ]
 
-# Раньше отдавалось только при DEBUG=True — на проде (DEBUG=False) без
-# отдельного nginx/CDN перед медиа это означало 404 на все загруженные фото.
-# django.views.static.serve не самый быстрый способ отдавать файлы под
-# нагрузкой, но для MVP-деплоя (без отдельного nginx для /media/) это
-# сильно проще, чем требовать reverse-proxy с самого начала. Когда
-# трафика/файлов станет много — заменить на nginx location /media/ или
-# S3-совместимое хранилище с CDN, эндпоинты приложения менять не придётся.
-urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# django.conf.urls.static.static() тут НЕ подходит — эта функция сама
+# внутри себя no-op'ится, если settings.DEBUG=False (см. её исходник),
+# независимо от того, что вызывающий код не оборачивает её в
+# `if settings.DEBUG:` сам. На реальном проде (DEBUG=False, без отдельного
+# nginx/CDN перед медиа) это означало 404 на все загруженные фото — баг
+# обнаружился только при первом реальном прогоне с DEBUG=False, раньше
+# всегда крутили с DEBUG=True. django.views.static.serve, подключённый
+# напрямую как обычный path(), от DEBUG не зависит.
+#
+# serve не самый быстрый способ отдавать файлы под нагрузкой, но для
+# MVP-деплоя (без отдельного nginx для /media/) это сильно проще, чем
+# требовать reverse-proxy с самого начала. Когда трафика/файлов станет
+# много — заменить на nginx location /media/ или S3-совместимое хранилище
+# с CDN, эндпоинты приложения менять не придётся.
+urlpatterns += [
+    path('media/<path:path>', static_serve, {'document_root': settings.MEDIA_ROOT}),
+]
