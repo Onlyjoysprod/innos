@@ -1,0 +1,22 @@
+# Caddyfile
+# DOMAIN приходит в контейнер caddy как переменная окружения (см. сервис
+# caddy в docker-compose.yml) — {$DOMAIN} тут это подстановка САМОГО Caddy
+# из своего окружения, не docker-compose ${DOMAIN}.
+#
+# widget.$DOMAIN намеренно не фигурирует нигде в CORS_ALLOWED_ORIGINS
+# (.env) — у /api/widget/ отдельная, всегда открытая политика (см.
+# core.middleware.WidgetCorsMiddleware в репозитории backend), виджет
+# должен грузиться на любом стороннем сайте отеля, а не только со своего
+# домена.
+
+api.{$DOMAIN} {
+    reverse_proxy web:8000
+}
+
+app.{$DOMAIN} {
+    reverse_proxy admin_web:80
+}
+
+widget.{$DOMAIN} {
+    reverse_proxy widget_web:80
+}

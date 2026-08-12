@@ -43,6 +43,14 @@ ALLOWED_HOSTS = [
     host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if host.strip()
 ]
 
+# Нужен только для /admin/ (сессионная авторизация, Django сверяет Origin
+# для небезопасных методов) — сам JWT-based API CSRF не использует. На
+# проде за HTTPS-реверс-прокси задать явно, иначе логин в /admin/ будет
+# падать с 403: CSRF_TRUSTED_ORIGINS=https://api.yourdomain.com
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip() for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if origin.strip()
+]
+
 # Email — по умолчанию письма просто печатаются в консоль (для разработки).
 # На проде задать через .env: EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
 # и указать реальные EMAIL_HOST/EMAIL_HOST_USER/EMAIL_HOST_PASSWORD.

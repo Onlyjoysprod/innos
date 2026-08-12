@@ -40,8 +40,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    ports:
-      - "8000:8000"
+    # Порт наружу больше не публикуется напрямую — единственная точка входа
+    # снаружи теперь caddy (см. ниже), проксирует сюда по внутренней сети
+    # compose. healthcheck по-прежнему бьёт по localhost:8000 внутри контейнера.
     volumes:
       - media:/app/media
     healthcheck:
@@ -95,7 +96,54 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Оба React-SPA (pnpm-монорепо innos_react) — предполагается склонированным
+  # РЯДОМ с этим репозиторием (../innos_react). Один и тот же параметризованный
+  # Dockerfile.frontend, различаются только build.args.
+  admin_web:
+    build:
+      context: ../innos_react
+      dockerfile: Dockerfile.frontend
+      args:
+        APP_NAME: admin
+        VITE_API_BASE_URL: https://api.${DOMAIN}
+    restart: unless-stopped
+
+  widget_web:
+    build:
+      context: ../innos_react
+      dockerfile: Dockerfile.frontend
+      args:
+        APP_NAME: widget
+        VITE_API_BASE_URL: https://api.${DOMAIN}
+    restart: unless-stopped
+
+  # Единственная точка входа снаружи — терминирует TLS (сам получает и
+  # продлевает сертификаты Let's Encrypt по DOMAIN, без ручного certbot) и
+  # проксирует на web/admin_web/widget_web по внутренней сети compose.
+  # DOMAIN берётся из .env этого же docker-compose.yml (${DOMAIN} ниже —
+  # обычная compose-подстановка при чтении файла, не проходит через
+  # env_file контейнеров) и прокидывается в сам контейнер caddy как
+  # переменная окружения — Caddyfile использует её через {$DOMAIN}.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - admin_web
+      - widget_web
+
 volumes:
   postgres_data:
   redis_data:
   media:
+  caddy_data:
+  caddy_config:
