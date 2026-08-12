@@ -41,6 +41,9 @@ ENV PATH=/home/appuser/.local/bin:$PATH \
     PYTHONUNBUFFERED=1
 
 COPY --chown=appuser:appuser . .
+# git не сохранил исполняемый бит у docker-entrypoint.sh (100644 в индексе) —
+# без явного chmod здесь контейнер падает при старте: "permission denied".
+RUN chmod +x docker-entrypoint.sh
 
 USER appuser
 
