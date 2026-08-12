@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TransactionTestCase
 from django.utils import timezone
@@ -9,6 +10,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from accounts.testing_utils import (
     make_trial_tariff, create_active_user, create_manager_user, make_rate_plan_with_price,
 )
+
+User = get_user_model()
 from hotels.models import Hotel
 from units.models import Unit
 from bookings.models import Guest, Booking, BookingGuest
@@ -103,6 +106,53 @@ class NotificationApiTests(APITestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data['updated'], 2)
         self.assertEqual(Notification.objects.filter(recipient=self.owner, is_read=False).count(), 0)
+
+
+class SuperuserActAsInboxTests(APITestCase):
+    """
+    Суперпользователь должен видеть инбокс владельца, от чьего имени
+    действует (X-Act-As-User), а не свой собственный (пустой). Менеджер
+    же должен по-прежнему видеть СВОЙ инбокс, а не инбокс владельца его
+    аккаунта — get_effective_owner() тут применяется только к суперпользователю.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('act_as_notif_owner', tariff=self.trial)
+        self.manager = create_manager_user(self.owner, 'act_as_notif_manager')
+        Notification.objects.create(recipient=self.owner, category='booking', event_type='booking_created', title='O1')
+        Notification.objects.create(recipient=self.manager, category='booking', event_type='booking_created', title='M1')
+
+        superuser = User.objects.create_user(
+            username='act_as_notif_super', email='act_as_notif_super@test.local',
+            password='TestPass123!', is_active=True,
+        )
+        superuser.is_superuser = True
+        superuser.save()
+        self.superuser = superuser
+
+    def test_superuser_without_act_as_sees_empty_inbox(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/notifications/')
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(len(results), 0)
+
+    def test_superuser_with_act_as_sees_owner_inbox(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.superuser))
+        resp = self.client.get('/api/v1/notifications/', HTTP_X_ACT_AS_USER=str(self.owner.id))
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]['title'], 'O1')
+
+    def test_manager_still_sees_own_inbox_not_owners(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.manager))
+        resp = self.client.get('/api/v1/notifications/')
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]['title'], 'M1')
 
 
 class BookingIntegrationTests(APITestCase):
@@ -296,6 +346,59 @@ class NotificationWebsocketTests(TransactionTestCase):
 
         async def run():
             communicator = WebsocketCommunicator(application, '/ws/notifications/')
+            connected, _ = await communicator.connect()
+            self.assertFalse(connected)
+
+        asyncio.run(run())
+
+    def test_superuser_with_act_as_receives_owner_push(self):
+        import asyncio
+        from channels.testing import WebsocketCommunicator
+        from innos.asgi import application
+
+        trial = make_trial_tariff()
+        owner = create_active_user('act_as_ws_owner', tariff=trial)
+        superuser = User.objects.create_user(
+            username='act_as_ws_super', email='act_as_ws_super@test.local',
+            password='TestPass123!', is_active=True,
+        )
+        superuser.is_superuser = True
+        superuser.save()
+        token = str(RefreshToken.for_user(superuser).access_token)
+
+        async def run():
+            communicator = WebsocketCommunicator(
+                application, f'/ws/notifications/?token={token}&act_as={owner.id}'
+            )
+            connected, _ = await communicator.connect()
+            self.assertTrue(connected)
+
+            from channels.db import database_sync_to_async
+            await database_sync_to_async(notify_owner)(owner, 'booking', 'booking_created', 'For owner')
+
+            message = await communicator.receive_json_from()
+            self.assertEqual(message['title'], 'For owner')
+            await communicator.disconnect()
+
+        asyncio.run(run())
+
+    def test_superuser_with_invalid_act_as_is_rejected(self):
+        import asyncio
+        from channels.testing import WebsocketCommunicator
+        from innos.asgi import application
+
+        superuser = User.objects.create_user(
+            username='act_as_ws_super_bad', email='act_as_ws_super_bad@test.local',
+            password='TestPass123!', is_active=True,
+        )
+        superuser.is_superuser = True
+        superuser.save()
+        token = str(RefreshToken.for_user(superuser).access_token)
+
+        async def run():
+            communicator = WebsocketCommunicator(
+                application, f'/ws/notifications/?token={token}&act_as=999999'
+            )
             connected, _ = await communicator.connect()
             self.assertFalse(connected)
 

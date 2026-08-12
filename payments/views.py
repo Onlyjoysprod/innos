@@ -6,7 +6,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
-from rest_framework import viewsets, status, permissions
+from rest_framework import viewsets, status, permissions, mixins
 from rest_framework.decorators import action
 from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
@@ -41,7 +41,14 @@ class CSVRenderer(BaseRenderer):
         return data
 
 
-class PaymentViewSet(viewsets.ModelViewSet):
+class PaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin,
+                      viewsets.GenericViewSet):
+    # update/partial_update/destroy намеренно не подключены (не ModelViewSet):
+    # прямое изменение платежа в обход retry/cancel/refund/request_refund
+    # пропускает всю бизнес-логику этих экшенов (проверки статуса,
+    # идемпотентность, начисление баланса) — тот же принцип, что и запрет
+    # прямого PATCH Booking.status в обход cancel_booking().
+    #
     # Менеджер видит платежи (для операционки — знать, оплачена ли бронь),
     # но создавать/повторять/отменять/возвращать платежи не может —
     # IsAccountOwner пропускает только чтение для не-владельца.

@@ -1109,6 +1109,41 @@ class PaymentCreateSerializerRestrictedToBalanceAndSubscriptionTests(APITestCase
         self.assertEqual(resp.status_code, 400)
 
 
+class PaymentDirectMutationDisabledTests(APITestCase):
+    """
+    PUT/PATCH/DELETE /api/v1/payments/{id}/ не подключены (PaymentViewSet
+    больше не ModelViewSet) — изменение платежа доступно только через
+    retry/cancel/refund/request_refund, которые несут нужную бизнес-логику.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('payment_no_direct_mutation_owner', tariff=self.trial)
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_no_mutation_provider__',
+            defaults=dict(name='No Mutation Test Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=Decimal('0'), commission_fixed=Decimal('0'),
+                          handler_class='payments.handlers.TestPaymentHandler')
+        )
+        self.payment = Payment.objects.create(
+            user=self.owner, provider=self.provider, amount=100, payment_type='balance',
+            status='paid', customer_email=self.owner.email,
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_patch_not_allowed(self):
+        resp = self.client.patch(f'/api/v1/payments/{self.payment.id}/', data={'status': 'paid'}, format='json')
+        self.assertEqual(resp.status_code, 405)
+
+    def test_put_not_allowed(self):
+        resp = self.client.put(f'/api/v1/payments/{self.payment.id}/', data={'status': 'paid'}, format='json')
+        self.assertEqual(resp.status_code, 405)
+
+    def test_delete_not_allowed(self):
+        resp = self.client.delete(f'/api/v1/payments/{self.payment.id}/')
+        self.assertEqual(resp.status_code, 405)
+
+
 class PaymentExportTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()

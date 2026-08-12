@@ -20,118 +20,12 @@ from core.permissions import (
     get_effective_hotels_queryset, get_effective_units_queryset, resolve_owner_for_write, get_effective_owner,
 )
 from core.tz import local_today
-from .serializers import DashboardCalendarSerializer, DashboardStatsSerializer, UpcomingBookingsSerializer
+from .serializers import DashboardStatsSerializer, UpcomingBookingsSerializer
 
 
 class DashboardViewSet(viewsets.GenericViewSet):
     permission_classes = [IsAuthenticated]
-    serializer_class = DashboardCalendarSerializer
-
-    @action(detail=False, methods=['get'], url_path='calendar')
-    def calendar(self, request):
-        """
-        Получить календарь доступности для всех объектов пользователя.
-        Параметры:
-            start_date (обязательно) - YYYY-MM-DD
-            end_date   (обязательно) - YYYY-MM-DD
-            hotel_id   (опционально) - фильтр по отелю (только для единиц отелей)
-            type       (опционально) - 'hotel' или 'standalone'
-        """
-        start_date_str = request.query_params.get('start_date')
-        end_date_str = request.query_params.get('end_date')
-        hotel_id = request.query_params.get('hotel_id')
-        obj_type = request.query_params.get('type')  # 'hotel' или 'standalone'
-
-        if not start_date_str or not end_date_str:
-            raise ValidationError({'detail': _('Необходимо указать start_date и end_date')})
-
-        try:
-            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
-            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
-        except ValueError:
-            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
-
-        if end_date < start_date:
-            raise ValidationError({'detail': _('end_date должен быть >= start_date')})
-
-        # get_accessible_units() уже учитывает ограниченный доступ менеджера
-        # (см. accounts.models.User.get_accessible_units) — группируем по
-        # юнитам, а не по отелям целиком, чтобы корректно показать и случай
-        # точечного доступа к одной единице внутри отеля, к которому у
-        # менеджера нет доступа на уровне всего отеля.
-        accessible_units = get_effective_units_queryset(request).filter(is_active=True)
-        result = {}
-
-        # ---------- Отели и их единицы ----------
-        if obj_type is None or obj_type == 'hotel':
-            hotel_units_qs = accessible_units.filter(hotel__isnull=False).select_related('hotel')
-            if hotel_id:
-                hotel_units_qs = hotel_units_qs.filter(hotel_id=hotel_id)
-
-            unit_ids = list(hotel_units_qs.values_list('id', flat=True))
-
-            bookings_unit = Booking.objects.filter(
-                unit_id__in=unit_ids,
-                status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
-                check_in__lt=end_date,
-                check_out__gt=start_date
-            )
-
-            bookings_by_unit = {}
-            for b in bookings_unit:
-                bookings_by_unit.setdefault(b.unit_id, []).append(b)
-
-            hotels_map = {}
-            for unit in hotel_units_qs:
-                hotel = unit.hotel
-                hotel_entry = hotels_map.setdefault(hotel.id, {'id': hotel.id, 'name': hotel.name, 'units': []})
-                availability = self._compute_availability(
-                    bookings_by_unit.get(unit.id, []),
-                    start_date,
-                    end_date
-                )
-                hotel_entry['units'].append({
-                    'id': unit.id,
-                    'name': unit.name,
-                    'availability': availability
-                })
-            result['hotels'] = list(hotels_map.values())
-
-        # ---------- Самостоятельные единицы (без отеля) ----------
-        if obj_type is None or obj_type == 'standalone':
-            standalone_qs = accessible_units.filter(hotel__isnull=True)
-
-            standalone_ids = standalone_qs.values_list('id', flat=True)
-
-            bookings_standalone = Booking.objects.filter(
-                unit_id__in=standalone_ids,
-                status__in=['awaiting_payment', 'pending', 'confirmed', 'completed'],
-                check_in__lt=end_date,
-                check_out__gt=start_date
-            )
-
-            bookings_by_standalone = {}
-            for b in bookings_standalone:
-                bookings_by_standalone.setdefault(b.unit_id, []).append(b)
-
-            standalone_data = []
-            for unit in standalone_qs:
-                availability = self._compute_availability(
-                    bookings_by_standalone.get(unit.id, []),
-                    start_date,
-                    end_date
-                )
-                standalone_data.append({
-                    'id': unit.id,
-                    'name': unit.name,
-                    'availability': availability
-                })
-            result['standalone_units'] = standalone_data
-
-        # Сериализуем ответ (опционально, но красиво)
-        serializer = DashboardCalendarSerializer(data=result)
-        serializer.is_valid(raise_exception=True)
-        return Response(serializer.data)
+    serializer_class = DashboardStatsSerializer
 
     @extend_schema(
         parameters=[
@@ -291,7 +185,7 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         # ---------- Занятость и предупреждение о непроставленных ценах ----------
         today = now.date()
-        horizon_end = today + timedelta(days=horizon_days)  # исключая (как в upcoming/calendar)
+        horizon_end = today + timedelta(days=horizon_days)  # исключая (как в upcoming)
         active_units = accessible_units.filter(is_active=True)
         unit_count = active_units.count()
 
@@ -432,22 +326,3 @@ class DashboardViewSet(viewsets.GenericViewSet):
             'net_this_month': gross_this_month - refunded_this_month,
         }
 
-    def _compute_availability(self, bookings, start_date, end_date):
-        """
-        Вычислить доступность для одного объекта на основе списка его бронирований.
-        Возвращает словарь { 'YYYY-MM-DD': True/False }
-        """
-        occupied_dates = set()
-        for booking in bookings:
-            day = booking.check_in
-            while day < booking.check_out:
-                if start_date <= day < end_date:
-                    occupied_dates.add(day)
-                day += timedelta(days=1)
-
-        availability = {}
-        current = start_date
-        while current < end_date:
-            availability[current.isoformat()] = current not in occupied_dates
-            current += timedelta(days=1)
-        return availability

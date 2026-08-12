@@ -4,26 +4,6 @@ from rest_framework import serializers
 from bookings.serializers import BookingSerializer
 
 
-class UnitAvailabilitySerializer(serializers.Serializer):
-    """Сериализатор для бронируемой единицы с её доступностью."""
-    id = serializers.IntegerField()
-    name = serializers.CharField()
-    availability = serializers.DictField(child=serializers.BooleanField())
-
-
-class HotelCalendarSerializer(serializers.Serializer):
-    """Сериализатор для отеля с его единицами и доступностью."""
-    id = serializers.IntegerField()
-    name = serializers.CharField()
-    units = UnitAvailabilitySerializer(many=True)
-
-
-class DashboardCalendarSerializer(serializers.Serializer):
-    """Главный сериализатор для ответа календаря."""
-    hotels = HotelCalendarSerializer(many=True, required=False)
-    standalone_units = UnitAvailabilitySerializer(many=True, required=False)
-
-
 class SubscriptionStatusSerializer(serializers.Serializer):
     tariff = serializers.CharField(allow_null=True)
     is_active = serializers.BooleanField()
