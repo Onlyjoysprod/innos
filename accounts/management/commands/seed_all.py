@@ -447,6 +447,7 @@ class Command(BaseCommand):
         guests = []
         for guest_data in guests_data:
             guest = Guest.objects.create(
+                created_by=user,
                 first_name=guest_data['first_name'],
                 last_name=guest_data['last_name'],
                 email=guest_data['email'],
@@ -568,6 +569,7 @@ class Command(BaseCommand):
         guests = []
         for guest_data in guests_data:
             guest = Guest.objects.create(
+                created_by=user,
                 first_name=guest_data['first_name'],
                 last_name=guest_data['last_name'],
                 email=guest_data['email'],
