@@ -55,12 +55,14 @@ services:
 
   celery-worker:
     build: .
-    # Пустой entrypoint — иначе унаследовали бы docker-entrypoint.sh
-    # web-сервиса (migrate+collectstatic на каждом старте контейнера): три
-    # контейнера гонялись бы за миграциями одновременно. Их применяет
-    # только web, а celery-worker/celery-beat ждут (см. depends_on
-    # web: service_healthy ниже), пока это гарантированно не завершится.
-    entrypoint: []
+    # entrypoint НЕ переопределяем на [] — общий docker-entrypoint.sh нужен
+    # не только ради migrate/collectstatic (это как раз безопасно
+    # повторить: web стартует первым, condition: service_healthy ниже
+    # гарантирует, что миграции к этому моменту уже применены, повторный
+    # прогон — мгновенный no-op), а ради gosu appuser в конце: без него
+    # celery-worker запускался бы от root (см. Dockerfile — USER appuser
+    # больше не выставлен на уровне образа, привилегии роняет только
+    # entrypoint).
     command: celery -A innos worker --loglevel=info
     env_file:
       - .env
@@ -80,7 +82,6 @@ services:
 
   celery-beat:
     build: .
-    entrypoint: []
     command: celery -A innos beat --loglevel=info
     env_file:
       - .env

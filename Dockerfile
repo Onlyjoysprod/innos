@@ -29,9 +29,14 @@ WORKDIR /app
 
 # libpq5 — рантайм-библиотека для psycopg2 (libpq-dev для сборки уже не
 # нужен, сборка была в стадии builder). curl — для healthcheck ниже.
+# gosu — чтобы entrypoint мог стартовать от root (нужно чинить владельца
+# смонтированного volume, см. docker-entrypoint.sh) и корректно передать
+# управление финальному процессу от appuser, не теряя PID 1/обработку
+# сигналов, как это было бы с su/sudo.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder --chown=appuser:appuser /root/.local /home/appuser/.local
@@ -51,11 +56,17 @@ RUN chmod +x docker-entrypoint.sh
 # PermissionError при старте контейнера.
 RUN chown appuser:appuser /app
 
-USER appuser
+# USER appuser НЕ выставляем — контейнер стартует от root, entrypoint сам
+# чинит владельца смонтированного volume media/ (Docker создаёт его
+# root:root при первом запуске, --chown на этапе сборки образа тут не
+# помогает, том монтируется поверх уже во время старта контейнера) и
+# передаёт управление финальному процессу через gosu appuser. Сам
+# Django/daphne/celery в итоге всё равно работает от appuser, не от root.
 
 EXPOSE 8000
 
-# Ждёт БД, применяет миграции, собирает статику — см. сам файл.
+# Ждёт БД, чинит владельца media/, применяет миграции, собирает статику —
+# см. сам файл.
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
 
 # daphne — уже используется в проекте для ASGI (WebSocket-уведомления,
