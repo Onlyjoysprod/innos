@@ -447,6 +447,47 @@ class BookingResizePartialUpdateTests(APITestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 400, resp.data)
 
+    def test_move_to_different_unit_with_insufficient_capacity_is_rejected(self):
+        """
+        Перенос брони целиком на другой юнит (top-drag брони в шахматке) —
+        до фикса validate_occupancy запускалась только при создании брони,
+        смена unit на update никак вместимость не проверяла.
+        """
+        tiny_unit = Unit.objects.create(hotel=self.hotel, name='Tiny', adult_capacity=0)
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'unit': tiny_unit.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_move_to_different_unit_that_is_occupied_is_rejected(self):
+        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
+        Booking.objects.create(
+            unit=other_unit, check_in=date(2026, 8, 10), check_out=date(2026, 8, 13),
+            guests_count=1, total_price=1000, source='owner', status='pending', is_manual=True,
+        )
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'unit': other_unit.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_move_to_different_unit_succeeds_and_recalculates_price(self):
+        """unit теперь в PRICE_RELEVANT_FIELDS — перенос на юнит с другой ценой
+        по тому же тарифу должен пересчитать total_price, не оставлять старую."""
+        from accounts.testing_utils import add_rate_plan_period
+        from rateplans.models import RatePlanUnit
+        other_unit = Unit.objects.create(hotel=self.hotel, name='R2', adult_capacity=2)
+        RatePlanUnit.objects.create(rate_plan=self.rate_plan, unit=other_unit)
+        add_rate_plan_period(self.rate_plan, other_unit, '2026-08-01', '2026-08-31', price=2000)
+
+        before = self.client.get(f'/api/v1/bookings/{self.booking_id}/').data['total_price']
+
+        resp = self.client.patch(f'/api/v1/bookings/{self.booking_id}/', data={
+            'unit': other_unit.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['unit'], other_unit.id)
+        self.assertNotEqual(resp.data['total_price'], before)
+
 
 class EarlyLateCheckinBookingApiTests(APITestCase):
     """Доплата за ранний заезд/поздний выезд при создании обычной брони через API."""

@@ -767,10 +767,30 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('  Test user not found, skipping monthly service fee bookings'))
             return
 
-        hotel = Hotel.objects.filter(user=user).first()
-        unit = hotel.units.first() if hotel else None
+        # order_by('id') — без него .first() без явного порядка не гарантирует
+        # один и тот же отель/юнит между запусками (обнаружено при проверке
+        # идемпотентности guard'а ниже: повторный вызов молча попал в другой
+        # юнит вместо пропуска, создав НОВЫЙ полный набор в чужом юните).
+        hotel = Hotel.objects.filter(user=user).order_by('id').first()
+        unit = hotel.units.order_by('id').first() if hotel else None
         if not unit:
             self.stdout.write(self.style.WARNING('  No unit found, skipping monthly service fee bookings'))
+            return
+
+        # Идемпотентность: в отличие от остальных seed_* методов (get_or_create
+        # везде), этот блок создаёт брони через голый Booking.objects.create()
+        # без проверки на уже существующие. Повторный запуск seed_all на той
+        # же БД раньше молча создавал ВТОРОЙ полный набор броней на ТЕ ЖЕ даты
+        # в том же юните (day = 2 + ... — детерминированная формула, каждый
+        # прогон бьёт в одни и те же даты) — реальное двойное бронирование,
+        # из-за которого is_available_for_dates потом совершенно правильно
+        # отказывался редактировать любую из пары (баг обнаружен и данные
+        # почищены вручную 2026-08-13, см. память проекта).
+        if Booking.objects.filter(unit=unit, comment__startswith='Демо-бронь для помесячной статистики').exists():
+            self.stdout.write(self.style.WARNING(
+                '  Monthly demo bookings already exist for this unit, skipping '
+                '(re-running would double-book the same dates)'
+            ))
             return
 
         provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()

@@ -456,6 +456,21 @@ class BookingSerializer(serializers.ModelSerializer):
                     {'price_adjustment_value': _('Наценка/скидка доступна только для ручных броней')}
                 )
 
+        # Перенос уже существующей брони на другой юнит (drag-and-drop брони
+        # целиком в шахматке дашборда — {unit} с теми же или новыми датами)
+        # — вместимость нового юнита проверяется здесь, а не только при
+        # создании (см. validate_occupancy ниже под `if guests:`, которая
+        # запускается только когда self.instance is None). Состав гостей на
+        # update берётся из уже сохранённых booking_guests, а не из data
+        # ['guests'] — список гостей при переносе юнита обычно не передаётся.
+        if self.instance is not None and 'unit' in data and unit and unit != self.instance.unit:
+            from .utils import validate_occupancy
+            existing_guests = list(self.instance.booking_guests.all())
+            children_count = sum(1 for bg in existing_guests if bg.child_age is not None)
+            validate_occupancy(
+                unit, adults_count=len(existing_guests) - children_count, children_count=children_count,
+            )
+
         # Проверка: доступность единицы (актуально всегда, в т.ч. для ручных
         # броней — физически номер нельзя сдать дважды на одни даты)
         if unit and check_in and check_out and check_out > check_in:
@@ -699,7 +714,7 @@ class BookingSerializer(serializers.ModelSerializer):
     # через add_guest/remove_guest, отдельное число guests_count само по
     # себе цену не двигает.
     PRICE_RELEVANT_FIELDS = frozenset({
-        'check_in', 'check_out', 'rate_plan',
+        'check_in', 'check_out', 'rate_plan', 'unit',
         'requested_early_checkin', 'early_checkin_hours',
         'requested_late_checkout', 'late_checkout_hours',
         'price_adjustment_type', 'price_adjustment_value',
