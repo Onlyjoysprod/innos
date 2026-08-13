@@ -20,12 +20,13 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.filters import SearchFilter
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from drf_spectacular.utils import extend_schema, inline_serializer
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle, PasswordResetThrottle
+from .cookies import REFRESH_COOKIE_NAME, set_refresh_cookie, clear_refresh_cookie
 from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
 from uploads.serializers import UploadSerializer
 from payments.serializers import PaymentSerializer
@@ -35,8 +36,8 @@ from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
-    CustomTokenObtainPairSerializer, ResendConfirmationSerializer, StaffCreateSerializer,
-    StaffSerializer,
+    CustomTokenObtainPairSerializer, CookieTokenRefreshSerializer,
+    ResendConfirmationSerializer, StaffCreateSerializer, StaffSerializer,
 )
 import uuid
 from django.utils import timezone
@@ -313,33 +314,81 @@ class StaffViewSet(viewsets.ModelViewSet):
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     """
-    Логин по JWT с поддержкой блокировки через django-axes
-    (сообщает количество оставшихся попыток / блокировку аккаунта).
+    Логин по JWT с поддержкой блокировки через django-axes (сообщает
+    количество оставшихся попыток / блокировку аккаунта) и "запомнить меня".
+
+    Refresh-токен в ответе НЕ возвращается в теле — уходит в httpOnly cookie
+    (accounts/cookies.py), недоступную для JS на странице. Тело содержит
+    только access, которым фронт управляет сам (память/localStorage).
     """
     serializer_class = CustomTokenObtainPairSerializer
+
+    @extend_schema(responses={200: inline_serializer('TokenObtainPairResponse', {
+        'access': serializers.CharField(),
+    })})
+    def post(self, request, *args, **kwargs):
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == 200:
+            refresh = response.data.pop('refresh', None)
+            if refresh:
+                remember_me = bool(request.data.get('remember_me', False))
+                set_refresh_cookie(response, refresh, remember_me)
+        return response
+
+
+class CookieTokenRefreshView(TokenRefreshView):
+    """
+    Обновление access-токена: refresh читается из httpOnly cookie, а не из
+    тела запроса (фронт вообще не видит и не передаёт refresh явно). При
+    ротации выдаётся новая cookie с новым refresh — старый сразу в blacklist.
+    """
+    serializer_class = CookieTokenRefreshSerializer
+
+    @extend_schema(request=OpenApiTypes.NONE, responses={200: inline_serializer('TokenRefreshResponse', {
+        'access': serializers.CharField(),
+    })})
+    def post(self, request, *args, **kwargs):
+        refresh_token = request.COOKIES.get(REFRESH_COOKIE_NAME)
+        if not refresh_token:
+            raise ValidationError({'detail': _('Refresh token отсутствует')})
+
+        serializer = self.get_serializer(data={'refresh': refresh_token})
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        new_refresh = data.pop('refresh', None)
+        remember_me = data.pop('remember_me', False)
+
+        response = Response(data, status=status.HTTP_200_OK)
+        if new_refresh:
+            set_refresh_cookie(response, new_refresh, remember_me)
+        return response
 
 
 class LogoutView(APIView):
     """
-    Выход из системы: отзывает (blacklist) переданный refresh-токен,
-    чтобы им нельзя было воспользоваться повторно для получения новых
-    access-токенов. Access-токен, выданный ранее, остаётся действителен
-    до истечения своего времени жизни (до суток) — это стандартное
+    Выход из системы: отзывает (blacklist) refresh-токен из httpOnly cookie
+    и стирает саму cookie. Access-токен, выданный ранее, остаётся действителен
+    до истечения своего (короткого) времени жизни — это стандартное
     ограничение JWT-подхода без хранения состояния на каждый access-токен.
+
+    Идемпотентно: отсутствие/невалидность cookie не считается ошибкой — цель
+    эндпоинта "пользователь вышел", а не "докажи, что у тебя был токен".
     """
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(request=OpenApiTypes.OBJECT, responses={205: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
+    @extend_schema(request=OpenApiTypes.NONE, responses={205: inline_serializer('LogoutResponse', {
+        'detail': serializers.CharField(),
+    })})
     def post(self, request):
-        refresh_token = request.data.get('refresh')
-        if not refresh_token:
-            raise ValidationError({'detail': _('Необходимо передать refresh token')})
-        try:
-            token = RefreshToken(refresh_token)
-            token.blacklist()
-        except TokenError:
-            raise ValidationError({'detail': _('Невалидный или уже отозванный refresh token')})
-        return Response({'detail': _('Вы вышли из системы')}, status=status.HTTP_205_RESET_CONTENT)
+        refresh_token = request.COOKIES.get(REFRESH_COOKIE_NAME)
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except TokenError:
+                pass
+        response = Response({'detail': _('Вы вышли из системы')}, status=status.HTTP_205_RESET_CONTENT)
+        clear_refresh_cookie(response)
+        return response
 
 
 class TariffViewSet(viewsets.ReadOnlyModelViewSet):
@@ -532,7 +581,19 @@ class ResendConfirmationView(APIView):
                     'письмо с ссылкой отправлено повторно.')
     }
 
-    @extend_schema(request=ResendConfirmationSerializer, responses={200: OpenApiTypes.OBJECT, 429: OpenApiTypes.OBJECT})
+    @extend_schema(request=ResendConfirmationSerializer, responses={
+        200: inline_serializer('ResendConfirmationResponse', {
+            'detail': serializers.CharField(),
+        }),
+        400: inline_serializer('ResendConfirmationCooldownResponse', {
+            'detail': serializers.CharField(),
+            'retry_after': serializers.IntegerField(),
+        }),
+        429: inline_serializer('ResendConfirmationThrottledResponse', {
+            'detail': serializers.CharField(),
+            'retry_after': serializers.IntegerField(),
+        }),
+    })
     def post(self, request):
         serializer = ResendConfirmationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -547,9 +608,14 @@ class ResendConfirmationView(APIView):
             seconds_since = (timezone.now() - confirmation.created_at).total_seconds()
             if seconds_since < self.RESEND_COOLDOWN_SECONDS:
                 wait = int(self.RESEND_COOLDOWN_SECONDS - seconds_since)
-                raise ValidationError({
-                    'detail': _('Подождите %(wait)s сек. перед повторной отправкой ссылки') % {'wait': wait}
-                })
+                # Response напрямую, а не raise ValidationError({...}) — DRF
+                # прогоняет detail исключения через ErrorDetail (str-подкласс)
+                # рекурсивно по всем значениям словаря, retry_after пришёл бы
+                # на фронт JSON-строкой "44", а не числом 44.
+                return Response({
+                    'detail': _('Подождите %(wait)s сек. перед повторной отправкой ссылки') % {'wait': wait},
+                    'retry_after': wait,
+                }, status=status.HTTP_400_BAD_REQUEST)
             confirmation.token = uuid.uuid4()
             confirmation.created_at = timezone.now()
             confirmation.confirmed = False

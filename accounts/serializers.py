@@ -5,7 +5,11 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from django.conf import settings
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
+from rest_framework_simplejwt.settings import api_settings as simplejwt_settings
 from .models import User, Tariff, TariffPlan, Transaction, MANAGER_NOTIFICATION_CATEGORIES
 from .utils import get_user_attempts, reset_attempts
 
@@ -178,7 +182,25 @@ class TransactionSerializer(serializers.ModelSerializer):
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """
     Кастомный сериализатор для получения токенов с поддержкой django-axes
+    и "запомнить меня" (remember_me управляет только сроком жизни refresh —
+    access всегда короткий, см. settings.SIMPLE_JWT).
     """
+    remember_me = serializers.BooleanField(required=False, default=False)
+
+    def get_token(self, user):
+        # Вызывается как self.get_token(...) из TokenObtainPairSerializer.validate()
+        # (см. super().validate(attrs) в конце этого метода) — несмотря на то,
+        # что в родителе объявлен как classmethod, self._remember_me уже
+        # выставлен к этому моменту.
+        token = super().get_token(user)
+        remember_me = getattr(self, '_remember_me', False)
+        token['remember_me'] = remember_me
+        lifetime = (
+            timedelta(days=settings.AUTH_REMEMBER_ME_REFRESH_DAYS)
+            if remember_me else simplejwt_settings.REFRESH_TOKEN_LIFETIME
+        )
+        token.set_exp(lifetime=lifetime)
+        return token
 
     def validate(self, attrs):
         username = attrs.get('username')
@@ -233,7 +255,53 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         # 4. Успешный вход — сбрасываем счётчик
         reset_attempts(request, username)
 
+        self._remember_me = attrs.get('remember_me', False)
         return super().validate(attrs)
+
+
+class CookieTokenRefreshSerializer(TokenRefreshSerializer):
+    """
+    Вариант TokenRefreshSerializer для refresh-токена, приходящего из httpOnly
+    cookie, а не из тела запроса (см. accounts/views.py::CookieTokenRefreshView,
+    accounts/cookies.py). 'refresh' здесь не объявлен как required-поле формы —
+    view сам подставляет значение из cookie в data перед is_valid().
+
+    Логика ротации продублирована из родителя (а не просто super().validate()),
+    потому что родительский refresh.set_exp() без аргументов сбрасывает срок
+    жизни на глобальный SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'] — это стёрло бы
+    remember_me-продление при каждом обновлении. Здесь вместо этого читаем
+    remember_me из claim'а самого токена (он просто копируется при ротации,
+    т.к. rest_framework_simplejwt мутирует один и тот же объект токена) и
+    заново применяем правильный срок.
+    """
+    refresh = serializers.CharField(required=False)
+
+    def validate(self, attrs):
+        try:
+            refresh = RefreshToken(attrs['refresh'])
+        except TokenError as e:
+            raise InvalidToken(e.args[0])
+
+        remember_me = bool(refresh.get('remember_me', False))
+        data = {'access': str(refresh.access_token)}
+
+        if simplejwt_settings.ROTATE_REFRESH_TOKENS:
+            if simplejwt_settings.BLACKLIST_AFTER_ROTATION:
+                try:
+                    refresh.blacklist()
+                except AttributeError:
+                    pass
+            refresh.set_jti()
+            refresh.set_iat()
+            lifetime = (
+                timedelta(days=settings.AUTH_REMEMBER_ME_REFRESH_DAYS)
+                if remember_me else simplejwt_settings.REFRESH_TOKEN_LIFETIME
+            )
+            refresh.set_exp(lifetime=lifetime)
+            data['refresh'] = str(refresh)
+
+        data['remember_me'] = remember_me
+        return data
 
 
 class RegisterSerializer(serializers.ModelSerializer):

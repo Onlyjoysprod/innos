@@ -64,6 +64,7 @@ class Command(BaseCommand):
                 'description': 'Для небольших отелей',
                 'max_hotels': 5, 'max_units': 50, 'max_services': 100,
                 'max_managers': 3, 'max_sales_channels': 1, 'max_widgets': 5,
+                'is_recommended': True,
             },
             'business': {
                 'name': 'Бизнес',

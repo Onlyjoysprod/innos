@@ -317,6 +317,13 @@ CORS_URLS_REGEX = r'^/api/(?!widget/).*'
 from corsheaders.defaults import default_headers
 CORS_ALLOW_HEADERS = list(default_headers) + ['x-act-as-user']
 
+# Нужно, чтобы браузер отправлял/принимал httpOnly cookie с refresh-токеном
+# при кросс-доменных запросах с фронта (admin на своём (под)домене, api — на
+# своём). django-cors-headers при CORS_ALLOW_ALL_ORIGINS=True всё равно
+# отражает конкретный Origin запроса, а не шлёт буквальную "*", так что
+# сочетание с credentials безопасно и в DEBUG-режиме.
+CORS_ALLOW_CREDENTIALS = True
+
 # HTTPS/безопасность — на dev всегда False/0 (сайт по http), на проде за
 # реальным https включить через .env. SECURE_SSL_REDIRECT редиректит
 # http→https; включать только когда https уже реально работает (иначе
@@ -406,20 +413,30 @@ SPECTACULAR_SETTINGS = {
     },
 }
 
-# Время жизни токенов. Дефолты — как было для разработки (длинные, для
-# удобства); на проде стоит задать через .env более короткий access-токен
-# (например, 15-60 минут).
+# Время жизни токенов. access — короткий и НЕ отзываемый до истечения (blacklist
+# в проекте покрывает только refresh) — 15 минут ограничивает урон от кражи
+# конкретного access-токена (XSS, попадание в лог и т.п.). refresh — реальный
+# потолок длины сессии; дефолт (без "запомнить меня") короткий, длинный срок —
+# только явный опт-ин при логине (см. CustomTokenObtainPairSerializer.get_token
+# и AUTH_REMEMBER_ME_REFRESH_DAYS ниже).
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '1440'))),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '30'))),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '15'))),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '1'))),
     # При каждом POST /token/refresh/ выдаётся новый refresh-токен, а
     # использованный сразу попадает в blacklist (rest_framework_simplejwt.token_blacklist,
     # уже подключён — им же пользуется LogoutView) — старый refresh больше
-    # не работает. Фронт должен сохранять refresh из каждого ответа
-    # /token/refresh/, а не хранить один и тот же токен всю сессию.
+    # не работает. Refresh теперь ходит только в httpOnly cookie (см.
+    # accounts/cookies.py) — на фронте им не нужно управлять руками.
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
 }
+
+# "Запомнить меня" при логине — срок жизни refresh-токена, если пользователь
+# явно поставил галочку (иначе используется короткий дефолт из SIMPLE_JWT
+# выше). CustomTokenObtainPairSerializer.get_token() и CookieTokenRefreshSerializer
+# (accounts/serializers.py) читают это значение и продлевают именно refresh —
+# access всегда остаётся коротким независимо от галочки.
+AUTH_REMEMBER_ME_REFRESH_DAYS = int(os.getenv('JWT_REMEMBER_ME_REFRESH_DAYS', '30'))
 
 # Бэкенд аутентификации с поддержкой axes
 AUTHENTICATION_BACKENDS = [

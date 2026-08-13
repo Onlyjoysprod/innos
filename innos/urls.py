@@ -5,12 +5,12 @@ from django.contrib import admin
 from django.urls import path, include
 from django.views.static import serve as static_serve
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
                             PasswordResetRequestView, PasswordResetConfirmView, PasswordResetConfirmCheckView,
-                            CustomTokenObtainPairView, LogoutView, ResendConfirmationView, StaffViewSet)
+                            CustomTokenObtainPairView, CookieTokenRefreshView, LogoutView, ResendConfirmationView,
+                            StaffViewSet)
 from hotels.views import HotelViewSet
 from units.views import UnitViewSet, UnitCategoryViewSet
 from services.views import ServiceViewSet
@@ -88,7 +88,7 @@ router.register(r'widget-configs', WidgetViewSet, basename='widget-config')
 v1_patterns = [
     path('', include(router.urls)),
     path('token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('token/refresh/', CookieTokenRefreshView.as_view(), name='token_refresh'),
     path('logout/', LogoutView.as_view(), name='logout'),
     # Регистрация
     path('register/', RegisterView.as_view(), name='register'),

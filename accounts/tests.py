@@ -198,6 +198,11 @@ class ResendConfirmationTests(APITestCase):
     def test_resend_blocked_by_cooldown_right_after_creation(self):
         resp = self.client.post('/api/v1/resend-confirmation/', data={'email': 'unconfirmed@test.local'}, format='json')
         self.assertEqual(resp.status_code, 400)
+        # retry_after — структурированное поле для таймера на фронте, без
+        # парсинга русского текста detail (см. промпт фронта, 2026-08-13)
+        self.assertIn('retry_after', resp.data)
+        self.assertGreater(resp.data['retry_after'], 0)
+        self.assertLessEqual(resp.data['retry_after'], 60)
 
     def test_resend_works_after_cooldown_and_regenerates_token(self):
         confirmation = EmailConfirmation.objects.get(user=self.user)
@@ -226,12 +231,16 @@ class ResendConfirmationTests(APITestCase):
 
     def test_throttle_blocks_after_three_requests_per_hour(self):
         cache.clear()
-        statuses = []
+        responses = []
         for i in range(4):
             resp = self.client.post('/api/v1/resend-confirmation/', data={'email': f'x{i}@test.local'}, format='json')
-            statuses.append(resp.status_code)
-        self.assertEqual(statuses[:3], [200, 200, 200])
-        self.assertEqual(statuses[3], 429)
+            responses.append(resp)
+        self.assertEqual([r.status_code for r in responses[:3]], [200, 200, 200])
+        self.assertEqual(responses[3].status_code, 429)
+        # retry_after теперь и в теле 429 (не только в заголовке Retry-After) —
+        # общий exception_handler (core/exceptions.py), действует на любой throttle
+        self.assertIn('retry_after', responses[3].data)
+        self.assertGreater(responses[3].data['retry_after'], 0)
 
 
 class PasswordResetRequestTests(APITestCase):
@@ -272,47 +281,105 @@ class PasswordResetRequestTests(APITestCase):
 
 
 class LogoutBlacklistTests(APITestCase):
+    """
+    Refresh теперь ходит только в httpOnly cookie (accounts/cookies.py), не в
+    теле запроса/ответа — APIClient (обёртка над Django test Client) сам
+    хранит и подставляет cookies между запросами в рамках одного self.client,
+    как настоящий браузер, так что явно передавать refresh в data не нужно.
+    """
+    REFRESH_COOKIE = 'refresh_token'
+
     def setUp(self):
         self.user = create_active_user('logoutuser')
+
+    def test_login_does_not_expose_refresh_in_body_but_sets_cookie(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'logoutuser', 'password': 'TestPass123!'
+        }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn('refresh', resp.data)
+        self.assertIn('access', resp.data)
+        cookie = resp.cookies[self.REFRESH_COOKIE]
+        self.assertTrue(cookie.value)
+        self.assertTrue(cookie['httponly'])
+        # remember_me не передан -> сессионная cookie, без max-age/expires
+        self.assertEqual(cookie['max-age'], '')
+
+    def test_remember_me_makes_persistent_cookie_with_long_lived_claim(self):
+        resp = self.client.post('/api/v1/token/', data={
+            'username': 'logoutuser', 'password': 'TestPass123!', 'remember_me': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        cookie = resp.cookies[self.REFRESH_COOKIE]
+        self.assertEqual(cookie['max-age'], 30 * 24 * 60 * 60)
+        token = RefreshToken(cookie.value)
+        self.assertTrue(token['remember_me'])
 
     def test_logout_blacklists_refresh_token(self):
         token_resp = self.client.post('/api/v1/token/', data={
             'username': 'logoutuser', 'password': 'TestPass123!'
         }, format='json')
         self.assertEqual(token_resp.status_code, 200)
-        access, refresh = token_resp.data['access'], token_resp.data['refresh']
+        access = token_resp.data['access']
 
-        # refresh ещё живой; ROTATE_REFRESH_TOKENS=True — использованный refresh
-        # сразу блокируется, дальше нужно использовать новый из ответа
-        r = self.client.post('/api/v1/token/refresh/', data={'refresh': refresh}, format='json')
+        # refresh (в cookie) ещё живой; ROTATE_REFRESH_TOKENS=True —
+        # использованный refresh сразу блокируется, дальше действует только
+        # новый, который сервер уже подставил в cookie ответа refresh'а
+        r = self.client.post('/api/v1/token/refresh/')
         self.assertEqual(r.status_code, 200)
-        refresh = r.data['refresh']
 
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
-        logout_resp = self.client.post('/api/v1/logout/', data={'refresh': refresh}, format='json')
+        logout_resp = self.client.post('/api/v1/logout/')
         self.assertEqual(logout_resp.status_code, 205)
+        # cookie стёрта
+        self.assertEqual(self.client.cookies[self.REFRESH_COOKIE].value, '')
 
-        r = self.client.post('/api/v1/token/refresh/', data={'refresh': refresh}, format='json')
-        self.assertEqual(r.status_code, 401)
+        r = self.client.post('/api/v1/token/refresh/')
+        self.assertEqual(r.status_code, 400)  # cookie пустая -> "refresh отсутствует"
+
+    def test_logout_without_refresh_cookie_still_succeeds(self):
+        """Идемпотентность: нет cookie (уже вышел/протухла) — всё равно 205, а не 400."""
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        logout_resp = self.client.post('/api/v1/logout/')
+        self.assertEqual(logout_resp.status_code, 205)
 
     def test_refresh_token_rotates_and_old_one_is_rejected(self):
         token_resp = self.client.post('/api/v1/token/', data={
             'username': 'logoutuser', 'password': 'TestPass123!'
         }, format='json')
-        old_refresh = token_resp.data['refresh']
+        old_refresh = token_resp.cookies[self.REFRESH_COOKIE].value
 
-        first = self.client.post('/api/v1/token/refresh/', data={'refresh': old_refresh}, format='json')
+        first = self.client.post('/api/v1/token/refresh/')
         self.assertEqual(first.status_code, 200)
-        self.assertIn('refresh', first.data)
-        self.assertNotEqual(first.data['refresh'], old_refresh)
+        new_refresh = first.cookies[self.REFRESH_COOKIE].value
+        self.assertNotEqual(new_refresh, old_refresh)
 
         # Старый refresh уже заблокирован ротацией — повторно использовать нельзя
-        second = self.client.post('/api/v1/token/refresh/', data={'refresh': old_refresh}, format='json')
+        self.client.cookies[self.REFRESH_COOKIE] = old_refresh
+        second = self.client.post('/api/v1/token/refresh/')
         self.assertEqual(second.status_code, 401)
 
-        # А новый — рабочий
-        third = self.client.post('/api/v1/token/refresh/', data={'refresh': first.data['refresh']}, format='json')
+        # А новый (уже подставлен ротацией в cookie клиента) — рабочий
+        self.client.cookies[self.REFRESH_COOKIE] = new_refresh
+        third = self.client.post('/api/v1/token/refresh/')
         self.assertEqual(third.status_code, 200)
+
+    def test_rotation_preserves_remember_me_lifetime_not_global_default(self):
+        """
+        Без этой проверки refresh.set_exp() без аргументов при ротации сбросил
+        бы срок жизни на глобальный SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'] (1 день),
+        стирая продление remember_me при каждом обновлении access-токена.
+        """
+        token_resp = self.client.post('/api/v1/token/', data={
+            'username': 'logoutuser', 'password': 'TestPass123!', 'remember_me': True,
+        }, format='json')
+        self.assertEqual(token_resp.cookies[self.REFRESH_COOKIE]['max-age'], 30 * 24 * 60 * 60)
+
+        refreshed = self.client.post('/api/v1/token/refresh/')
+        self.assertEqual(refreshed.status_code, 200)
+        cookie = refreshed.cookies[self.REFRESH_COOKIE]
+        self.assertEqual(cookie['max-age'], 30 * 24 * 60 * 60)
+        self.assertTrue(RefreshToken(cookie.value)['remember_me'])
 
 
 class TariffSubscribeTests(APITestCase):

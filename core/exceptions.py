@@ -1,7 +1,7 @@
 # core/exceptions.py
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.exceptions import ValidationError as DRFValidationError, Throttled
 from rest_framework.views import exception_handler as drf_exception_handler
 
 
@@ -22,4 +22,16 @@ def exception_handler(exc, context):
             # чтобы ответ всегда был объектом, а не голым JSON-массивом.
             detail = {'detail': exc.messages}
         exc = DRFValidationError(detail)
-    return drf_exception_handler(exc, context)
+
+    response = drf_exception_handler(exc, context)
+
+    # Throttled уже кладёт секунды ожидания в заголовок Retry-After (см.
+    # rest_framework.views.exception_handler) — дублируем тем же значением
+    # в теле ответа как retry_after, чтобы фронт мог программно показать
+    # таймер без парсинга заголовков/текста. Действует на ЛЮБОЙ throttle во
+    # всём проекте (общий anon/user rate limit и все именные ResendConfirmationThrottle
+    # и т.п.), не только на конкретный эндпоинт.
+    if isinstance(exc, Throttled) and response is not None and exc.wait is not None:
+        response.data['retry_after'] = int(exc.wait)
+
+    return response
