@@ -97,7 +97,11 @@ class DashboardViewSet(viewsets.GenericViewSet):
 
         counts = {
             'hotels': get_effective_hotels_queryset(request).count(),
-            'units': accessible_units.count(),
+            # Заархивированные (is_active=false) юниты — не текущий инвентарь
+            # владельца, а только "якорь" для старых броней, поэтому в
+            # counts.units не учитываются (в отличие от bookings_qs ниже,
+            # который намеренно считает их историю).
+            'units': accessible_units.filter(is_active=True).count(),
             # Услуги владельца не привязаны к конкретному отелю/юниту напрямую
             # (см. services.Service) — счётчик общий для аккаунта, без
             # ограничения менеджера по отелям/юнитам.

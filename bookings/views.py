@@ -412,6 +412,81 @@ class BookingViewSet(viewsets.ModelViewSet):
         preview = {k: v for k, v in get_cancellation_preview(booking).items() if k != 'penalty_on_platform'}
         return Response(preview)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('rate_plan_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True,
+                description='Тариф-кандидат — необязательно текущий тариф брони, должен принадлежать владельцу.'),
+            OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True,
+                description='Целевой юнит — может совпадать с текущим, должен принадлежать владельцу.'),
+            OpenApiParameter('check_in', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('check_out', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+        ],
+        responses={200: inline_serializer('PricePreviewResponse', {
+            'total_price': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'currency': serializers.CharField(),
+        })},
+    )
+    @action(detail=True, methods=['get'])
+    def price_preview(self, request, pk=None):
+        """
+        Предпросмотр total_price при переносе уже существующей брони на
+        другой тариф/юнит/даты (шахматка) — без сохранения. Состав гостей
+        берётся из текущих booking_guests брони (это перенос существующей
+        брони, а не создание новой) — та же формула, что реально применится
+        при сохранении (см. bookings.utils.compute_recalculated_total_price),
+        чтобы предпросмотр не мог разойтись с реальным пересчётом.
+        """
+        # self.get_object() нельзя использовать здесь: он прогоняет
+        # self.filter_queryset() (DjangoFilterBackend + BookingFilter) ДО
+        # поиска по pk — а у BookingFilter есть свой параметр unit_id
+        # (bookings/filters_api.py), фильтрующий по ТЕКУЩЕМУ юниту брони.
+        # Query-параметр этого action'а unit_id — целевой юнит-кандидат для
+        # переноса — случайно совпадает по имени и подставляется в фильтр
+        # вместо своего смысла: если бронь сейчас на юните 53, а переносим
+        # на 43 (?unit_id=43), filter_queryset исключает бронь из queryset
+        # ДО поиска по pk (unit__id=43 не совпадает с её текущим unit=53) —
+        # 404 "No Booking matches the given query." при переносе на любой
+        # ДРУГОЙ юнит. self.get_queryset() без filter_queryset() пропускает
+        # DjangoFilterBackend целиком.
+        from django.shortcuts import get_object_or_404
+        booking = get_object_or_404(self.get_queryset(), pk=pk)
+        self.check_object_permissions(request, booking)
+        owner = get_effective_owner(request)
+
+        rate_plan_id = request.query_params.get('rate_plan_id')
+        unit_id = request.query_params.get('unit_id')
+        check_in_str = request.query_params.get('check_in')
+        check_out_str = request.query_params.get('check_out')
+        if not (rate_plan_id and unit_id and check_in_str and check_out_str):
+            raise ValidationError({
+                'detail': _('Необходимо указать rate_plan_id, unit_id, check_in и check_out')
+            })
+        try:
+            check_in = datetime.strptime(check_in_str, '%Y-%m-%d').date()
+            check_out = datetime.strptime(check_out_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
+
+        from django.db.models import Q
+        from django.shortcuts import get_object_or_404
+        from rateplans.models import RatePlan
+        from units.models import Unit
+
+        # Та же фильтрация, что и в BookingSerializer.__init__ для полей
+        # rate_plan/unit (создание/редактирование брони вручную) — тариф и
+        # юнит должны принадлежать тому же кабинету, что и сама бронь.
+        rate_plan = get_object_or_404(RatePlan, pk=rate_plan_id, owner=owner, is_active=True)
+        unit = get_object_or_404(Unit, Q(hotel__user=owner) | Q(owner=owner), pk=unit_id, is_active=True)
+
+        from .utils import compute_recalculated_total_price
+        total_price = compute_recalculated_total_price(booking, rate_plan, unit, check_in, check_out)
+        # DRF's raw JSON encoder coerces bare Decimal to float (losing
+        # trailing-zero precision) when it isn't routed through a
+        # DecimalField — stringify explicitly to match the same
+        # "1234.00"-style string format total_price already has everywhere
+        # else in the API (via ModelSerializer's auto DecimalField).
+        return Response({'total_price': str(total_price), 'currency': booking.currency})
+
     @extend_schema(request=None, responses={200: BookingSerializer})
     @action(detail=True, methods=['post'])
     def check_in(self, request, pk=None):
@@ -563,6 +638,10 @@ class BookingViewSet(viewsets.ModelViewSet):
                 'unit_ids', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
                 description='Ограничить набор юнитов (через запятую). По умолчанию — все юниты владельца.',
             ),
+            OpenApiParameter(
+                'include_archived', OpenApiTypes.BOOL, OpenApiParameter.QUERY, required=False,
+                description='Включить заархивированные (is_active=false) юниты в результат. По умолчанию false.',
+            ),
         ],
         responses={200: OpenApiResponse(
             description='{unit_id: {"YYYY-MM-DD": occupied_or_null}} по всем (или выбранным) юнитам '
@@ -616,6 +695,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         units = get_effective_units_queryset(request)
+        if request.query_params.get('include_archived', 'false').lower() != 'true':
+            units = units.filter(is_active=True)
         unit_ids_str = request.query_params.get('unit_ids')
         if unit_ids_str:
             try:
@@ -647,6 +728,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             OpenApiParameter('end_date', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
             OpenApiParameter('unit_ids', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
                 description='Ограничить набор юнитов (через запятую). По умолчанию — все юниты владельца.'),
+            OpenApiParameter('include_archived', OpenApiTypes.BOOL, OpenApiParameter.QUERY, required=False,
+                description='Включить заархивированные (is_active=false) юниты в результат. По умолчанию false.'),
         ],
         responses={200: OpenApiResponse(
             description='{unit_id: {"YYYY-MM-DD": true/false}} по всем (или выбранным) юнитам владельца '
@@ -683,6 +766,8 @@ class BookingViewSet(viewsets.ModelViewSet):
             raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         units = get_effective_units_queryset(request)
+        if request.query_params.get('include_archived', 'false').lower() != 'true':
+            units = units.filter(is_active=True)
         unit_ids_str = request.query_params.get('unit_ids')
         if unit_ids_str:
             try:

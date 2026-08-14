@@ -69,6 +69,37 @@ def calculate_price_for_period(rate_plan, unit, check_in, check_out, adults_coun
     return total
 
 
+def calculate_price_with_adjustment(
+    rate_plan, unit, check_in, check_out, adults_count=1, child_ages=None,
+    price_adjustment_type=None, price_adjustment_value=None,
+):
+    """
+    calculate_price_for_period() с опциональной наценкой/скидкой поверх
+    (percent/fixed, положительное значение — скидка, отрицательное —
+    наценка — та же конвенция, что у RatePlan.price_adjustment_percent).
+    Наличие price_adjustment_value — само по себе достаточное условие для
+    применения (это инструмент только для ручного создания брони, где
+    отдельно от него ничего не проверяет is_manual — вызывающий код сам
+    решает, передавать ли эти параметры).
+
+    Единственный источник истины для формулы, которую использует и
+    BookingSerializer.create() при реальном создании ручной брони, и
+    RatePlanViewSet.price_preview() для предпросмотра ДО создания — чтобы
+    предпросмотр не мог разойтись с тем, что реально сохранится.
+    """
+    base_price = calculate_price_for_period(
+        rate_plan, unit, check_in, check_out, adults_count=adults_count or 1, child_ages=child_ages,
+    )
+    if price_adjustment_value:
+        from rateplans.models import round_price
+        if price_adjustment_type == 'fixed':
+            adjusted = base_price - price_adjustment_value
+        else:
+            adjusted = base_price * (1 - price_adjustment_value / 100)
+        base_price = round_price(adjusted, rate_plan.price_rounding)
+    return base_price
+
+
 def get_effective_child_settings(unit):
     """
     (price_age_from, price_age_to) — ближайший явно настроенный уровень по
@@ -214,6 +245,47 @@ def get_booking_guest_composition(booking):
     guests = list(booking.booking_guests.all())
     child_ages = [bg.child_age for bg in guests if bg.child_age is not None]
     return len(guests) - len(child_ages), child_ages
+
+
+def compute_recalculated_total_price(booking, rate_plan, unit, check_in, check_out):
+    """
+    Точная формула пересчёта total_price при смене rate_plan/unit/дат на уже
+    существующей брони — единственный источник истины и для реального
+    сохранения (BookingSerializer.update()), и для предпросмотра переноса
+    в шахматке (BookingViewSet.price_preview), чтобы они не могли разойтись.
+
+    booking не мутируется и не сохраняется — состав гостей берётся из его
+    текущих booking_guests (это перенос уже существующей брони, а не расчёт
+    для новой), а rate_plan/unit/check_in/check_out — переданные кандидаты,
+    необязательно совпадающие с текущими полями booking (например при
+    предпросмотре переноса на другой тариф/юнит/даты).
+
+    booking.price_adjustment_type/value сюда намеренно не подмешиваются —
+    это инструмент только для создания брони (см. BookingSerializer.create()),
+    на любой последующий пересчёт (resize, перенос в шахматке) он не
+    переприменяется.
+    """
+    adults_count, child_ages = get_booking_guest_composition(booking)
+    base_price = calculate_price_for_period(
+        rate_plan, unit, check_in, check_out,
+        adults_count=adults_count or 1, child_ages=child_ages,
+    )
+
+    extra_fees = Decimal('0')
+    if booking.requested_early_checkin:
+        extra_fees += rate_plan.calculate_early_checkin_fee(unit, check_in, hours=booking.early_checkin_hours)
+    if booking.requested_late_checkout:
+        extra_fees += rate_plan.calculate_late_checkout_fee(unit, check_out, hours=booking.late_checkout_hours)
+
+    from django.db.models import Sum, F
+    services_total = booking.booking_services.aggregate(
+        s=Sum(F('price_at_booking') * F('quantity'))
+    )['s'] or Decimal('0')
+    service_fee_paid = booking.payments.filter(
+        payment_type='service_fee', status='paid'
+    ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+
+    return max(base_price + extra_fees + services_total, service_fee_paid)
 
 
 def apply_single_guest_pricing(booking_guest):

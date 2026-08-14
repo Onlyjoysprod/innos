@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from django.db.models import Q
+from django.db.models import ProtectedError, Q
 from django.utils.translation import gettext_lazy as _
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -45,6 +45,18 @@ class RatePlanViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner=resolve_owner_for_write(self.request))
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': _('Нельзя удалить тариф — по нему есть бронирования (%(count)s шт.). '
+                             'Деактивируйте тариф (is_active=false), чтобы скрыть его из продажи, '
+                             'не удаляя историю броней.') % {
+                    'count': instance.bookings.count()
+                }
+            })
 
     @extend_schema(
         request=inline_serializer('RatePlanAttachUnitRequest', {'unit_id': serializers.IntegerField()}),
@@ -375,6 +387,103 @@ class RatePlanViewSet(viewsets.ModelViewSet):
             raise ValidationError({'detail': _('end_date должен быть >= start_date')})
 
         return Response(rate_plan.get_calendar_bulk(units, start_date, end_date))
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter('unit_id', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('check_in', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('check_out', OpenApiTypes.DATE, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter('adults_count', OpenApiTypes.INT, OpenApiParameter.QUERY, required=True),
+            OpenApiParameter(
+                'child_ages', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                description='Возраста детей через запятую, например "5,9". Не передано — без детей.',
+            ),
+            OpenApiParameter(
+                'price_adjustment_type', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                description='percent (по умолчанию) или fixed — учитывается, только если задан '
+                            'price_adjustment_value.',
+            ),
+            OpenApiParameter(
+                'price_adjustment_value', OpenApiTypes.NUMBER, OpenApiParameter.QUERY, required=False,
+                description='Наценка/скидка поверх цены тарифа (положительное — скидка, отрицательное — '
+                            'наценка) — только для ручного создания брони с включённой корректировкой цены, '
+                            'без неё не передавать.',
+            ),
+        ],
+        responses={200: inline_serializer('RatePlanPricePreviewResponse', {
+            'total_price': serializers.DecimalField(max_digits=10, decimal_places=2),
+            'currency': serializers.CharField(),
+        })},
+    )
+    @action(detail=True, methods=['get'], pagination_class=None)
+    def price_preview(self, request, pk=None):
+        """
+        Предпросмотр total_price ПРИ СОЗДАНИИ новой брони (форма создания,
+        ручная корректировка цены) — брони ещё не существует, в отличие от
+        BookingViewSet.price_preview (тот — для переноса уже существующей).
+        Та же формула, что реально применит BookingSerializer.create() при
+        сохранении (см. bookings.utils.calculate_price_with_adjustment) —
+        чтобы предпросмотр не мог разойтись с тем, что реально сохранится.
+        """
+        from decimal import Decimal, InvalidOperation
+
+        rate_plan = self.get_object()
+        if not rate_plan.is_active:
+            raise ValidationError({'detail': _('Тариф деактивирован')})
+
+        unit_id = request.query_params.get('unit_id')
+        check_in_str = request.query_params.get('check_in')
+        check_out_str = request.query_params.get('check_out')
+        adults_count_str = request.query_params.get('adults_count')
+        if not (unit_id and check_in_str and check_out_str and adults_count_str):
+            raise ValidationError({
+                'detail': _('Необходимо указать unit_id, check_in, check_out и adults_count')
+            })
+        try:
+            adults_count = int(adults_count_str)
+        except ValueError:
+            raise ValidationError({'detail': _('adults_count должен быть целым числом')})
+        if adults_count < 1:
+            raise ValidationError({'detail': _('adults_count должен быть не менее 1')})
+
+        child_ages_str = request.query_params.get('child_ages')
+        child_ages = []
+        if child_ages_str:
+            try:
+                child_ages = [int(v) for v in child_ages_str.split(',') if v.strip()]
+            except ValueError:
+                raise ValidationError({'detail': _('child_ages должен быть списком целых чисел через запятую')})
+
+        try:
+            check_in = datetime.strptime(check_in_str, '%Y-%m-%d').date()
+            check_out = datetime.strptime(check_out_str, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValidationError({'detail': _('Неверный формат даты, используйте YYYY-MM-DD')})
+        if check_out <= check_in:
+            raise ValidationError({'detail': _('check_out должен быть позже check_in')})
+
+        price_adjustment_type = request.query_params.get('price_adjustment_type') or 'percent'
+        price_adjustment_value_str = request.query_params.get('price_adjustment_value')
+        price_adjustment_value = None
+        if price_adjustment_value_str:
+            try:
+                price_adjustment_value = Decimal(price_adjustment_value_str)
+            except InvalidOperation:
+                raise ValidationError({'detail': _('price_adjustment_value должен быть числом')})
+
+        owner = resolve_owner_for_write(request)
+        # Та же фильтрация юнита, что и в остальных местах (BookingSerializer,
+        # BookingViewSet.price_preview) — принадлежит владельцу и активен.
+        unit = get_object_or_404(Unit, Q(hotel__user=owner) | Q(owner=owner), pk=unit_id, is_active=True)
+
+        from bookings.utils import calculate_price_with_adjustment
+        total_price = calculate_price_with_adjustment(
+            rate_plan, unit, check_in, check_out, adults_count=adults_count, child_ages=child_ages,
+            price_adjustment_type=price_adjustment_type, price_adjustment_value=price_adjustment_value,
+        )
+        # str() — см. BookingViewSet.price_preview: Decimal вне серилизатора
+        # DRF отдаёт через float(), теряя формат ("10000.0" вместо "10000.00").
+        return Response({'total_price': str(total_price), 'currency': owner.currency})
 
 
 class RatePlanPeriodViewSet(viewsets.ModelViewSet):

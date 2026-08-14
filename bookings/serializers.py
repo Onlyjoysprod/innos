@@ -234,9 +234,9 @@ class BookingSerializer(serializers.ModelSerializer):
             owner = get_effective_owner(request)
             self.fields['guests'].child.fields['guest_id'].queryset = Guest.objects.filter(created_by=owner)
             self.fields['unit'].queryset = Unit.objects.filter(
-                Q(hotel__user=owner) | Q(owner=owner)
+                Q(hotel__user=owner) | Q(owner=owner), is_active=True
             )
-            rate_plan_queryset = RatePlan.objects.filter(owner=owner)
+            rate_plan_queryset = RatePlan.objects.filter(owner=owner, is_active=True)
             if user.role == 'manager':
                 # Владелец может ограничить конкретному менеджеру список
                 # тарифов, доступных при ручном создании брони (restrict_to_managers).
@@ -451,7 +451,10 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'rate_plan': _('Для обычной брони нужно выбрать тарифный план')}
                 )
-            if data.get('price_adjustment_value'):
+            # Только при создании — на update price_adjustment_* всё равно
+            # игнорируется (см. update() ниже), поэтому и проверять на этом
+            # этапе нечего.
+            if self.instance is None and data.get('price_adjustment_value'):
                 raise serializers.ValidationError(
                     {'price_adjustment_value': _('Наценка/скидка доступна только для ручных броней')}
                 )
@@ -482,9 +485,16 @@ class BookingSerializer(serializers.ModelSerializer):
                 )
 
             # Бронь без цены (или явно закрытая через RatePlanRestriction.
-            # sales_closed) на какой-то из дней недопустима. Для ручных
-            # броней не действует — там цена своя, вне тарифов.
-            if not is_manual:
+            # sales_closed) на какой-то из дней недопустима — но это правило
+            # ТАРИФА, а не свойство "ручная/не ручная" брони: любая бронь
+            # (в т.ч. ручная — она может использовать rate_plan как базу для
+            # наценки/скидки) с выбранным тарифом должна ему соответствовать
+            # по минимуму ночей/границам гостей/окну продаж/покрытию ценой.
+            # Без rate_plan — будь то ручная бронь изначально, или перенос
+            # уже существующей не-ручной брони на юнит/даты, которые ни один
+            # тариф не покрывает (explicit rate_plan=null, см. fallback
+            # выше) — проверять нечего, цена в обоих случаях своя, вне тарифа.
+            if rate_plan:
                 nights = (check_out - check_in).days
                 min_nights = rate_plan.get_effective_min_nights()
                 if nights < min_nights:
@@ -613,8 +623,7 @@ class BookingSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """Создание бронирования с автоматическим расчётом цены"""
         from decimal import Decimal
-        from .utils import calculate_price_for_period
-        from rateplans.models import round_price
+        from .utils import calculate_price_with_adjustment
 
         # Извлекаем guests/additional_service_ids/payment_type — не поля модели
         validated_data.pop('payment_type', None)
@@ -634,7 +643,6 @@ class BookingSerializer(serializers.ModelSerializer):
 
         unit = validated_data.get('unit')
         rate_plan = validated_data.get('rate_plan')
-        is_manual = validated_data.get('is_manual', False)
         price_adjustment_type = validated_data.get('price_adjustment_type') or 'percent'
         price_adjustment_value = validated_data.get('price_adjustment_value') or 0
 
@@ -653,17 +661,15 @@ class BookingSerializer(serializers.ModelSerializer):
         # фикс, положительное — скидка, отрицательное — наценка); ручная
         # бронь без rate_plan приходит со своей ценой, указанной явно в total_price.
         if unit and rate_plan and not validated_data.get('total_price'):
-            base_price = calculate_price_for_period(
+            validated_data['total_price'] = calculate_price_with_adjustment(
                 rate_plan, unit, validated_data['check_in'], validated_data['check_out'],
                 adults_count=adults_count or 1, child_ages=children_ages,
+                # is_manual сам по себе тут не проверяется — validate() уже
+                # не пропустит price_adjustment_value для не-ручной брони при
+                # создании, так что к этому моменту оно осмысленно только
+                # когда действительно применимо.
+                price_adjustment_type=price_adjustment_type, price_adjustment_value=price_adjustment_value,
             )
-            if is_manual and price_adjustment_value:
-                if price_adjustment_type == 'fixed':
-                    adjusted = base_price - price_adjustment_value
-                else:
-                    adjusted = base_price * (1 - price_adjustment_value / 100)
-                base_price = round_price(adjusted, rate_plan.price_rounding)
-            validated_data['total_price'] = base_price
 
         # Доплата за ранний заезд/поздний выезд — по правилам тарифа, поверх
         # стоимости проживания (полностью определяется тарифом — процент,
@@ -712,12 +718,13 @@ class BookingSerializer(serializers.ModelSerializer):
     # пересчитать total_price (см. update() ниже). guests_count сюда
     # намеренно не входит: состав гостей (и его надбавки) меняется только
     # через add_guest/remove_guest, отдельное число guests_count само по
-    # себе цену не двигает.
+    # себе цену не двигает. price_adjustment_type/value тоже намеренно не
+    # входит — это инструмент только для создания брони (см. update() ниже,
+    # оба поля там просто отбрасываются).
     PRICE_RELEVANT_FIELDS = frozenset({
         'check_in', 'check_out', 'rate_plan', 'unit',
         'requested_early_checkin', 'early_checkin_hours',
         'requested_late_checkout', 'late_checkout_hours',
-        'price_adjustment_type', 'price_adjustment_value',
     })
 
     def update(self, instance, validated_data):
@@ -749,9 +756,7 @@ class BookingSerializer(serializers.ModelSerializer):
         должен меньше, чем уже фактически прошло через платформу.
         """
         from decimal import Decimal
-        from django.db.models import Sum, F
-        from .utils import calculate_price_for_period, get_booking_guest_composition
-        from rateplans.models import round_price
+        from .utils import compute_recalculated_total_price
 
         validated_data.pop('payment_type', None)
         validated_data.pop('guests', None)
@@ -766,6 +771,23 @@ class BookingSerializer(serializers.ModelSerializer):
         # можно передать явно — там нет предыдущего состояния, которое
         # можно было бы обойти.
         validated_data.pop('status', None)
+        # is_manual решается один раз в момент создания — кто заводит бронь
+        # (владелец/сотрудник через дашборд — True, гость сам через виджет —
+        # False, пока это единственный self-service канал) — и дальше не
+        # должен меняться прямым PATCH: от него зависит, какие проверки
+        # вообще применяются к брони (обязательность rate_plan, наценка/
+        # скидка, payment_type=deposit и т.д., см. validate() выше) — молча
+        # перекрашивать уже существующую бронь в другой режим валидации
+        # задним числом не должно быть возможно. При создании (create(),
+        # ниже) по-прежнему передаётся явно.
+        validated_data.pop('is_manual', None)
+        # price_adjustment_type/value — инструмент только для создания брони
+        # (наценка/скидка от цены тарифа в моменте, когда владелец вручную
+        # заводит бронь). На update ничего не пересчитывает и не должно —
+        # см. compute_recalculated_total_price(), которая больше не знает
+        # об этих полях — молча игнорируем, как и остальные поля выше.
+        validated_data.pop('price_adjustment_type', None)
+        validated_data.pop('price_adjustment_value', None)
 
         should_recalculate = (
             'total_price' not in validated_data
@@ -776,43 +798,18 @@ class BookingSerializer(serializers.ModelSerializer):
 
         if should_recalculate and booking.rate_plan_id:
             rate_plan = booking.rate_plan
-            adults_count, child_ages = get_booking_guest_composition(booking)
-            base_price = calculate_price_for_period(
-                rate_plan, booking.unit, booking.check_in, booking.check_out,
-                adults_count=adults_count or 1, child_ages=child_ages,
+            booking.total_price = compute_recalculated_total_price(
+                booking, rate_plan, booking.unit, booking.check_in, booking.check_out,
             )
-            if booking.is_manual and booking.price_adjustment_value:
-                if booking.price_adjustment_type == 'fixed':
-                    adjusted = base_price - booking.price_adjustment_value
-                else:
-                    adjusted = base_price * (1 - booking.price_adjustment_value / 100)
-                base_price = round_price(adjusted, rate_plan.price_rounding)
-
-            extra_fees = Decimal('0')
-            if booking.requested_early_checkin:
-                booking.early_checkin_fee = rate_plan.calculate_early_checkin_fee(
+            booking.early_checkin_fee = (
+                rate_plan.calculate_early_checkin_fee(
                     booking.unit, booking.check_in, hours=booking.early_checkin_hours,
-                )
-                extra_fees += booking.early_checkin_fee
-            else:
-                booking.early_checkin_fee = Decimal('0')
-            if booking.requested_late_checkout:
-                booking.late_checkout_fee = rate_plan.calculate_late_checkout_fee(
+                ) if booking.requested_early_checkin else Decimal('0')
+            )
+            booking.late_checkout_fee = (
+                rate_plan.calculate_late_checkout_fee(
                     booking.unit, booking.check_out, hours=booking.late_checkout_hours,
-                )
-                extra_fees += booking.late_checkout_fee
-            else:
-                booking.late_checkout_fee = Decimal('0')
-
-            services_total = booking.booking_services.aggregate(
-                s=Sum(F('price_at_booking') * F('quantity'))
-            )['s'] or Decimal('0')
-            service_fee_paid = booking.payments.filter(
-                payment_type='service_fee', status='paid'
-            ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
-
-            booking.total_price = max(
-                base_price + extra_fees + services_total, service_fee_paid
+                ) if booking.requested_late_checkout else Decimal('0')
             )
             booking.save(update_fields=['total_price', 'early_checkin_fee', 'late_checkout_fee'])
 

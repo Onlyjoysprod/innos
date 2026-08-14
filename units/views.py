@@ -1,7 +1,7 @@
 # units/views.py
 
 from datetime import datetime, timedelta
-from django.db.models import Q
+from django.db.models import ProtectedError, Q
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
@@ -48,8 +48,19 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             owner = get_effective_owner(self.request)
             if not owner:
                 return Unit.objects.none()
-            return Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
-        return user.get_accessible_units()
+            queryset = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner))
+        else:
+            queryset = user.get_accessible_units()
+        # Архивные юниты (is_active=false) существуют только чтобы не терять
+        # историю старых броней — по умолчанию скрываем их из списка (нет
+        # отдельной страницы "архив" на фронте). Только для action='list':
+        # прямой доступ по id (retrieve/update/destroy/кастомные action)
+        # должен продолжать находить архивный юнит — иначе его нельзя было
+        # бы ни посмотреть из старой брони, ни разархивировать обратно.
+        # Явный ?is_active=... (через UnitFilter) переопределяет дефолт.
+        if self.action == 'list' and 'is_active' not in self.request.query_params:
+            queryset = queryset.filter(is_active=True)
+        return queryset
 
     def perform_create(self, serializer):
         user = resolve_owner_for_write(self.request)
@@ -60,7 +71,10 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             raise ValidationError({'detail': _('Этот отель не принадлежит вам')})
 
         if tariff:
-            unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user)).count()
+            # Заархивированные юниты (is_active=false) — не текущий инвентарь,
+            # а только "якорь" для старых броней (см. get_queryset выше) —
+            # не должны занимать место в лимите тарифа.
+            unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user), is_active=True).count()
             if unit_count >= tariff.max_units:
                 raise ValidationError({
                     'detail': _('Вы достигли лимита бронируемых единиц по вашему тарифу "%(name)s". '
@@ -71,6 +85,70 @@ class UnitViewSet(UploadMixin, viewsets.ModelViewSet):
             serializer.save()
         else:
             serializer.save(owner=user)
+
+    def perform_update(self, serializer):
+        was_active = serializer.instance.is_active
+        is_reactivating = not was_active and serializer.validated_data.get('is_active') is True
+        if is_reactivating:
+            unit = serializer.instance
+            current_hotel = unit.hotel
+
+            if current_hotel is not None and not current_hotel.is_active:
+                # Юнит принадлежит заархивированному отелю. В отель, который
+                # сам скрыт из продажи, восстанавливать юнит бессмысленно —
+                # разрешаем только вместе с переносом в ДРУГОЙ (активный)
+                # отель в этом же запросе. Восстановление "на место", в тот
+                # же отель, происходит только каскадно при разархивировании
+                # самого отеля (см. HotelViewSet.perform_update).
+                new_hotel = serializer.validated_data.get('hotel')
+                if new_hotel is None or new_hotel.id == current_hotel.id:
+                    raise ValidationError({
+                        'detail': _('Юнит принадлежит заархивированному отелю — при восстановлении '
+                                    'нужно передать другой (активный) отель в поле "hotel".')
+                    })
+                if not new_hotel.is_active:
+                    raise ValidationError({
+                        'detail': _('Отель, в который переносится юнит, тоже заархивирован — выберите активный.')
+                    })
+                # Старая категория принадлежит прежнему отелю и может не
+                # иметь смысла в новом — отвязываем, чтобы не тащить за собой
+                # несогласованные старые данные.
+                serializer.validated_data['category'] = None
+
+            # Разархивирование — это по сути тот же "+1 к инвентарю", что и
+            # создание нового юнита, поэтому обходить лимит тарифа архивацией/
+            # разархивированием нельзя — та же проверка, что в perform_create.
+            user = current_hotel.user if current_hotel is not None else unit.owner
+            tariff = user.tariff
+            if tariff:
+                unit_count = Unit.objects.filter(Q(hotel__user=user) | Q(owner=user), is_active=True).count()
+                if unit_count >= tariff.max_units:
+                    raise ValidationError({
+                        'detail': _('Нельзя разархивировать юнит — достигнут лимит бронируемых единиц по '
+                                    'вашему тарифу "%(name)s". Максимум: %(max)s.') % {
+                            'name': tariff.name, 'max': tariff.max_units
+                        }
+                    })
+
+        instance = serializer.save()
+        # Юнит только что заархивирован — медиафайлы больше не показываются
+        # (юнит скрыт из продажи и из обычных списков), хранить их дальше
+        # бессмысленно и просто засоряет диск; сама запись Unit остаётся —
+        # она нужна старым броням.
+        if was_active and not instance.is_active:
+            instance.uploads.all().delete()
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': _('Нельзя удалить юнит — по нему есть бронирования (%(count)s шт.). '
+                             'Заархивируйте его (is_active=false), чтобы скрыть из продажи и списков, '
+                             'не удаляя историю броней.') % {
+                    'count': instance.bookings.count()
+                }
+            })
 
     @extend_schema(
         request=inline_serializer('UnitAddServiceRequest', {

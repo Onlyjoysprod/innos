@@ -122,7 +122,7 @@ class Booking(models.Model):
 
     unit = models.ForeignKey(
         'units.Unit',
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='bookings',
         verbose_name='Бронируемая единица'
     )
@@ -130,7 +130,7 @@ class Booking(models.Model):
     check_out = models.DateField(verbose_name='Дата выезда')
     guests_count = models.PositiveIntegerField(default=1, verbose_name='Количество гостей')
     rate_plan = models.ForeignKey(
-        'rateplans.RatePlan', on_delete=models.SET_NULL, null=True, blank=True,
+        'rateplans.RatePlan', on_delete=models.PROTECT, null=True, blank=True,
         related_name='bookings', verbose_name='Тарифный план',
         help_text='Обязателен для обычной брони (не ручной) — по нему считается цена. '
                    'Для ручной брони опционален — можно выбрать тариф, чтобы взять из него '
@@ -289,10 +289,13 @@ class Booking(models.Model):
         существующей броне (resize) актуальность покрытия ценой всё равно
         проверяется — но на уровне BookingSerializer.validate(), а не здесь.
 
-        Для ручных броней (is_manual=True) правило не действует — там гость
-        платит владельцу напрямую по своей, не обязательно совпадающей с
-        тарифом цене, поэтому rate_plan необязателен, а отсутствие покрытия
-        на эти даты ожидаемо.
+        Правило зависит от НАЛИЧИЯ rate_plan у брони, а не от is_manual —
+        ручная бронь может использовать rate_plan как базу цены (с наценкой/
+        скидкой поверх), и тогда покрытие ценой у неё должно проверяться
+        точно так же, как у любой другой. is_manual=True лишь означает, что
+        rate_plan необязателен (гость платит владельцу напрямую по своей,
+        не обязательно совпадающей с тарифом цене) — если его в итоге нет,
+        проверять действительно нечего.
 
         Вместимость (guests_count <= adult_capacity + child_capacity), в
         отличие от проверки покрытия ценой выше, действует всегда, включая
@@ -309,11 +312,17 @@ class Booking(models.Model):
                     'unit': self.unit.name, 'capacity': self.unit.total_capacity, 'guests': self.guests_count,
                 }
             })
-        if self.is_manual:
-            return
-        if not self.rate_plan_id:
+        # Обязателен rate_plan только при СОЗДАНИИ и только для не-ручной
+        # брони (ручная может обойтись без него вовсе). У уже существующей
+        # не-ручной брони его можно снять (явный rate_plan=None) при переносе
+        # на юнит/даты, которые не покрывает ни один тариф — см.
+        # BookingSerializer.validate() ровно той же логики (там rate_plan
+        # обязателен тоже только при self.instance is None).
+        if not self.is_manual and self.pk is None and not self.rate_plan_id:
             raise ValidationError({'rate_plan': _('Для обычной брони нужно выбрать тарифный план')})
-        if self.pk is None and self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
+        # А вот проверка покрытия ценой ниже зависит только от того, есть ли
+        # rate_plan, а не от is_manual — см. docstring выше.
+        if self.rate_plan_id and self.pk is None and self.unit_id and self.check_in and self.check_out and self.check_out > self.check_in:
             from .utils import find_unavailable_dates
             unavailable = find_unavailable_dates(self.rate_plan, self.unit, self.check_in, self.check_out)
             if unavailable:
