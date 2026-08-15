@@ -30,7 +30,8 @@ def make_test_image(name='test.png', fmt='PNG', size=(2, 2)):
 
 
 PLAN_FIELDS = {
-    'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels', 'max_widgets', 'is_trial',
+    'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels', 'max_widgets',
+    'max_email_templates', 'is_trial',
 }
 
 
@@ -50,7 +51,7 @@ def make_tariff(name, **kwargs):
     if plan is None:
         plan_defaults = dict(
             max_hotels=5, max_units=50, max_services=50,
-            max_managers=0, max_sales_channels=0, max_widgets=1, is_trial=False,
+            max_managers=0, max_sales_channels=0, max_widgets=1, max_email_templates=5, is_trial=False,
         )
         plan_defaults.update(plan_kwargs)
         plan, created = TariffPlan.objects.get_or_create(name=f'__plan_for_{name}__', defaults=plan_defaults)

@@ -56,21 +56,21 @@ class Command(BaseCommand):
                 'name': 'Пробный',
                 'description': 'Пробный период на 7 дней',
                 'max_hotels': 1, 'max_units': 10, 'max_services': 20,
-                'max_managers': 0, 'max_sales_channels': 0, 'max_widgets': 3,
+                'max_managers': 0, 'max_sales_channels': 0, 'max_widgets': 3, 'max_email_templates': 2,
                 'is_trial': True,
             },
             'basic': {
                 'name': 'Базовый',
                 'description': 'Для небольших отелей',
                 'max_hotels': 5, 'max_units': 50, 'max_services': 100,
-                'max_managers': 3, 'max_sales_channels': 1, 'max_widgets': 5,
+                'max_managers': 3, 'max_sales_channels': 1, 'max_widgets': 5, 'max_email_templates': 5,
                 'is_recommended': True,
             },
             'business': {
                 'name': 'Бизнес',
                 'description': 'Для крупных сетей отелей',
                 'max_hotels': 20, 'max_units': 200, 'max_services': 500,
-                'max_managers': 10, 'max_sales_channels': 3, 'max_widgets': 10,
+                'max_managers': 10, 'max_sales_channels': 3, 'max_widgets': 10, 'max_email_templates': 10,
             },
         }
 

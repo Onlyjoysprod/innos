@@ -43,6 +43,7 @@ def get_tariff_limit_violations(user, tariff):
     from services.models import Service
     from sales_channels.models import ChannelConnection
     from widget.models import Widget
+    from email_templates.models import EmailTemplate
 
     violations = {}
 
@@ -81,6 +82,12 @@ def get_tariff_limit_violations(user, tariff):
         violations['widgets'] = _(
             'У вас %(count)s виджетов, тариф "%(tariff)s" поддерживает максимум %(max)s'
         ) % {'count': widget_count, 'tariff': tariff.name, 'max': tariff.max_widgets}
+
+    template_count = EmailTemplate.objects.filter(user=user).count()
+    if template_count > tariff.max_email_templates:
+        violations['email_templates'] = _(
+            'У вас %(count)s email-шаблонов, тариф "%(tariff)s" поддерживает максимум %(max)s'
+        ) % {'count': template_count, 'tariff': tariff.name, 'max': tariff.max_email_templates}
 
     return violations
 

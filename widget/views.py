@@ -91,20 +91,31 @@ class WidgetViewSet(viewsets.ModelViewSet):
         'widget_key': serializers.CharField(),
         'widget_type': serializers.CharField(),
         'embed_code': serializers.CharField(),
+        'is_placeholder_domain': serializers.BooleanField(),
     }))
     @action(detail=True, methods=['get'])
     def embed_code(self, request, pk=None):
         """
         Готовый HTML-сниппет со актуальным widget_key/widget_type — сам
         embed-скрипт (JS SDK) появится с фронтенд-частью, здесь только
-        валидный шаблон, чтобы не собирать атрибуты вручную.
+        валидный шаблон, чтобы не собирать атрибуты вручную. Домен берётся
+        из settings.WIDGET_EMBED_URL (отдельная настройка, не BASE_URL/
+        FRONTEND_URL — те про API и admin-панель) — не задан, значит
+        реальный домен ещё не подключен, отдаём плейсхолдер и явный флаг
+        is_placeholder_domain, чтобы фронт не угадывал по содержимому строки.
         """
         widget = self.get_object()
+        embed_domain = settings.WIDGET_EMBED_URL.rstrip('/') if settings.WIDGET_EMBED_URL else 'https://YOUR-DOMAIN'
         snippet = (
             f'<div data-innos-widget="{widget.widget_key}" data-widget-type="{widget.widget_type}"></div>\n'
-            f'<script src="https://YOUR-DOMAIN/widget/embed.js" data-widget-key="{widget.widget_key}" async></script>'
+            f'<script src="{embed_domain}/widget/embed.js" data-widget-key="{widget.widget_key}" async></script>'
         )
-        return Response({'widget_key': widget.widget_key, 'widget_type': widget.widget_type, 'embed_code': snippet})
+        return Response({
+            'widget_key': widget.widget_key,
+            'widget_type': widget.widget_type,
+            'embed_code': snippet,
+            'is_placeholder_domain': not bool(settings.WIDGET_EMBED_URL),
+        })
 
 
 def _domain_matches(hostname, pattern):

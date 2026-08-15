@@ -321,6 +321,70 @@ def remove_single_guest_pricing(booking_guest):
         booking.save(update_fields=['total_price'])
 
 
+def find_matching_guest(owner, first_name, last_name, email='', phone=''):
+    """
+    Ищет уже существующего гостя ЭТОГО ЖЕ владельца (Guest.created_by=owner,
+    никогда не матчит гостей другого владельца) — используется везде, где
+    гость может вводиться заново (виджет, ручное добавление гостя, импорт
+    брони с канала продаж), чтобы один и тот же реальный человек не плодил
+    дубли в справочнике. Возвращает None, если совпадений нет — вызывающий
+    код сам решает, какими полями создавать нового Guest (здесь эта функция
+    ничего не создаёт).
+
+    Два уровня совпадения:
+    1. Имя+Фамилия (без учёта регистра) И (телефон совпадает ИЛИ email
+       совпадает, без учёта регистра) — уже сохранённые поля найденного
+       гостя (документ, дата рождения и т.п.) не трогаем.
+    2. Если по контактам не нашли (или их вообще не передали, например
+       добавляется гость-компаньон без своего email/телефона) — тот же
+       Имя+Фамилия, но среди гостей, у которых И email, И телефон ПУСТЫЕ
+       (ранее добавлен без контактов). Нашли — это тот же человек, теперь
+       ставший контактным: дозаполняем ему email/телефон и ОЧИЩАЕМ
+       middle_name (могло оказаться, что это просто тёзка, а не тот же
+       человек — старое отчество больше не гарантированно верно).
+    """
+    base_qs = Guest.objects.filter(created_by=owner, first_name__iexact=first_name, last_name__iexact=last_name)
+
+    if phone or email:
+        contact_filter = Q()
+        if phone:
+            contact_filter |= Q(phone=phone)
+        if email:
+            contact_filter |= Q(email__iexact=email)
+        guest = base_qs.filter(contact_filter).first()
+        if guest:
+            return guest
+
+    guest = base_qs.filter(email='', phone='').first()
+    if guest:
+        guest.email = email
+        guest.phone = phone
+        guest.middle_name = ''
+        guest.save(update_fields=['email', 'phone', 'middle_name'])
+        return guest
+
+    return None
+
+
+def find_or_create_guest(owner, first_name, last_name, email='', phone=''):
+    """
+    find_matching_guest() + создание нового Guest (только с этими 4 полями),
+    если совпадений нет. Для мест, где кроме имени/фамилии/контактов другие
+    поля гостя в принципе не приходят (виджет, импорт с канала продаж) — там
+    отбрасывать нечего. Если у вызывающего кода могут быть ДОПОЛНИТЕЛЬНЫЕ
+    поля (документ, дата рождения и т.п.), которые нужно сохранить при
+    создании НОВОГО гостя, используйте find_matching_guest() напрямую и
+    создавайте Guest сами (см. GuestViewSet.perform_create) — иначе эти поля
+    молча потеряются.
+    """
+    guest = find_matching_guest(owner, first_name, last_name, email=email, phone=phone)
+    if guest:
+        return guest
+    return Guest.objects.create(
+        created_by=owner, first_name=first_name, last_name=last_name, email=email, phone=phone,
+    )
+
+
 def is_checkin_allowed(rate_plan, unit, check_in_date):
     """
     False, если на дату заезда действует "закрыть на заезд" — уже идущее

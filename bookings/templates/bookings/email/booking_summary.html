@@ -1,0 +1,84 @@
+{% load l10n %}<!doctype html>
+<html>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#18181b;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:24px 0;">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:8px;overflow:hidden;">
+
+<tr>
+<td style="background-color:#18181b;color:#ffffff;padding:20px 24px;">
+<div style="font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#a1a1aa;">Бронирование {{ booking.booking_number }}</div>
+<div style="font-size:20px;font-weight:bold;margin-top:4px;">{{ status_label }}</div>
+</td>
+</tr>
+
+{% if unit_image_url %}
+<tr><td><img src="{{ unit_image_url }}" alt="{{ place_name }}" width="600" style="width:100%;max-width:600px;display:block;"></td></tr>
+{% endif %}
+
+<tr>
+<td style="padding:24px;">
+<h2 style="margin:0 0 12px;font-size:18px;">{{ place_name }}</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
+<tr><td style="padding:4px 0;color:#71717a;width:160px;">Заезд</td><td style="padding:4px 0;">{{ booking.check_in|date:"d.m.Y" }}</td></tr>
+<tr><td style="padding:4px 0;color:#71717a;">Выезд</td><td style="padding:4px 0;">{{ booking.check_out|date:"d.m.Y" }}</td></tr>
+<tr><td style="padding:4px 0;color:#71717a;">Гостей</td><td style="padding:4px 0;">{{ booking.guests_count }}</td></tr>
+{% if booking.comment %}<tr><td style="padding:4px 0;color:#71717a;">Комментарий</td><td style="padding:4px 0;">{{ booking.comment }}</td></tr>{% endif %}
+</table>
+</td>
+</tr>
+
+<tr>
+<td style="padding:0 24px 24px;">
+<h3 style="margin:0 0 8px;font-size:15px;color:#18181b;">Состав гостей</h3>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
+{% for guest in guests %}
+<tr><td style="padding:3px 0;">{% if guest.name %}{{ guest.name }}{% else %}Ребёнок, {{ guest.child_age }} {{ guest.child_age|pluralize:"год,года,лет" }}{% endif %}</td></tr>
+{% endfor %}
+</table>
+</td>
+</tr>
+
+<tr>
+<td style="padding:0 24px 24px;">
+<h3 style="margin:0 0 8px;font-size:15px;color:#18181b;">Оплата</h3>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
+<tr><td style="padding:4px 0;color:#71717a;width:160px;">Стоимость</td><td style="padding:4px 0;">{{ total_price|unlocalize }} {{ currency }}</td></tr>
+<tr><td style="padding:4px 0;color:#71717a;">Оплачено</td><td style="padding:4px 0;">{{ paid_amount|unlocalize }} {{ currency }}</td></tr>
+<tr><td style="padding:4px 0;color:#71717a;">Остаток</td><td style="padding:4px 0;">{{ amount_due|unlocalize }} {{ currency }}</td></tr>
+</table>
+</td>
+</tr>
+
+{% if template_block %}
+<tr>
+<td style="padding:0 24px 24px;">
+<div style="border-top:1px solid #e4e4e7;padding-top:20px;">
+<h3 style="margin:0 0 8px;font-size:15px;color:#18181b;">{{ template_block.title }}</h3>
+{% if template_block.content_format == 'html' %}
+<div style="font-size:14px;line-height:1.5;">{{ template_block.content|safe }}</div>
+{% else %}
+<div style="font-size:14px;line-height:1.5;">{{ template_block.content|linebreaksbr }}</div>
+{% endif %}
+</div>
+</td>
+</tr>
+{% endif %}
+
+<tr>
+<td style="background-color:#f4f4f5;padding:20px 24px;font-size:12px;color:#71717a;line-height:1.6;">
+{% if hotel_name %}<div style="font-weight:bold;color:#18181b;">{{ hotel_name }}</div>{% endif %}
+{% if owner.company_name %}<div>{{ owner.company_name }}</div>{% endif %}
+{% if owner.legal_name %}<div>{{ owner.legal_name }}</div>{% endif %}
+{% if owner.inn %}<div>ИНН {{ owner.inn }}{% if owner.ogrn %}, ОГРН {{ owner.ogrn }}{% endif %}</div>{% endif %}
+{% if owner.legal_address %}<div>{{ owner.legal_address }}</div>{% endif %}
+{% if owner.phone %}<div>{{ owner.phone }}</div>{% endif %}
+{% if owner.email %}<div>{{ owner.email }}</div>{% endif %}
+</td>
+</tr>
+
+</table>
+</td></tr>
+</table>
+</body>
+</html>

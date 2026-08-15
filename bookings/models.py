@@ -24,8 +24,18 @@ class Guest(models.Model):
     first_name = models.CharField(max_length=100, verbose_name='Имя')
     last_name = models.CharField(max_length=100, verbose_name='Фамилия')
     middle_name = models.CharField(max_length=100, blank=True, null=True, verbose_name='Отчество')
-    email = models.EmailField(verbose_name='Email')
-    phone = models.CharField(max_length=20, validators=[validate_phone], verbose_name='Телефон')
+    email = models.EmailField(
+        blank=True, default='', verbose_name='Email',
+        help_text='Обязателен только для контактного гостя брони (BookingGuest.is_main) — '
+                   'см. BookingGuest.clean(). У остальных гостей может быть пустым.'
+    )
+    phone = models.CharField(
+        max_length=20, blank=True, default='', validators=[validate_phone], verbose_name='Телефон',
+        help_text='Обязателен только для контактного гостя брони (BookingGuest.is_main) — '
+                   'см. BookingGuest.clean(). У остальных гостей может быть пустым. Валидатор '
+                   'на пустое значение не срабатывает (Django пропускает валидаторы поля для '
+                   'значений из empty_values).'
+    )
     date_of_birth = models.DateField(blank=True, null=True, verbose_name='Дата рождения')
     gender = models.CharField(max_length=10, choices=GENDER_CHOICES, blank=True, null=True, verbose_name='Пол')
     citizenship = models.CharField(
@@ -239,6 +249,14 @@ class Booking(models.Model):
         help_text='Проставляется через POST /bookings/{id}/check_out/ — переводит бронь в completed'
     )
     comment = models.TextField(blank=True, null=True, verbose_name='Комментарий')
+    auto_send_guest_emails = models.BooleanField(
+        default=True, verbose_name='Автоматическая отправка писем гостю',
+        help_text='Гасит автоматические письма контактному гостю о создании/подтверждении/отмене/'
+                   'просрочке или провале оплаты брони (bookings.notifications) — не влияет на ручную '
+                   'отправку через POST /bookings/{id}/send_guest_email/, та шлёт всегда. По умолчанию '
+                   'включено везде (в т.ч. виджет/каналы продаж — они это поле не передают); при '
+                   'ручном создании брони владелец может сразу выключить.'
+    )
     guarantee_required = models.BooleanField(
         default=False, verbose_name='Гарантия требовалась при создании',
         help_text='Снимок rate_plan.guarantee_type на момент СОЗДАНИЯ брони — не пересчитывается, '
@@ -449,7 +467,14 @@ class BookingGuest(models.Model):
                    'к брони, нельзя удалить из справочника (важно для истории/отчётности МВД), '
                    'см. GuestViewSet.destroy.'
     )
-    is_main = models.BooleanField(default=False, verbose_name='Основной гость')
+    is_main = models.BooleanField(
+        default=False, verbose_name='Основной (контактный) гость',
+        help_text='Ровно один на бронь (обеспечивается BookingGuest.save() — назначение нового '
+                   'снимает флаг с предыдущего). Это же и "контактный" гость: только его email/'
+                   'телефон обязательны (см. Guest.email/phone, BookingGuest.clean()), только ему '
+                   'уходят письма о статусе брони (bookings.notifications) и он же источник '
+                   'контактов для платежа сервисного сбора (payments.services).'
+    )
     child_age = models.PositiveSmallIntegerField(
         null=True, blank=True, verbose_name='Возраст ребёнка (лет), если гость — ребёнок',
         help_text='Заполнено — цена за ночь для этого гостя считается отдельно '
@@ -474,6 +499,10 @@ class BookingGuest(models.Model):
                 raise ValidationError({'guest': _('Основной гость брони обязателен и не может быть ребёнком')})
             if self.child_age is not None:
                 raise ValidationError({'child_age': _('Основной гость брони не может быть ребёнком')})
+            if self.guest_id and (not self.guest.email or not self.guest.phone):
+                raise ValidationError(
+                    {'guest': _('У контактного гостя брони должны быть заполнены email и телефон')}
+                )
         if self.child_age is not None and self.booking_id:
             from .utils import get_max_child_age
             max_age = get_max_child_age(self.booking.unit)
@@ -485,6 +514,15 @@ class BookingGuest(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         super().save(*args, **kwargs)
+        if self.is_main:
+            # Ровно один контактный гость на бронь — назначение нового
+            # автоматически снимает флаг с предыдущего, а не требует
+            # отдельного шага/ошибки валидации от вызывающего кода. Работает
+            # одинаково для всех точек входа (add_guest, set_main_guest,
+            # виджет, ручное создание, импорт с канала продаж, admin).
+            BookingGuest.objects.filter(booking_id=self.booking_id, is_main=True).exclude(pk=self.pk).update(
+                is_main=False
+            )
 
 
 class BookingService(models.Model):

@@ -44,6 +44,19 @@ class GuestSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'document_issue_date': _('Дата выдачи документа не может быть в будущем')}
             )
+
+        # Гость уже назначен контактным (BookingGuest.is_main=True) хотя бы
+        # в одной брони — нельзя очистить ему email/телефон через обычное
+        # редактирование профиля, иначе сломается инвариант "у контактного
+        # гостя есть контакты" (см. BookingGuest.clean() — там та же
+        # проверка, но только в момент сохранения BookingGuest, а не Guest).
+        if self.instance and self.instance.booking_guests.filter(is_main=True).exists():
+            email = data.get('email', self.instance.email)
+            phone = data.get('phone', self.instance.phone)
+            if not email or not phone:
+                raise serializers.ValidationError(
+                    _('Этот гость назначен контактным в брони — нельзя очистить email/телефон')
+                )
         return data
 
 
@@ -181,6 +194,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'check_in', 'check_out', 'guests_count',
             'is_manual', 'price_adjustment_type', 'price_adjustment_value', 'total_price',
             'source', 'status', 'cancellation_reason', 'cancellation_comment', 'cancellation_requested_at', 'comment',
+            'auto_send_guest_emails',
             'requested_early_checkin', 'early_checkin_hours', 'early_checkin_fee',
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
@@ -399,6 +413,11 @@ class BookingSerializer(serializers.ModelSerializer):
             if not guests[0].get('guest_id'):
                 raise serializers.ValidationError(
                     {'guests': _('Первый гость — основной, для него обязателен guest_id')}
+                )
+            main_guest = guests[0]['guest_id']
+            if not main_guest.email or not main_guest.phone:
+                raise serializers.ValidationError(
+                    {'guests': _('У основного (контактного) гостя должны быть заполнены email и телефон')}
                 )
             children = [g['child_age'] for g in guests if g.get('child_age') is not None]
             if children:

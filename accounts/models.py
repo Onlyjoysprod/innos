@@ -69,6 +69,12 @@ class TariffPlan(models.Model):
                    'тарифе — 0 означает, что виджеты на тарифе недоступны вовсе. См. '
                    'widget.views.WidgetViewSet.perform_create.'
     )
+    max_email_templates = models.PositiveIntegerField(
+        default=1,
+        verbose_name='Максимум email-шаблонов',
+        help_text='Сколько email-шаблонов (email_templates.EmailTemplate) может завести владелец на '
+                   'этом тарифе. См. email_templates.views.EmailTemplateViewSet.perform_create.'
+    )
 
     is_trial = models.BooleanField(default=False, verbose_name='Пробный план')
     is_recommended = models.BooleanField(
@@ -175,6 +181,10 @@ class Tariff(models.Model):
     @property
     def max_widgets(self):
         return self.plan.max_widgets
+
+    @property
+    def max_email_templates(self):
+        return self.plan.max_email_templates
 
     @property
     def is_trial(self):

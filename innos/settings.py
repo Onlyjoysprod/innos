@@ -38,6 +38,12 @@ DEBUG = os.getenv('DEBUG', 'False') == 'True'
 # email, сброс пароля). На проде оба задаются реальными доменами через .env.
 BASE_URL = os.getenv('BASE_URL', 'http://localhost:8000')
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
+# Домен, на котором хостится собранный embed.js виджета (apps/widget,
+# Dockerfile.frontend/docker/spa.Caddyfile) — отдельный от BASE_URL/
+# FRONTEND_URL (те про API и admin-панель). Пусто по умолчанию — пока не
+# задан реальный домен, widget.views.WidgetViewSet.embed_code отдаёт
+# сниппет с плейсхолдером и is_placeholder_domain=True.
+WIDGET_EMBED_URL = os.getenv('WIDGET_EMBED_URL', '')
 
 ALLOWED_HOSTS = [
     host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if host.strip()
@@ -103,6 +109,7 @@ INSTALLED_APPS = [
     'widget',
     'rateplans',
     'notifications',
+    'email_templates',
 ]
 
 MIDDLEWARE = [

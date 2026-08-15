@@ -28,6 +28,7 @@ from rateplans.views import (
 )
 from notifications.views import NotificationViewSet
 from widget.views import WidgetViewSet
+from email_templates.views import EmailTemplateViewSet
 
 router = DefaultRouter()
 
@@ -80,6 +81,7 @@ router.register(r'notifications', NotificationViewSet, basename='notification')
 
 # Виджеты (владельческий CRUD — публичная часть отдельно, вне /v1/, см. ниже)
 router.register(r'widget-configs', WidgetViewSet, basename='widget-config')
+router.register(r'email-templates', EmailTemplateViewSet)
 
 # Версионированное API. Схема/докс/админка/вебхук провайдера намеренно
 # остаются вне /v1/ — это инфраструктурные пути, не часть версии бизнес-API

@@ -1,0 +1,30 @@
+{% load l10n %}Бронирование {{ booking.booking_number }} — {{ status_label }}
+
+{{ place_name }}
+Заезд: {{ booking.check_in|date:"d.m.Y" }}
+Выезд: {{ booking.check_out|date:"d.m.Y" }}
+Гостей: {{ booking.guests_count }}
+{% if booking.comment %}Комментарий: {{ booking.comment }}
+{% endif %}
+Состав гостей:
+{% for guest in guests %}{% if guest.name %}- {{ guest.name }}
+{% else %}- Ребёнок, {{ guest.child_age }} {{ guest.child_age|pluralize:"год,года,лет" }}
+{% endif %}{% endfor %}
+Оплата:
+Стоимость: {{ total_price|unlocalize }} {{ currency }}
+Оплачено: {{ paid_amount|unlocalize }} {{ currency }}
+Остаток: {{ amount_due|unlocalize }} {{ currency }}
+{% if template_block %}
+{{ template_block.title }}
+{% if template_block.content_format == 'html' %}{{ template_block.content|striptags }}
+{% else %}{{ template_block.content }}
+{% endif %}{% endif %}
+--
+{% if hotel_name %}{{ hotel_name }}
+{% endif %}{% if owner.company_name %}{{ owner.company_name }}
+{% endif %}{% if owner.legal_name %}{{ owner.legal_name }}
+{% endif %}{% if owner.inn %}ИНН {{ owner.inn }}{% if owner.ogrn %}, ОГРН {{ owner.ogrn }}{% endif %}
+{% endif %}{% if owner.legal_address %}{{ owner.legal_address }}
+{% endif %}{% if owner.phone %}{{ owner.phone }}
+{% endif %}{% if owner.email %}{{ owner.email }}
+{% endif %}

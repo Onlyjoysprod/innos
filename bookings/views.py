@@ -52,7 +52,28 @@ class GuestViewSet(viewsets.ModelViewSet):
         return Guest.objects.filter(created_by=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(created_by=resolve_owner_for_write(self.request))
+        """
+        Дедуп вместо безусловного создания (см. bookings.utils.find_matching_guest —
+        та же логика, что и у виджета/импорта с канала продаж). Найден
+        существующий гость — доп. поля запроса (документ, дата рождения и
+        т.п., если вдруг присланы) на него НЕ переносятся, чтобы не
+        перезаписать уже сохранённые данные; сериализатор просто отдаёт
+        найденный инстанс как есть. Совпадений нет — создаём нового гостя
+        обычным serializer.save() со ВСЕМИ присланными полями (не только
+        именем/фамилией/контактами).
+        """
+        from .utils import find_matching_guest
+
+        data = serializer.validated_data
+        owner = resolve_owner_for_write(self.request)
+        existing = find_matching_guest(
+            owner, data['first_name'], data['last_name'],
+            email=data.get('email', ''), phone=data.get('phone', ''),
+        )
+        if existing:
+            serializer.instance = existing
+        else:
+            serializer.save(created_by=owner)
 
     def perform_destroy(self, instance):
         try:
@@ -217,6 +238,63 @@ class BookingViewSet(viewsets.ModelViewSet):
 
         booking_guest.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        request=inline_serializer('BookingSetMainGuestRequest', {
+            'booking_guest_id': serializers.IntegerField(),
+        }),
+        responses={200: BookingGuestSerializer},
+    )
+    @action(detail=True, methods=['post'])
+    def set_main_guest(self, request, pk=None):
+        """
+        Переключить контактного гостя (is_main) на другого гостя, уже
+        добавленного в бронь (add_guest — для НОВОГО гостя, remove_guest не
+        даёт удалить основного, а способа поменять контактного среди уже
+        добавленных раньше не было). Флаг снимается с предыдущего
+        контактного гостя автоматически — см. BookingGuest.save().
+        """
+        booking = self.get_object()
+        assert_booking_editable(booking)
+        booking_guest_id = request.data.get('booking_guest_id')
+        if not booking_guest_id:
+            raise ValidationError({'detail': _('Необходимо указать booking_guest_id')})
+
+        try:
+            booking_guest = BookingGuest.objects.select_related('guest').get(booking=booking, id=booking_guest_id)
+        except BookingGuest.DoesNotExist:
+            raise ValidationError({'detail': _('Гость не найден в этом бронировании')})
+
+        if not booking_guest.guest_id:
+            raise ValidationError({'detail': _('Ребёнок без профиля не может быть контактным гостем')})
+        if not booking_guest.guest.email or not booking_guest.guest.phone:
+            raise ValidationError({
+                'detail': _('У гостя должны быть заполнены email и телефон, чтобы стать контактным')
+            })
+
+        booking_guest.is_main = True
+        booking_guest.save()
+
+        return Response(BookingGuestSerializer(booking_guest).data)
+
+    @extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
+    @action(detail=True, methods=['post'])
+    def send_guest_email(self, request, pk=None):
+        """
+        «Отправить бронь гостю» — унифицированное письмо со всем составом
+        брони уходит контактному гостю ВСЕГДА, независимо от
+        Booking.auto_send_guest_emails (тот флаг гасит только автоматическую
+        отправку по событиям, см. bookings.notifications).
+        """
+        booking = self.get_object()
+        contact = booking.booking_guests.filter(is_main=True).select_related('guest').first()
+        if not contact or not contact.guest_id or not contact.guest.email:
+            raise ValidationError({'detail': _('У брони нет контактного гостя с email')})
+
+        from .notifications import notify_guest_booking_summary
+        notify_guest_booking_summary(booking)
+
+        return Response({'status': 'sent'})
 
     @extend_schema(
         request=inline_serializer('BookingAddServiceRequest', {

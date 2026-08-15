@@ -3,8 +3,8 @@
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from bookings.models import Guest, Booking, BookingGuest
-from bookings.utils import is_available_for_dates
+from bookings.models import Booking, BookingGuest
+from bookings.utils import is_available_for_dates, find_or_create_guest
 from .models import SalesChannel, ChannelConnection, UnitChannelMapping
 from .handlers import get_handler
 
@@ -58,12 +58,9 @@ def channel_webhook(request, channel_slug, webhook_secret):
     if not is_available_for_dates(mapping.unit, result['check_in'], result['check_out']):
         return JsonResponse({'error': 'Unit not available for these dates'}, status=409)
 
-    guest = Guest.objects.create(
-        created_by=connection.user,
-        first_name=result.get('first_name', ''),
-        last_name=result.get('last_name', ''),
-        email=result.get('email', ''),
-        phone=result.get('phone', ''),
+    guest = find_or_create_guest(
+        connection.user, result.get('first_name', ''), result.get('last_name', ''),
+        email=result.get('email', ''), phone=result.get('phone', ''),
     )
     # is_manual=True — цена брони с канала не обязана совпадать ни с одним
     # из наших тарифов (RatePlan), поэтому проверка покрытия ценой здесь

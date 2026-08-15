@@ -576,9 +576,9 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
     def create(self, validated_data):
         import uuid
         from decimal import Decimal
-        from bookings.models import Guest, BookingGuest
+        from bookings.models import BookingGuest
         from bookings.notifications import notify_guest_booking_created, notify_owner_booking_created
-        from bookings.utils import calculate_price_for_period
+        from bookings.utils import calculate_price_for_period, find_or_create_guest
 
         widget = self.context['widget']
         owner = widget.user
@@ -589,23 +589,10 @@ class WidgetBookingCreateSerializer(serializers.Serializer):
         requested_early_checkin = validated_data.get('requested_early_checkin', False)
         requested_late_checkout = validated_data.get('requested_late_checkout', False)
 
-        from django.db.models import Q
-
-        guest = Guest.objects.filter(
-            created_by=owner,
-            first_name__iexact=validated_data['first_name'],
-            last_name__iexact=validated_data['last_name'],
-        ).filter(
-            Q(phone=validated_data['phone']) | Q(email__iexact=validated_data['email'])
-        ).first()
-        if guest is None:
-            guest = Guest.objects.create(
-                created_by=owner,
-                first_name=validated_data['first_name'],
-                last_name=validated_data['last_name'],
-                email=validated_data['email'],
-                phone=validated_data['phone'],
-            )
+        guest = find_or_create_guest(
+            owner, validated_data['first_name'], validated_data['last_name'],
+            email=validated_data['email'], phone=validated_data['phone'],
+        )
         total_price = calculate_price_for_period(
             rate_plan, unit, validated_data['check_in'], validated_data['check_out'],
             adults_count=adults_count or 1, child_ages=children,
