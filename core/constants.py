@@ -72,6 +72,15 @@ BOOKING_PAYMENT_TYPE_CHOICES = [
     ('full', 'Полная оплата'),
 ]
 
+# Общий выключатель автовозврата сервисного сбора при отмене брони. False —
+# автовозврат отключён полностью, независимо от значений
+# SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN и
+# SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT ниже (обе проверки
+# пропускаются целиком, см. bookings.services.get_cancellation_preview) —
+# владелец в этом случае всегда инициирует возврат сам через
+# POST /payments/{id}/refund/, без письма в поддержку.
+SERVICE_FEE_AUTO_REFUND_ENABLED = False
+
 # Сервисный сбор (Payment.payment_type=service_fee) — единственный вид
 # платежа, который платформа принимает через собственный эквайринг. Если
 # бронь отменяется больше чем за столько дней до заезда — сбор возвращается
@@ -79,7 +88,8 @@ BOOKING_PAYMENT_TYPE_CHOICES = [
 # происходит позже — автоматический возврат не запускается (слишком высок
 # риск конфликтов вокруг уже близкого заезда) и владелец при необходимости
 # сам инициирует возврат через POST /payments/{id}/refund/ — без письма в
-# поддержку (см. bookings.services.cancel_booking).
+# поддержку (см. bookings.services.cancel_booking). Применяется только пока
+# SERVICE_FEE_AUTO_REFUND_ENABLED=True.
 SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN = 14
 
 # Вторая часть того же условия, но не сужающая, а РАСШИРЯЮЩАЯ окно

@@ -1302,6 +1302,7 @@ class BookingGuaranteeNoticeSnapshotTests(APITestCase):
         self.assertEqual(resp.data['guarantee_notice'], {'required': True, 'amount': '150.00'})
 
 
+@patch('core.constants.SERVICE_FEE_AUTO_REFUND_ENABLED', True)
 class BookingCancellationRefundTests(APITestCase):
     """
     Отмена брони: разделение денег «через сервис» / «напрямую владельцу».
@@ -1489,9 +1490,12 @@ class BookingCancellationRefundTests(APITestCase):
         self.assertEqual(float(get_resp.data['owner_settlement_amount_at_cancellation']), 700.0)
 
 
+@patch('core.constants.SERVICE_FEE_AUTO_REFUND_ENABLED', True)
 class ServiceFeeRefundWindowTests(APITestCase):
     """
-    Автовозврат сервисного сбора при отмене:
+    Автовозврат сервисного сбора при отмене (при SERVICE_FEE_AUTO_REFUND_ENABLED=True,
+    см. отдельно ServiceFeeAutoRefundDisabledTests для случая, когда он выключен
+    целиком — как сейчас настроено по умолчанию):
     - если с оплаты сбора прошло МЕНЬШЕ SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT
       суток ("период на подумать") — возврат сразу, независимо от дистанции
       до заезда;
@@ -1573,6 +1577,54 @@ class ServiceFeeRefundWindowTests(APITestCase):
         payment = Payment.objects.get(booking=booking, payment_type='service_fee')
         self.assertEqual(payment.status, 'refunded')
         self.assertEqual(len(mail.outbox), 1)  # только письмо гостю про отмену, поддержка не при чём
+
+
+class ServiceFeeAutoRefundDisabledTests(APITestCase):
+    """SERVICE_FEE_AUTO_REFUND_ENABLED=False (текущее значение по умолчанию) —
+    автовозврат сервисного сбора не запускается никогда при отмене, даже если
+    выполнены оба условия, которые при включённом флаге дали бы автовозврат
+    (заезд далеко + платёж только что оплачен), см. ServiceFeeRefundWindowTests."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.user = create_active_user('refund_disabled_user', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.provider, _ = PaymentProvider.objects.get_or_create(
+            slug='__test_refund_disabled_provider__',
+            defaults=dict(name='Refund Disabled Provider', config={}, is_active=True, is_default=True,
+                          commission_percent=0, commission_fixed=0, handler_class='payments.handlers.TestPaymentHandler')
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+
+    def test_far_from_checkin_and_fresh_payment_still_no_auto_refund(self):
+        check_in = date.today() + timedelta(days=30)
+        check_out = check_in + timedelta(days=4)
+        rate_plan = make_rate_plan_with_price(
+            self.user, self.unit, check_in, check_out, Decimal('3750'),
+            cancellation_penalty_type='fixed', cancellation_penalty_amount=0,
+        )
+        guest = Guest.objects.create(
+            created_by=self.user, first_name='A', last_name='B', email='g@test.local', phone='+79990000000'
+        )
+        booking = Booking.objects.create(
+            unit=self.unit, rate_plan=rate_plan, check_in=check_in, check_out=check_out,
+            guests_count=1, is_manual=False, status='confirmed',
+        )
+        BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
+        payment = Payment.objects.create(
+            user=self.user, booking=booking, provider=self.provider, amount=Decimal('5000'),
+            payment_type='service_fee', status='paid', customer_email='g@test.local',
+            paid_at=timezone.now(),
+        )
+
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/cancel/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertFalse(resp.data['service_fee_refund_auto'])
+        self.assertEqual(resp.data['refunded_payment_ids'], [])
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')  # не тронут — владелец инициирует возврат сам
 
 
 class ChannelBookingRestrictionsTests(APITestCase):

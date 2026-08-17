@@ -44,7 +44,9 @@ def get_cancellation_preview(booking) -> dict:
     - refund_via_platform — сколько будет возвращено через эквайринг = весь
       оплаченный сервисный сбор целиком (сама сумма, а не гарантия, что
       возврат реально запустится — см. service_fee_refund_auto)
-    - service_fee_refund_auto — True в двух случаях:
+    - service_fee_refund_auto — если SERVICE_FEE_AUTO_REFUND_ENABLED=False,
+      всегда False (обе проверки ниже целиком пропускаются). Иначе — True в
+      двух случаях:
       1) с момента оплаты последнего service_fee-платежа прошло МЕНЬШЕ
          SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT суток — "период на
          подумать": возврат сразу, дистанция до заезда не проверяется
@@ -61,7 +63,8 @@ def get_cancellation_preview(booking) -> dict:
     """
     from django.utils import timezone
     from core.constants import (
-        SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN, SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT,
+        SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN, SERVICE_FEE_AUTO_REFUND_ENABLED,
+        SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT,
     )
     from core.tz import local_today
     from .utils import calculate_cancellation_penalty
@@ -92,7 +95,9 @@ def get_cancellation_preview(booking) -> dict:
     days_since_last_payment = (
         (timezone.now() - last_service_fee_paid_at).days if last_service_fee_paid_at else None
     )
-    if days_since_last_payment is not None and days_since_last_payment < SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT:
+    if not SERVICE_FEE_AUTO_REFUND_ENABLED:
+        service_fee_refund_auto = False
+    elif days_since_last_payment is not None and days_since_last_payment < SERVICE_FEE_AUTO_REFUND_MIN_DAYS_SINCE_PAYMENT:
         service_fee_refund_auto = True
     else:
         service_fee_refund_auto = days_until_checkin > SERVICE_FEE_AUTO_REFUND_DAYS_BEFORE_CHECKIN
