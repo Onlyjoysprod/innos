@@ -31,7 +31,7 @@ def make_test_image(name='test.png', fmt='PNG', size=(2, 2)):
 
 PLAN_FIELDS = {
     'max_hotels', 'max_units', 'max_services', 'max_managers', 'max_sales_channels', 'max_widgets',
-    'max_email_templates', 'is_trial',
+    'max_email_templates', 'max_rate_plans', 'is_trial',
 }
 
 

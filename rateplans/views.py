@@ -44,7 +44,25 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         return RatePlan.objects.filter(owner=user.effective_owner)
 
     def perform_create(self, serializer):
-        serializer.save(owner=resolve_owner_for_write(self.request))
+        """Лимит тарифных планов — по тарифу владельца, та же схема, что и max_widgets."""
+        owner = resolve_owner_for_write(self.request)
+        self._check_rate_plan_limit(owner)
+        serializer.save(owner=owner)
+
+    def _check_rate_plan_limit(self, owner):
+        tariff = owner.tariff
+        if not tariff:
+            raise ValidationError({
+                'detail': _('У вас нет активного тарифа. Обратитесь к администратору.')
+            })
+
+        rate_plan_count = RatePlan.objects.filter(owner=owner).count()
+        if rate_plan_count >= tariff.max_rate_plans:
+            raise ValidationError({
+                'detail': _(
+                    'Вы достигли лимита тарифных планов по вашему тарифу "%(name)s". Максимум: %(max)s.'
+                ) % {'name': tariff.name, 'max': tariff.max_rate_plans}
+            })
 
     def perform_destroy(self, instance):
         try:
@@ -282,6 +300,7 @@ class RatePlanViewSet(viewsets.ModelViewSet):
         «(копия)», можно переопределить через body {"name": "..."}.
         """
         rate_plan = self.get_object()
+        self._check_rate_plan_limit(rate_plan.owner)
         exclude = {'id', 'owner', 'created_at', 'updated_at'}
         data = {
             f.name: getattr(rate_plan, f.name)

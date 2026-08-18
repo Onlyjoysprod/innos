@@ -151,7 +151,7 @@ class TariffPlanSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'description', 'max_hotels', 'max_units', 'max_services',
             'max_managers', 'max_sales_channels', 'max_widgets', 'max_email_templates',
-            'is_trial', 'is_recommended',
+            'max_rate_plans', 'is_trial', 'is_recommended',
         ]
 
 

@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.testing_utils import make_trial_tariff, create_active_user
+from accounts.testing_utils import make_trial_tariff, create_active_user, make_tariff
 from hotels.models import Hotel
 from units.models import Unit
 from .models import (
@@ -1239,3 +1239,33 @@ class RatePlanDuplicateTests(APITestCase):
         resp = self.client.post(f'/api/v1/rate-plans/{self.plan.id}/duplicate/', {'name': 'Особый тариф'})
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertEqual(resp.data['name'], 'Особый тариф')
+
+
+class RatePlanTariffLimitTests(APITestCase):
+    """Лимит тарифных планов — по тарифу владельца, как max_hotels/max_widgets."""
+
+    def test_limit_allows_up_to_max_then_rejects(self):
+        tariff = make_tariff('__rate_plan_limit_test__', max_rate_plans=1)
+        owner = create_active_user('rate_plan_limit_owner', tariff=tariff)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+
+        r1 = self.client.post('/api/v1/rate-plans/', data={'name': 'Тариф A', 'price_mode': 'manual'})
+        self.assertEqual(r1.status_code, 201, r1.data)
+
+        r2 = self.client.post('/api/v1/rate-plans/', data={'name': 'Тариф B', 'price_mode': 'manual'})
+        self.assertEqual(r2.status_code, 400, r2.data)
+
+    def test_duplicate_also_respects_limit(self):
+        tariff = make_tariff('__rate_plan_limit_dup_test__', max_rate_plans=1)
+        owner = create_active_user('rate_plan_limit_dup_owner', tariff=tariff)
+        plan = RatePlan.objects.create(owner=owner, name='Стандартный', price_mode='manual')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+
+        resp = self.client.post(f'/api/v1/rate-plans/{plan.id}/duplicate/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_trial_tariff_allows_rate_plans_by_default(self):
+        owner = create_active_user('rate_plan_limit_trial', tariff=make_trial_tariff())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+        resp = self.client.post('/api/v1/rate-plans/', data={'name': 'Trial Plan', 'price_mode': 'manual'})
+        self.assertEqual(resp.status_code, 201, resp.data)

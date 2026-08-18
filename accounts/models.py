@@ -75,6 +75,13 @@ class TariffPlan(models.Model):
         help_text='Сколько email-шаблонов (email_templates.EmailTemplate) может завести владелец на '
                    'этом тарифе. См. email_templates.views.EmailTemplateViewSet.perform_create.'
     )
+    max_rate_plans = models.PositiveIntegerField(
+        default=10,
+        verbose_name='Максимум тарифных планов',
+        help_text='Сколько тарифных планов (rateplans.RatePlan) может завести владелец на этом '
+                   'тарифе — 0 означает, что создание тарифных планов недоступно вовсе. См. '
+                   'rateplans.views.RatePlanViewSet.perform_create.'
+    )
 
     is_trial = models.BooleanField(default=False, verbose_name='Пробный план')
     is_recommended = models.BooleanField(
@@ -185,6 +192,10 @@ class Tariff(models.Model):
     @property
     def max_email_templates(self):
         return self.plan.max_email_templates
+
+    @property
+    def max_rate_plans(self):
+        return self.plan.max_rate_plans
 
     @property
     def is_trial(self):
