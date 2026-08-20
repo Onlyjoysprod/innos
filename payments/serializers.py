@@ -1,5 +1,7 @@
 # payments/serializers.py
 
+from decimal import Decimal
+
 from rest_framework import serializers
 from django.utils.translation import gettext_lazy as _
 from core.constants import DEFAULT_CURRENCY, MIN_BALANCE_TOPUP_AMOUNT
@@ -155,3 +157,13 @@ class PaymentCreateSerializer(serializers.ModelSerializer):
         payment.save()
 
         return payment
+
+
+class PaymentRefundSerializer(serializers.Serializer):
+    """Тело запроса для PaymentViewSet.refund — только для payment_type='manual', см. Payment.process_refund."""
+    amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, min_value=Decimal('0.01'),
+        help_text='Сумма частичного возврата. Если не указана — возвращается весь остаток '
+                   '(amount - refunded_amount). Применимо только к payment_type=manual — '
+                   'service_fee возвращается только целиком.'
+    )

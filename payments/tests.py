@@ -523,6 +523,78 @@ class RefundTests(APITestCase):
         self.assertEqual(float(resp.data['refunded_amount']), 1000.0)
         self.assertIsNotNone(resp.data['refunded_at'])
 
+    def test_owner_can_partially_refund_manual_payment(self):
+        """Частичный возврат — статус остаётся paid, пока refunded_amount не покрыл amount целиком."""
+        payment = self._payment(payment_type='manual', provider=None, amount=1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '400'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'paid')
+        self.assertEqual(float(resp.data['refunded_amount']), 400.0)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.refunded_amount, Decimal('400'))
+
+    def test_owner_can_repeat_partial_refund_of_manual_payment(self):
+        """Повторный частичный возврат донабирает остаток; при полном покрытии статус переходит в refunded."""
+        payment = self._payment(payment_type='manual', provider=None, amount=1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '400'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '600'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+        self.assertEqual(float(resp.data['refunded_amount']), 1000.0)
+
+    def test_manual_refund_without_amount_returns_full_remainder(self):
+        """amount не передан — возвращается весь ещё не возвращённый остаток, как и раньше."""
+        payment = self._payment(payment_type='manual', provider=None, amount=1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '300'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+        self.assertEqual(float(resp.data['refunded_amount']), 1000.0)
+
+    def test_manual_refund_amount_cannot_exceed_remaining(self):
+        payment = self._payment(payment_type='manual', provider=None, amount=1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '400'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '601'})
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.refunded_amount, Decimal('400'))
+
+    def test_manual_refund_amount_must_be_positive(self):
+        payment = self._payment(payment_type='manual', provider=None, amount=1000)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '0'})
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_service_fee_refund_ignores_partial_amount(self):
+        """service_fee — частичный возврат не поддерживается, amount из тела игнорируется, возврат всегда полный."""
+        payment = self._payment(amount=1000)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=auth_header(self.superuser), HTTP_X_ACT_AS_USER=str(self.owner.id)
+        )
+
+        resp = self.client.post(f'/api/v1/payments/{payment.id}/refund/', {'amount': '100'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['status'], 'refunded')
+        self.assertEqual(float(resp.data['refunded_amount']), 1000.0)
+
     def test_cannot_refund_unpaid_payment(self):
         payment = self._payment(status='pending')
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))

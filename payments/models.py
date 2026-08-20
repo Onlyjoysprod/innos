@@ -433,40 +433,47 @@ class Payment(models.Model):
                 data={'payment_id': self.id},
             )
 
-    def process_refund(self):
+    def process_refund(self, amount=None):
         """
         Возвращает деньги гостю. Для payment_type=manual (оплата проживания
         напрямую владельцу, мимо платформы — например, если платёж завели по
         ошибке) — никакого эквайринга нет, поэтому просто синхронно
-        помечаем как возвращённый, без похода к провайдеру; статус сразу
-        'refunded', без промежуточного refund_pending (реального внешнего
-        шага, который мог бы не завершиться мгновенно, тут не существует).
-        `Booking.get_paid_amount()` после этого сам пересчитается корректно —
-        она фильтрует payment_type='manual' по status='paid', а возвращённый
-        платёж туда уже не попадает.
+        помечаем как возвращённый, без похода к провайдеру.
 
-        Для payment_type=service_fee — возврат через провайдера, у которого
-        была принята оплата (единственный вид платежа, который вообще
-        проходит через наш эквайринг). Деньги гостя не проходят через баланс
+        amount не обязателен — по умолчанию весь ещё не возвращённый остаток
+        (amount - refunded_amount). Можно передать любую сумму до остатка
+        включительно — частичный возврат (тот же паттерн, что и
+        bookings.services.record_manual_refund, только для одного платежа, а
+        не распределённый по всем manual-платежам брони). Статус переключается
+        в 'refunded', только когда refunded_amount в итоге покрыл amount
+        целиком — до этого остаётся 'paid', повторный вызов донабирает
+        остаток. `Booking.get_paid_amount()`/`get_manual_paid_amount()` после
+        этого сами пересчитаются корректно — они вычитают refunded_amount.
+
+        Для payment_type=service_fee — amount игнорируется, возврат всегда
+        на полную сумму через провайдера, у которого была принята оплата
+        (единственный вид платежа, который вообще проходит через наш
+        эквайринг) — частичный возврат провайдеру не поддерживаем
+        (осознанное решение). Деньги гостя не проходят через баланс
         платформы, поэтому Transaction здесь не создаётся.
 
-        Возврат всегда на полную сумму платежа: штраф за отмену брони
-        (bookings.utils.calculate_cancellation_penalty) — это про деньги
-        владельца за проживание, к сервисному сбору отношения не имеет
-        (см. bookings.services.get_cancellation_preview) и здесь больше не
+        Штраф за отмену брони (bookings.utils.calculate_cancellation_penalty) —
+        это про деньги владельца за проживание, к сервисному сбору отношения
+        не имеет (см. bookings.services.get_cancellation_preview) и здесь не
         учитывается. Комиссия эквайринга (PaymentProvider.commission_percent/
         commission_fixed) тоже временно не учитывается — бизнес-решение,
         формула оставлена ниже закомментированной для быстрого включения
         обратно, если понадобится.
 
-        Статус сразу после инициации — refund_pending (сохраняется в БД до
-        обращения к провайдеру, а не только в памяти — реальный провайдер
-        может отвечать не мгновенно). Переход в refunded происходит, только
-        если handler.refund_payment() вернул success=True; иначе платёж
-        остаётся в refund_pending — для реального провайдера это значит
-        "возврат запрошен, ждём подтверждения" (пока обрабатывается только
-        синхронно, без вебхука — TestPaymentHandler всегда успешен, поэтому
-        промежуточное состояние в тестовом режиме практически не наблюдаемо).
+        Статус сразу после инициации (service_fee) — refund_pending
+        (сохраняется в БД до обращения к провайдеру, а не только в памяти —
+        реальный провайдер может отвечать не мгновенно). Переход в refunded
+        происходит, только если handler.refund_payment() вернул success=True;
+        иначе платёж остаётся в refund_pending — для реального провайдера это
+        значит "возврат запрошен, ждём подтверждения" (пока обрабатывается
+        только синхронно, без вебхука — TestPaymentHandler всегда успешен,
+        поэтому промежуточное состояние в тестовом режиме практически не
+        наблюдаемо).
 
         Повторный вызов на платеже, уже находящемся в refund_pending (сеть
         подвела в прошлый раз, провайдер явно отказал и т.п.), — штатный
@@ -480,15 +487,26 @@ class Payment(models.Model):
         платеже (см. PaymentViewSet.refund) — штатный retry.
         """
         from decimal import Decimal
+        from django.utils.translation import gettext_lazy as _
+        from rest_framework.exceptions import ValidationError
         from .handlers import get_handler
 
         if self.payment_type == 'manual':
-            self.refunded_amount = self.amount
+            remaining = self.amount - self.refunded_amount
+            if amount is None:
+                amount = remaining
+            elif amount > remaining:
+                raise ValidationError({
+                    'detail': _('Сумма превышает остаток к возврату по этому платежу (%(amount)s)')
+                    % {'amount': remaining}
+                })
+            self.refunded_amount += amount
             self.refunded_at = timezone.now()
             self.refund_penalty_amount = Decimal('0')
             self.refund_provider_fee_amount = Decimal('0')
-            self.refund_amount = self.amount
-            self.status = 'refunded'
+            self.refund_amount = self.refunded_amount
+            if self.refunded_amount >= self.amount:
+                self.status = 'refunded'
             self.save()
             return
 

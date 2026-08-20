@@ -15,7 +15,7 @@ from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from core.permissions import IsAccountOwner, get_effective_owner
 from .models import Payment, PaymentProvider
-from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer
+from .serializers import PaymentSerializer, PaymentCreateSerializer, PaymentProviderSerializer, PaymentRefundSerializer
 from .filters_api import PaymentFilter
 
 # Гость мог в этот самый момент находиться на реальной странице оплаты
@@ -174,7 +174,7 @@ class PaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
             payment.save()
         return Response(PaymentSerializer(payment).data)
 
-    @extend_schema(request=None, responses={200: PaymentSerializer})
+    @extend_schema(request=PaymentRefundSerializer, responses={200: PaymentSerializer})
     @action(detail=True, methods=['post'])
     def refund(self, request, pk=None):
         """
@@ -182,13 +182,19 @@ class PaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
         владельцу — например, платёж завели по ошибке) — свободно доступно
         владельцу, это просто бухгалтерская пометка, без реального возврата
         денег через провайдера (владелец и получал их не через платформу).
+        Поддерживает частичный возврат — необязательный amount в теле
+        (по умолчанию весь остаток, amount - refunded_amount), см.
+        Payment.process_refund(). Повторный вызов на частично возвращённом
+        платеже — штатный способ донабрать остаток.
 
         Для service_fee — НЕДОСТУПНО владельцу вообще: это деньги, которые
         платформа сама приняла через свой эквайринг, реальный возврат —
         только на стороне платформы (суперпользователь/поддержка), у
         владельца нет права им управлять. Владельцу для этого случая — см.
         POST /payments/{id}/request_refund/ (заявка в поддержку, доступна
-        только для уже отменённой брони).
+        только для уже отменённой брони). amount из тела для service_fee
+        игнорируется — провайдеру возвращаем всегда целиком (осознанное
+        решение, частичный возврат через эквайринг не поддерживаем).
 
         Возврат оплаты подписки/баланса семантически сложнее (нужно ли
         отзывать уже выданные дни доступа?) и не входил в исходный запрос,
@@ -210,12 +216,16 @@ class PaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
                     _('Возврат сервисного сбора выполняет платформа, владельцу недоступно напрямую. '
                       'Оставьте заявку через POST /payments/{id}/request_refund/.')
                 )
-        elif payment.payment_type != 'manual':
+            payment.process_refund()
+        elif payment.payment_type == 'manual':
+            serializer = PaymentRefundSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            payment.process_refund(amount=serializer.validated_data.get('amount'))
+        else:
             raise ValidationError({
                 'detail': _('Возврат пока поддерживается только для сервисного сбора и оплаты проживания напрямую')
             })
 
-        payment.process_refund()
         return Response(PaymentSerializer(payment).data)
 
     @extend_schema(request=None, responses={200: PaymentSerializer})
