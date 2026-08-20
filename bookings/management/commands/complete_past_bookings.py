@@ -26,6 +26,17 @@ class Command(BaseCommand):
     отсекает кандидатов (с суточным запасом на случай, если по UTC ещё
     вчера, а в часовом поясе объекта уже сегодня), точное решение — по
     каждой брони отдельно.
+
+    Брони с остатком к оплате (Booking.get_amount_due() > 0) пропускаются —
+    не завершаем автоматически то, что гость не до конца оплатил, владелец
+    должен решить сам (дособрать оплату/договориться/отменить вручную).
+
+    Заодно проставляет фактическое заселение/выселение (actual_check_in_at/
+    actual_check_out_at), как и ручной POST /bookings/{id}/check_out/ — если
+    владелец не отметил заселение сам (забыл на ресепшене), задним числом
+    проставляется и оно, тем же таймштампом, что и выселение: раз бронь
+    дожила до отъезда, заселение фактически было, штамп лишь фиксирует это
+    постфактум.
     """
     help = 'Переводит брони с прошедшей датой выезда в статус completed'
 
@@ -35,9 +46,18 @@ class Command(BaseCommand):
             status='confirmed', check_out__lte=utc_upper_bound
         ).select_related('unit', 'unit__hotel', 'unit__hotel__user', 'unit__owner')
 
-        completed_ids = [
-            booking.id for booking in candidates
+        now = timezone.now()
+        to_complete = [
+            booking for booking in candidates
             if booking.check_out <= local_today(booking.unit.get_effective('timezone'))
+            and booking.get_amount_due() <= 0
         ]
-        updated = Booking.objects.filter(id__in=completed_ids).update(status='completed')
-        self.stdout.write(self.style.SUCCESS(f'Завершено броней: {updated}'))
+        for booking in to_complete:
+            booking.status = 'completed'
+            if not booking.actual_check_in_at:
+                booking.actual_check_in_at = now
+            booking.actual_check_out_at = now
+        Booking.objects.bulk_update(
+            to_complete, ['status', 'actual_check_in_at', 'actual_check_out_at']
+        )
+        self.stdout.write(self.style.SUCCESS(f'Завершено броней: {len(to_complete)}'))

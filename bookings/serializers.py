@@ -199,7 +199,8 @@ class BookingSerializer(serializers.ModelSerializer):
             'requested_late_checkout', 'late_checkout_hours', 'late_checkout_fee',
             'actual_check_in_at', 'actual_check_out_at',
             'paid_amount', 'amount_due', 'overpaid_amount', 'manual_refunded_amount',
-            'service_fee_paid_amount', 'owner_settlement_amount_at_cancellation', 'currency', 'guarantee_notice', 'widget',
+            'service_fee_paid_amount', 'owner_settlement_amount_at_cancellation',
+            'manual_refund_amount_at_cancellation', 'currency', 'guarantee_notice', 'widget',
             'channel_connection', 'channel_name',
             'booking_guests', 'booking_services',
             'main_guest', 'guest_registration_status', 'guests_need_reconciliation',
@@ -207,7 +208,8 @@ class BookingSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id', 'booking_number', 'source', 'cancellation_reason', 'cancellation_comment',
-            'cancellation_requested_at', 'owner_settlement_amount_at_cancellation', 'main_guest',
+            'cancellation_requested_at', 'owner_settlement_amount_at_cancellation',
+            'manual_refund_amount_at_cancellation', 'main_guest',
             'guest_registration_status', 'guests_need_reconciliation', 'widget', 'channel_connection', 'channel_name',
             'created_at', 'updated_at'
         ]
@@ -860,4 +862,11 @@ class RecordManualRefundSerializer(serializers.Serializer):
         help_text='Сумма возврата гостю. Если не указана — расчёт по правилам аннуляции тарифа '
                    '(как в cancellation_preview.owner_settlement_amount). 0 — ничего не возвращать, '
                    'вся полученная сумма — простить штраф полностью, любое значение между.'
+    )
+    at_cancellation = serializers.BooleanField(
+        required=False, default=False,
+        help_text='Возврат оформляется именно в рамках аннуляции брони — снэпшотит amount в '
+                   'Booking.manual_refund_amount_at_cancellation. Не передавайте для возврата вне отмены '
+                   '(например отдельная кнопка «оформить возврат» на странице брони) — снэпшот аннуляции '
+                   'останется нетронутым.'
     )

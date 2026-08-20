@@ -894,6 +894,12 @@ class BookingViewSet(viewsets.ModelViewSet):
         (ничего не возвращать) или любую сумму вплоть до всей полученной —
         см. bookings.services.record_manual_refund.
 
+        Один и тот же эндпоинт используется и шагом возврата при отмене
+        брони, и отдельной кнопкой «оформить возврат» на странице брони вне
+        отмены — at_cancellation различает их: True снэпшотит amount в
+        manual_refund_amount_at_cancellation (только для возврата в рамках
+        аннуляции), False (по умолчанию) это поле не трогает.
+
         source=channel — недоступно (см. assert_booking_editable): деньги
         владелец гостю напрямую не возвращает, это дело канала продаж.
         """
@@ -903,6 +909,10 @@ class BookingViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         from .services import record_manual_refund
-        record_manual_refund(booking, amount=serializer.validated_data.get('amount'))
+        record_manual_refund(
+            booking,
+            amount=serializer.validated_data.get('amount'),
+            at_cancellation=serializer.validated_data.get('at_cancellation', False),
+        )
         booking.refresh_from_db()
         return Response(BookingSerializer(booking, context={'request': request}).data)

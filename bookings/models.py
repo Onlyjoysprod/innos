@@ -239,6 +239,17 @@ class Booking(models.Model):
                    'возвращённое (см. record_manual_refund) — это может отличаться, владелец не обязан '
                    'следовать этой сумме буквально.'
     )
+    manual_refund_amount_at_cancellation = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name='Возвращено гостю в рамках аннуляции (снэпшот)',
+        help_text='Снэпшот суммы amount, переданной в record_manual_refund(at_cancellation=True) — '
+                   'сколько владелец ФАКТИЧЕСКИ отметил как возвращённое именно в рамках отмены брони. '
+                   'Заполняется только явным флагом at_cancellation при вызове POST /bookings/{id}/'
+                   'record_manual_refund/ и не пересчитывается позже. Не путать с manual_refunded_amount — '
+                   'та агрегация суммирует Payment.refunded_amount по ВСЕМ manual-платежам брони, включая '
+                   'возвраты, отмеченные отдельной кнопкой на странице брони вне отмены (не имеющие '
+                   'отношения к аннуляции), поэтому не годится для отображения "возвращено при отмене".'
+    )
     actual_check_in_at = models.DateTimeField(
         null=True, blank=True, verbose_name='Фактическое время заезда',
         help_text='Проставляется через POST /bookings/{id}/check_in/ — отметка ресепшена, '

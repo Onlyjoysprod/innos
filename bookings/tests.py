@@ -1891,6 +1891,50 @@ class RecordManualRefundTests(APITestCase):
         self.assertEqual(float(rest.data['manual_refunded_amount']), 1000.0)
         self.assertEqual(float(rest.data['paid_amount']), 0.0)
 
+    def test_at_cancellation_flag_snapshots_amount(self):
+        booking = self._booking_with_manual_payment(penalty_amount=300)
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/',
+            data={'amount': '700', 'at_cancellation': True}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refund_amount_at_cancellation']), 700.0)
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.manual_refund_amount_at_cancellation, Decimal('700'))
+
+    def test_without_at_cancellation_flag_snapshot_not_touched(self):
+        """Возврат через отдельную кнопку на странице брони (без флага) — снэпшот аннуляции
+        не заполняется, даже когда общая агрегация manual_refunded_amount меняется."""
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        resp = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '400'}, format='json'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(float(resp.data['manual_refunded_amount']), 400.0)
+        self.assertIsNone(resp.data['manual_refund_amount_at_cancellation'])
+
+        booking.refresh_from_db()
+        self.assertIsNone(booking.manual_refund_amount_at_cancellation)
+
+    def test_later_plain_refund_does_not_overwrite_cancellation_snapshot(self):
+        """Снэпшот аннуляции зафиксирован — последующий обычный возврат (без флага, например
+        через кнопку на странице брони) не должен его перезаписывать/затирать."""
+        booking = self._booking_with_manual_payment(penalty_amount=0)
+        first = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/',
+            data={'amount': '600', 'at_cancellation': True}, format='json'
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(float(first.data['manual_refund_amount_at_cancellation']), 600.0)
+
+        second = self.client.post(
+            f'/api/v1/bookings/{booking.id}/record_manual_refund/', data={'amount': '400'}, format='json'
+        )
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertEqual(float(second.data['manual_refunded_amount']), 1000.0)
+        self.assertEqual(float(second.data['manual_refund_amount_at_cancellation']), 600.0)  # не тронут
+
 
 class BookingTotalPriceEditGuardTests(APITestCase):
     """
@@ -2115,11 +2159,18 @@ class CompletePastBookingsCommandTests(APITestCase):
         self.hotel = Hotel.objects.create(user=self.user, name='H', address='A', city='C', country='C')
         self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
 
-    def _booking(self, check_out, status):
-        return Booking.objects.create(
+    def _booking(self, check_out, status, paid=True, actual_check_in_at=None):
+        booking = Booking.objects.create(
             unit=self.unit, check_in=check_out - timedelta(days=2), check_out=check_out,
             guests_count=1, is_manual=True, total_price=1000, status=status,
+            actual_check_in_at=actual_check_in_at,
         )
+        if paid:
+            Payment.objects.create(
+                user=self.user, booking=booking, amount=1000, payment_type='manual',
+                status='paid', customer_email='guest@test.local',
+            )
+        return booking
 
     def test_confirmed_past_booking_completed(self):
         today = timezone.now().date()
@@ -2135,6 +2186,41 @@ class CompletePastBookingsCommandTests(APITestCase):
         self.assertEqual(past.status, 'completed')
         self.assertEqual(future.status, 'confirmed')
         self.assertEqual(pending_past.status, 'pending')  # pending не трогаем
+
+    def test_past_booking_with_outstanding_balance_not_completed(self):
+        """Остаток к оплате блокирует автозавершение — владелец должен разобраться сам."""
+        today = timezone.now().date()
+        unpaid = self._booking(today - timedelta(days=1), 'confirmed', paid=False)
+
+        call_command('complete_past_bookings')
+
+        unpaid.refresh_from_db()
+        self.assertEqual(unpaid.status, 'confirmed')
+
+    def test_completion_backfills_check_in_when_missing(self):
+        """Если владелец не отметил заселение — автозавершение проставляет и заселение, и выселение."""
+        today = timezone.now().date()
+        past = self._booking(today - timedelta(days=1), 'confirmed', actual_check_in_at=None)
+
+        call_command('complete_past_bookings')
+
+        past.refresh_from_db()
+        self.assertEqual(past.status, 'completed')
+        self.assertIsNotNone(past.actual_check_in_at)
+        self.assertIsNotNone(past.actual_check_out_at)
+
+    def test_completion_preserves_existing_check_in(self):
+        """Если заселение уже было отмечено вручную — эта отметка не перезаписывается, довыставляется только выселение."""
+        today = timezone.now().date()
+        checked_in_at = timezone.now() - timedelta(days=1, hours=2)
+        past = self._booking(today - timedelta(days=1), 'confirmed', actual_check_in_at=checked_in_at)
+
+        call_command('complete_past_bookings')
+
+        past.refresh_from_db()
+        self.assertEqual(past.status, 'completed')
+        self.assertEqual(past.actual_check_in_at, checked_in_at)
+        self.assertIsNotNone(past.actual_check_out_at)
 
 
 class BookingExportCsvTests(APITestCase):

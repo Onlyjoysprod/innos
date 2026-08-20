@@ -345,7 +345,7 @@ def _refund_service_fee_payments(booking):
     return payments
 
 
-def record_manual_refund(booking, amount=None):
+def record_manual_refund(booking, amount=None, at_cancellation=False):
     """
     Фиксирует возврат гостю по деньгам, полученным владельцем НАПРЯМУЮ
     (payment_type=manual, включая депозит по guarantee_notice) — только
@@ -367,7 +367,9 @@ def record_manual_refund(booking, amount=None):
 
     Не привязано к статусу canceled — применимо и к брони, которая ещё не
     отменена (например, гостю вернули часть денег из-за уменьшения цены
-    при редактировании, см. Booking.get_overpaid_amount).
+    при редактировании, см. Booking.get_overpaid_amount, — тот же эндпоинт
+    используется фронтом и для отдельной кнопки «оформить возврат» на
+    странице брони вне отмены).
 
     На каждом затронутом платеже проставляется refunded_at (когда именно
     зафиксирован возврат — для истории по датам, без отдельной
@@ -376,6 +378,18 @@ def record_manual_refund(booking, amount=None):
     (как и при возврате через POST /payments/{id}/refund/, см.
     Payment.process_refund) — для единообразия. Частичный возврат статус
     не трогает, остаётся 'paid'.
+
+    at_cancellation=True — вызывающий код явно утверждает, что это возврат
+    именно в рамках аннуляции брони (см. cancel_booking) — тогда amount
+    дополнительно снэпшотится в booking.manual_refund_amount_at_cancellation,
+    по тому же принципу, что и owner_settlement_amount_at_cancellation (не
+    пересчитывается позже). При at_cancellation=False (по умолчанию — вызов
+    из отдельной кнопки «оформить возврат» на странице брони, вне отмены)
+    это поле не трогается вообще, даже если оно уже было заполнено раньше:
+    Booking.get_manual_refunded_amount() агрегирует Payment.refunded_amount
+    по ВСЕМ manual-платежам независимо от причины возврата и для отображения
+    "возвращено при отмене" не годится — этот снэпшот существует именно
+    чтобы их различать.
     """
     if booking.status == 'awaiting_payment':
         raise ValidationError({
@@ -419,5 +433,9 @@ def record_manual_refund(booking, amount=None):
             update_fields.append('status')
         payment.save(update_fields=update_fields)
         remaining -= take
+
+    if at_cancellation:
+        booking.manual_refund_amount_at_cancellation = amount
+        booking.save(update_fields=['manual_refund_amount_at_cancellation'])
 
     return amount
