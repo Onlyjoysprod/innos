@@ -18,12 +18,17 @@ class Command(BaseCommand):
     CELERY_BEAT_SCHEDULE в innos/settings.py); саму команду по-прежнему
     можно вызвать и вручную для отладки.
 
-    Автопродление создаёт Payment(payment_type='subscription') так же, как
-    ручной вызов /api/tariffs/{id}/subscribe/ — реально спишет деньги только
-    после подтверждения от платёжного провайдера (сейчас это заглушка
-    TestPaymentHandler + вебхук). Настоящее списание "по сохранённой карте"
-    без участия пользователя появится только вместе с реальным эквайрингом —
-    это уже вопрос конкретного провайдера, а не этой команды.
+    Автопродление, в отличие от ручного /api/tariffs/{id}/subscribe/,
+    списывает деньги ТОЛЬКО с баланса владельца — платёжных данных владельцев
+    отелей платформа не хранит, а значит списать без их участия по карте
+    физически не может (в отличие от ручной оплаты, которая может уйти на
+    внешнего провайдера со ссылкой на оплату). Если баланса не хватает,
+    Payment вообще не создаётся (см. payments.services.create_subscription_payment,
+    которая иначе увела бы платёж на дефолтного внешнего провайдера) —
+    вместо этого владельцу шлётся уведомление 'subscription_autorenew_failed',
+    и на следующих ежедневных запусках (пока подписка ещё не истекла) он
+    получит его снова. Само истечение подписки обрабатывается just_expired-веткой
+    ниже независимо от исхода автопродления.
     """
     help = 'Уведомляет об истекающих подписках и запускает автопродление'
 
@@ -57,6 +62,22 @@ class Command(BaseCommand):
             )
 
             if user.auto_renew and user.tariff_id and not user.tariff.is_trial:
+                if user.balance < user.tariff.price:
+                    failed += 1
+                    self.stdout.write(self.style.WARNING(
+                        f'  💸 Недостаточно средств на балансе для автопродления тарифа '
+                        f'"{user.tariff.name}" у {user.username}'
+                    ))
+                    notify_owner(
+                        user, 'subscription', 'subscription_autorenew_failed',
+                        'Не удалось автопродлить подписку',
+                        f'На балансе недостаточно средств для автопродления тарифа '
+                        f'"{user.tariff.name}" ({user.tariff.price} {user.currency}). '
+                        f'Пополните баланс до {user.subscription_expires_at:%d.%m.%Y}, '
+                        f'иначе после этой даты аккаунт будет заморожен.',
+                    )
+                    continue
+
                 from payments.services import create_subscription_payment
                 try:
                     create_subscription_payment(user, user.tariff)

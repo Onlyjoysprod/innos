@@ -1129,10 +1129,15 @@ class ProcessRefundAcquiringFeeTests(APITestCase):
             user=self.owner, booking=self.booking, provider=self.provider,
             amount=Decimal('4000'), payment_type='service_fee', status='paid', customer_email='g@test.local',
         )
-        with patch('payments.handlers.get_handler') as mock_get_handler:
+        # process_refund() перехватывает исключение через logger.exception (payments/models.py) —
+        # без assertLogs traceback летит в stderr через "last resort handler" (LOGGING в settings.py
+        # не настроен) и засоряет вывод прогона тестов, выглядя как настоящий сбой.
+        with patch('payments.handlers.get_handler') as mock_get_handler, \
+                self.assertLogs('payments.models', level='ERROR') as logs:
             mock_get_handler.return_value.refund_payment.side_effect = ConnectionError('timeout')
             payment.process_refund()  # не должно поднять исключение
 
+        self.assertIn('Не удалось выполнить возврат платежа', logs.output[0])
         self.assertEqual(payment.status, 'refund_pending')
         self.assertEqual(payment.refund_amount, Decimal('4000'))
 

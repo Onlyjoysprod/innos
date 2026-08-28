@@ -8,7 +8,7 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.testing_utils import (
-    make_trial_tariff, create_active_user, create_manager_user, make_rate_plan_with_price,
+    make_trial_tariff, make_tariff, create_active_user, create_manager_user, make_rate_plan_with_price,
 )
 
 User = get_user_model()
@@ -286,6 +286,48 @@ class CheckSubscriptionsCommandTests(APITestCase):
         )
         self.assertTrue(
             Notification.objects.filter(recipient=expired_owner, event_type='subscription_expired').exists()
+        )
+
+    def test_autorenew_insufficient_balance_notifies_and_skips_payment(self):
+        paid_tariff = make_tariff('__test_paid_autorenew__', price=500)
+        owner = create_active_user(
+            'notif_autorenew_poor', tariff=paid_tariff, auto_renew=True, balance=100,
+        )
+        owner.subscription_expires_at = timezone.now() + timedelta(days=1)
+        owner.save()
+
+        call_command('check_subscriptions')
+
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=owner, event_type='subscription_autorenew_failed'
+            ).exists()
+        )
+        self.assertFalse(Payment.objects.filter(user=owner, payment_type='subscription').exists())
+
+    def test_autorenew_sufficient_balance_charges_and_no_failure_notification(self):
+        PaymentProvider.objects.get_or_create(
+            slug='balance',
+            defaults=dict(name='Баланс', config={}, is_active=True, is_default=False,
+                          commission_percent=0, commission_fixed=0,
+                          handler_class='payments.handlers.BalanceHandler')
+        )
+        paid_tariff = make_tariff('__test_paid_autorenew_ok__', price=500)
+        owner = create_active_user(
+            'notif_autorenew_rich', tariff=paid_tariff, auto_renew=True, balance=1000,
+        )
+        owner.subscription_expires_at = timezone.now() + timedelta(days=1)
+        owner.save()
+
+        call_command('check_subscriptions')
+
+        payment = Payment.objects.get(user=owner, payment_type='subscription')
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.provider.slug, 'balance')
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=owner, event_type='subscription_autorenew_failed'
+            ).exists()
         )
 
 

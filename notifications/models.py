@@ -22,6 +22,7 @@ class Notification(models.Model):
         ('subscription_payment_received', 'Оплата подписки/баланса прошла'),
         ('subscription_expiring', 'Подписка скоро истекает'),
         ('subscription_expired', 'Подписка истекла'),
+        ('subscription_autorenew_failed', 'Автопродление не удалось (недостаточно средств)'),
     ]
 
     recipient = models.ForeignKey(

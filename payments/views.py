@@ -71,6 +71,14 @@ class PaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
             return Payment.objects.filter(user=owner) if owner else Payment.objects.none()
         return Payment.objects.filter(user=user.effective_owner)
     
+    # get_serializer_class() отдаёт PaymentCreateSerializer (write-only поля)
+    # для валидации входа — но реально возвращаем ниже полный PaymentSerializer
+    # (id/status/payment_url и т.д., см. create()). Без явного responses=
+    # drf-spectacular строил бы схему ответа по PaymentCreateSerializer, и
+    # сгенерированный фронтенд-тип не содержал бы полей, которые реально
+    # приходят в JSON (тот же класс проблемы, что был у NotificationViewSet
+    # .unread_count/.mark_all_read).
+    @extend_schema(request=PaymentCreateSerializer, responses=PaymentSerializer)
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
