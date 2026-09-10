@@ -10,7 +10,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, Sp
 from accounts.views import (UserViewSet, TariffViewSet, TransactionViewSet, RegisterView, ConfirmEmailView,
                             PasswordResetRequestView, PasswordResetConfirmView, PasswordResetConfirmCheckView,
                             CustomTokenObtainPairView, CookieTokenRefreshView, LogoutView, ResendConfirmationView,
-                            StaffViewSet, TariffAddonViewSet, UserTariffAddonViewSet)
+                            StaffViewSet)
 from hotels.views import HotelViewSet
 from units.views import UnitViewSet, UnitCategoryViewSet
 from services.views import ServiceViewSet
@@ -18,10 +18,7 @@ from bookings.views import GuestViewSet, BookingViewSet
 from uploads.views import UploadViewSet
 from core.views import PingViewSet
 from dashboard.views import DashboardViewSet
-from payments.views import (
-    PaymentViewSet, PaymentProviderViewSet,
-    TariffDebtViewSet, ServiceFeeDebtViewSet, DebtSettlementViewSet, DebtViewSet,
-)
+from payments.views import PaymentViewSet, PaymentProviderViewSet
 from payments.views_public import TestPaymentPageView
 from payments.webhooks import payment_webhook
 from sales_channels.views import SalesChannelViewSet, ChannelConnectionViewSet, UnitChannelMappingViewSet
@@ -40,8 +37,6 @@ router.register(r'users', UserViewSet)
 router.register(r'staff', StaffViewSet, basename='staff')
 router.register(r'tariffs', TariffViewSet)
 router.register(r'transactions', TransactionViewSet, basename='transaction')
-router.register(r'tariff-addons', TariffAddonViewSet, basename='tariff-addon')
-router.register(r'my-tariff-addons', UserTariffAddonViewSet, basename='my-tariff-addon')
 
 # Hotels
 router.register(r'hotels', HotelViewSet)
@@ -75,10 +70,6 @@ router.register(r'dashboard', DashboardViewSet, basename='dashboard')
 # Payments
 router.register(r'payments', PaymentViewSet, basename='payment')
 router.register(r'payment-providers', PaymentProviderViewSet, basename='payment-provider')
-router.register(r'tariff-debts', TariffDebtViewSet, basename='tariff-debt')
-router.register(r'service-fee-debts', ServiceFeeDebtViewSet, basename='service-fee-debt')
-router.register(r'debt-settlements', DebtSettlementViewSet, basename='debt-settlement')
-router.register(r'debt', DebtViewSet, basename='debt')
 
 # Каналы продаж
 router.register(r'sales-channels', SalesChannelViewSet, basename='sales-channel')

@@ -4,7 +4,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.urls import reverse
 from django.utils.html import format_html
-from .models import User, Tariff, TariffPlan, Transaction, TariffAddon, TariffAddonPrice, UserTariffAddon
+from .models import User, Tariff, TariffPlan, Transaction
 from hotels.models import Hotel
 from payments.models import PlatformCommission
 
@@ -37,19 +37,11 @@ class TariffPlanAdmin(admin.ModelAdmin):
     list_display = [
         'name', 'max_hotels', 'max_units', 'max_services', 'max_managers',
         'max_sales_channels', 'max_widgets', 'max_email_templates', 'max_rate_plans',
-        'negative_balance_limit', 'monthly_service_fee_bonus_threshold',
         'is_trial', 'is_recommended',
     ]
     list_filter = ['is_trial', 'is_recommended']
     search_fields = ['name']
     ordering = ['name']
-    filter_horizontal = ['addons']
-
-
-class TariffAddonPriceInline(admin.TabularInline):
-    model = TariffAddonPrice
-    extra = 0
-    autocomplete_fields = ['addon']
 
 
 @admin.register(Tariff)
@@ -59,23 +51,6 @@ class TariffAdmin(admin.ModelAdmin):
     search_fields = ['name']
     ordering = ['-created_at']
     autocomplete_fields = ['plan']
-    inlines = [TariffAddonPriceInline]
-
-
-@admin.register(TariffAddon)
-class TariffAddonAdmin(admin.ModelAdmin):
-    list_display = ['name', 'is_active']
-    list_filter = ['is_active']
-    search_fields = ['name']
-
-
-@admin.register(UserTariffAddon)
-class UserTariffAddonAdmin(admin.ModelAdmin):
-    list_display = ['owner', 'addon', 'activated_at', 'deactivated_at', 'debt']
-    list_filter = ['addon']
-    search_fields = ['owner__username']
-    readonly_fields = ['activated_at']
-    autocomplete_fields = ['owner', 'addon']
 
 
 @admin.register(Transaction)

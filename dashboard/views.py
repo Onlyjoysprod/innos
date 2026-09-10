@@ -187,81 +187,6 @@ class DashboardViewSet(viewsets.GenericViewSet):
         expires_at = user.subscription_expires_at
         days_remaining = max((expires_at - now).days, 0) if expires_at else None
 
-        # ---------- Долг (тарифный + сервисный) ----------
-        from payments.models import TariffDebt, ServiceFeeDebt, DebtSettlement
-        from payments.services import get_monthly_service_fee_total
-
-        tariff_outstanding = TariffDebt.objects.filter(
-            owner=user, settlement__isnull=True
-        ).aggregate(s=Sum('amount'))['s'] or 0
-        fee_outstanding_qs = ServiceFeeDebt.objects.filter(owner=user, settlement__isnull=True, is_reversed=False)
-        fee_outstanding = fee_outstanding_qs.aggregate(s=Sum('amount'))['s'] or 0
-
-        # gross_*/settled_* — та же логика "за всё время"/"за month" из
-        # параметра запроса, что у revenue.*_this_month выше: gross — по
-        # accrued_at (когда долг НАЧИСЛЕН), settled — по DebtSettlement.
-        # created_at (когда долг ПОГАШЕН) — два разных момента времени,
-        # ровно как revenue.gross_this_month (paid_at) и .refunded_this_month
-        # (refunded_at) не совпадают. outstanding_total ниже (остаток к
-        # погашению) — как и revenue.amount_due_total, намеренно НЕ зависит
-        # от month: остаток — это всегда "живое" текущее состояние, "остаток
-        # за такой-то месяц" не имеет самостоятельного смысла (долг, начисленный
-        # в одном месяце, может быть погашен в другом).
-        tariff_gross_total = TariffDebt.objects.filter(owner=user).aggregate(s=Sum('amount'))['s'] or 0
-        tariff_gross_this_month = TariffDebt.objects.filter(
-            owner=user, accrued_at__gte=month_start, accrued_at__lt=next_month_start
-        ).aggregate(s=Sum('amount'))['s'] or 0
-        fee_gross_total = ServiceFeeDebt.objects.filter(
-            owner=user, is_reversed=False
-        ).aggregate(s=Sum('amount'))['s'] or 0
-        fee_gross_this_month = ServiceFeeDebt.objects.filter(
-            owner=user, is_reversed=False, accrued_at__gte=month_start, accrued_at__lt=next_month_start
-        ).aggregate(s=Sum('amount'))['s'] or 0
-        gross_total = tariff_gross_total + fee_gross_total
-        gross_this_month = tariff_gross_this_month + fee_gross_this_month
-
-        settlements_qs = DebtSettlement.objects.filter(owner=user)
-        settled_this_month = settlements_qs.filter(
-            created_at__gte=month_start, created_at__lt=next_month_start
-        ).aggregate(s=Sum('tariff_debt_amount') + Sum('service_fee_debt_amount'))['s'] or 0
-
-        bonus_threshold = user.tariff.monthly_service_fee_bonus_threshold if user.tariff_id else None
-        by_month = []
-        for row in fee_outstanding_qs.values('month').annotate(amount=Sum('amount')).order_by('month'):
-            bonus_eligible = bool(bonus_threshold) and get_monthly_service_fee_total(user, row['month']) >= bonus_threshold
-            by_month.append({'month': row['month'], 'amount': row['amount'], 'bonus_eligible': bonus_eligible})
-
-        settlement_totals = {'payment': 0, 'superuser_paid': 0, 'superuser_writeoff': 0}
-        for row in settlements_qs.values('settled_via').annotate(
-            total=Sum('tariff_debt_amount') + Sum('service_fee_debt_amount')
-        ):
-            settlement_totals[row['settled_via']] = row['total'] or 0
-        settled_total = sum(settlement_totals.values())
-
-        # Тот же разрез по settled_via, но только за month — сейчас нужен
-        # written_off_this_month (карточка "Списано платформой" на /admin/debt).
-        settlement_totals_this_month = {'payment': 0, 'superuser_paid': 0, 'superuser_writeoff': 0}
-        for row in settlements_qs.filter(
-            created_at__gte=month_start, created_at__lt=next_month_start
-        ).values('settled_via').annotate(total=Sum('tariff_debt_amount') + Sum('service_fee_debt_amount')):
-            settlement_totals_this_month[row['settled_via']] = row['total'] or 0
-
-        debt = {
-            'gross_total': gross_total,
-            'gross_this_month': gross_this_month,
-            'settled_total': settled_total,
-            'settled_this_month': settled_this_month,
-            'outstanding_total': tariff_outstanding + fee_outstanding,
-            'tariff_outstanding': tariff_outstanding,
-            'service_fee_outstanding': fee_outstanding,
-            'service_fee_by_month': by_month,
-            'is_blocked': user.is_debt_blocked(),
-            'paid_total': settlement_totals['payment'],
-            'marked_paid_by_superuser_total': settlement_totals['superuser_paid'],
-            'written_off_total': settlement_totals['superuser_writeoff'],
-            'written_off_this_month': settlement_totals_this_month['superuser_writeoff'],
-        }
-
         # ---------- Занятость и предупреждение о непроставленных ценах ----------
         today = now.date()
         horizon_end = today + timedelta(days=horizon_days)  # исключая (как в upcoming)
@@ -318,7 +243,6 @@ class DashboardViewSet(viewsets.GenericViewSet):
                 'auto_renew': user.auto_renew,
             },
             'balance': user.balance,
-            'debt': debt,
             'counts': counts,
             'bookings': booking_counts,
             'bookings_this_month': bookings_this_month_counts,

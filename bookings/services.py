@@ -230,9 +230,6 @@ def cancel_booking(booking, reason='owner', comment=None):
     booking.owner_settlement_amount_at_cancellation = preview['owner_settlement_amount']
     booking.save()
 
-    from payments.services import reverse_manual_booking_service_fee_debt
-    reverse_manual_booking_service_fee_debt(booking)
-
     if preview['service_fee_refund_auto']:
         refunded_payments = _refund_service_fee_payments(booking)
     else:

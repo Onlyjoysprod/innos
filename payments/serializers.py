@@ -4,10 +4,9 @@ from decimal import Decimal
 
 from rest_framework import serializers
 from django.utils.translation import gettext_lazy as _
-from drf_spectacular.utils import extend_schema_field
 from core.constants import DEFAULT_CURRENCY, MIN_BALANCE_TOPUP_AMOUNT
 from core.validators import validate_phone
-from .models import Payment, PaymentProvider, TariffDebt, ServiceFeeDebt, DebtSettlement
+from .models import Payment, PaymentProvider
 from accounts.models import Tariff
 
 
@@ -168,76 +167,3 @@ class PaymentRefundSerializer(serializers.Serializer):
                    '(amount - refunded_amount). Применимо только к payment_type=manual — '
                    'service_fee возвращается только целиком.'
     )
-
-
-class TariffDebtSerializer(serializers.ModelSerializer):
-    # CharField(read_only=True), а не ReadOnlyField() — источник это @property
-    # (f'TD-{id:06d}'), не модельное поле; ReadOnlyField не даёт drf-spectacular
-    # вывести тип корректно.
-    reference = serializers.CharField(read_only=True)
-    tariff_name = serializers.CharField(source='tariff.name', read_only=True, default=None)
-    addon_name = serializers.CharField(source='addon.name', read_only=True, default=None)
-    is_settled = serializers.SerializerMethodField()
-
-    class Meta:
-        model = TariffDebt
-        fields = [
-            'id', 'reference', 'tariff', 'tariff_name', 'addon', 'addon_name',
-            'amount', 'month', 'accrued_at', 'settlement', 'is_settled',
-        ]
-
-    @extend_schema_field(bool)
-    def get_is_settled(self, obj):
-        return obj.settlement_id is not None
-
-
-class ServiceFeeDebtSerializer(serializers.ModelSerializer):
-    reference = serializers.CharField(read_only=True)
-    is_settled = serializers.SerializerMethodField()
-
-    class Meta:
-        model = ServiceFeeDebt
-        fields = [
-            'id', 'reference', 'booking', 'amount', 'month', 'accrued_at',
-            'is_reversed', 'reversed_at', 'settlement', 'is_settled',
-        ]
-
-    @extend_schema_field(bool)
-    def get_is_settled(self, obj):
-        return obj.settlement_id is not None
-
-
-class DebtSettlementSerializer(serializers.ModelSerializer):
-    # DecimalField(read_only=True), а не ReadOnlyField() — та же причина, что
-    # у TariffDebtSerializer.reference выше (источник — @property).
-    total_amount = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
-    settled_by = serializers.StringRelatedField(read_only=True)
-
-    class Meta:
-        model = DebtSettlement
-        fields = [
-            'id', 'tariff_debt_amount', 'service_fee_debt_amount', 'bonus_amount',
-            'from_balance_amount', 'total_amount', 'settled_via', 'payment', 'settled_by', 'created_at',
-        ]
-
-
-class DebtPreviewSerializer(serializers.Serializer):
-    """Ответ DebtViewSet.preview — сумма к оплате ДО подтверждения, без побочных эффектов."""
-    tariff_total = serializers.DecimalField(max_digits=10, decimal_places=2)
-    fee_total = serializers.DecimalField(max_digits=10, decimal_places=2)
-    bonus_total = serializers.DecimalField(max_digits=10, decimal_places=2)
-    payable_amount = serializers.DecimalField(max_digits=10, decimal_places=2)
-
-
-class DebtActionSerializer(serializers.Serializer):
-    """
-    Тело запроса для DebtViewSet.pay/mark_paid/writeoff/preview — единая
-    гранулярность выбора долга для погашения (по прецеденту раздела 4
-    плана): конкретные позиции (обоих реестров сразу), месяц (резолвится в
-    позиции ОБОИХ реестров за этот месяц), или всё сразу, если не передано
-    ничего.
-    """
-    months = serializers.ListField(child=serializers.DateField(), required=False, allow_null=True)
-    tariff_debt_ids = serializers.ListField(child=serializers.IntegerField(), required=False, allow_null=True)
-    service_fee_debt_ids = serializers.ListField(child=serializers.IntegerField(), required=False, allow_null=True)
-    provider_id = serializers.IntegerField(required=False, allow_null=True)

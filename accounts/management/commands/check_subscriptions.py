@@ -19,17 +19,16 @@ class Command(BaseCommand):
     можно вызвать и вручную для отладки.
 
     Автопродление, в отличие от ручного /api/tariffs/{id}/subscribe/,
-    списывает деньги ТОЛЬКО с баланса владельца и/или в долг (TariffDebt) —
-    платёжных данных владельцев отелей платформа не хранит, а значит списать
-    без их участия по карте физически не может. Баланс никогда не уходит в
-    минус: create_subscription_payment(is_auto_renew=True) сначала списывает
-    что можно с баланса, остаток (если баланса не хватило или он уже был 0)
-    уходит в TariffDebt — БЕЗ проверки лимита на входе. Лимит проверяется
-    здесь, постфактум: если совокупный долг владельца достиг лимита —
-    автопродление отключается (auto_renew=False), чтобы долг не рос
-    бесконечно у заброшенных аккаунтов; уведомление
-    'subscription_autorenew_debt_limit'. Само истечение подписки
-    обрабатывается just_expired-веткой ниже независимо от исхода автопродления.
+    списывает деньги ТОЛЬКО с баланса владельца — платёжных данных владельцев
+    отелей платформа не хранит, а значит списать без их участия по карте
+    физически не может (в отличие от ручной оплаты, которая может уйти на
+    внешнего провайдера со ссылкой на оплату). Если баланса не хватает,
+    Payment вообще не создаётся (см. payments.services.create_subscription_payment,
+    которая иначе увела бы платёж на дефолтного внешнего провайдера) —
+    вместо этого владельцу шлётся уведомление 'subscription_autorenew_failed',
+    и на следующих ежедневных запусках (пока подписка ещё не истекла) он
+    получит его снова. Само истечение подписки обрабатывается just_expired-веткой
+    ниже независимо от исхода автопродления.
     """
     help = 'Уведомляет об истекающих подписках и запускает автопродление'
 
@@ -63,28 +62,29 @@ class Command(BaseCommand):
             )
 
             if user.auto_renew and user.tariff_id and not user.tariff.is_trial:
-                from payments.services import create_subscription_payment, get_total_outstanding_debt
+                if user.balance < user.tariff.price:
+                    failed += 1
+                    self.stdout.write(self.style.WARNING(
+                        f'  💸 Недостаточно средств на балансе для автопродления тарифа '
+                        f'"{user.tariff.name}" у {user.username}'
+                    ))
+                    notify_owner(
+                        user, 'subscription', 'subscription_autorenew_failed',
+                        'Не удалось автопродлить подписку',
+                        f'На балансе недостаточно средств для автопродления тарифа '
+                        f'"{user.tariff.name}" ({user.tariff.price} {user.currency}). '
+                        f'Пополните баланс до {user.subscription_expires_at:%d.%m.%Y}, '
+                        f'иначе после этой даты аккаунт будет заморожен.',
+                    )
+                    continue
 
+                from payments.services import create_subscription_payment
                 try:
-                    create_subscription_payment(user, user.tariff, is_auto_renew=True)
+                    create_subscription_payment(user, user.tariff)
                     renewed += 1
                     self.stdout.write(self.style.SUCCESS(
-                        f'  🔁 Автопродление тарифа "{user.tariff.name}" для {user.username}'
+                        f'  🔁 Создан платёж на автопродление тарифа "{user.tariff.name}" для {user.username}'
                     ))
-                    user.refresh_from_db(fields=['balance', 'tariff'])
-                    if get_total_outstanding_debt(user) >= abs(user.tariff.negative_balance_limit):
-                        user.auto_renew = False
-                        user.save(update_fields=['auto_renew'])
-                        self.stdout.write(self.style.WARNING(
-                            f'  🛑 Автопродление отключено у {user.username} — долг достиг лимита'
-                        ))
-                        notify_owner(
-                            user, 'subscription', 'subscription_autorenew_debt_limit',
-                            'Автопродление отключено',
-                            'Долг по тарифу платформы достиг допустимого лимита — автопродление '
-                            'отключено, чтобы долг не рос дальше. Погасите долг и включите '
-                            'автопродление заново.',
-                        )
                 except ValidationError as e:
                     failed += 1
                     self.stdout.write(self.style.ERROR(

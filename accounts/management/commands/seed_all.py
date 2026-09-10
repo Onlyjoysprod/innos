@@ -1,6 +1,6 @@
 from decimal import Decimal
 from django.core.management.base import BaseCommand
-from accounts.models import Tariff, TariffPlan, User, Transaction, TariffAddon, TariffAddonPrice
+from accounts.models import Tariff, TariffPlan, User, Transaction
 from hotels.models import Hotel
 from units.models import Unit, UnitCategory, UnitService
 from rateplans.models import RatePlan, RatePlanUnit, RatePlanPeriod
@@ -36,9 +36,6 @@ class Command(BaseCommand):
         # 4. Создаём комиссии платформы для пользователей
         self.seed_platform_commissions()
 
-        # 4.1. Доп. услуги тарифов (каталог + цены на паре тарифов)
-        self.seed_tariff_addons()
-
         # 5. Создаём двух тестовых пользователей с отелями и апартаментами
         self.seed_test_user_1()
         self.seed_test_user_2()
@@ -49,10 +46,6 @@ class Command(BaseCommand):
         # 7. Несколько броней с оплаченным сервисным сбором на каждый месяц
         # до конца года — для помесячной статистики (дашборд/список платежей)
         self.seed_monthly_service_fee_bookings()
-
-        # 8. Демо-история долга (тарифного и по сервисному сбору) — погашенный/
-        # списанный/непогашенный/сторнированный, для проверки UI погашения долга
-        self.seed_debt_demo_data()
 
         self.stdout.write(self.style.SUCCESS('All data seeded successfully!'))
 
@@ -81,10 +74,6 @@ class Command(BaseCommand):
                 'max_hotels': 20, 'max_units': 200, 'max_services': 500,
                 'max_managers': 10, 'max_sales_channels': 3, 'max_widgets': 10, 'max_email_templates': 10,
                 'max_rate_plans': 100,
-                # Бонус-скидка за крупный объём сервисного сбора — задано только
-                # у Бизнес-плана, чтобы механику можно было проверить руками на
-                # деве; Пробный/Базовый — без бонуса (monthly_service_fee_bonus_threshold=None).
-                'monthly_service_fee_bonus_threshold': Decimal('5000'),
             },
         }
 
@@ -141,51 +130,6 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f'  {created_count} tariffs created'))
 
-    def seed_tariff_addons(self):
-        """
-        Каталог доп. услуг тарифов + доступность по плану (TariffPlan.addons)
-        + цена по конкретному сроку (TariffAddonPrice) — специально разная
-        для 1-месячного и 6/12-месячного вариантов одного плана, чтобы
-        механика "цена зависит от срока" была видна и на деве.
-        """
-        addons_data = [
-            {'name': 'Приоритетная поддержка', 'description': 'Ответ в течение часа вместо суток'},
-            {'name': 'SMS-уведомления гостям', 'description': 'Автоматические SMS о статусе брони'},
-        ]
-        addons = {}
-        for data in addons_data:
-            addon, created = TariffAddon.objects.get_or_create(name=data['name'], defaults=data)
-            addons[data['name']] = addon
-            if created:
-                self.stdout.write(self.style.SUCCESS(f'  TariffAddon created: {addon.name}'))
-
-        basic_plan = TariffPlan.objects.filter(name='Базовый').first()
-        business_plan = TariffPlan.objects.filter(name='Бизнес').first()
-        if basic_plan:
-            basic_plan.addons.add(addons['Приоритетная поддержка'], addons['SMS-уведомления гостям'])
-        if business_plan:
-            business_plan.addons.add(addons['Приоритетная поддержка'], addons['SMS-уведомления гостям'])
-
-        prices = [
-            ('Базовый 1 месяц', 'Приоритетная поддержка', Decimal('300')),
-            ('Базовый 6 месяцев', 'Приоритетная поддержка', Decimal('250')),
-            ('Базовый 12 месяцев', 'Приоритетная поддержка', Decimal('200')),
-            ('Базовый 1 месяц', 'SMS-уведомления гостям', Decimal('150')),
-            ('Бизнес 1 месяц', 'Приоритетная поддержка', Decimal('500')),
-            ('Бизнес 1 месяц', 'SMS-уведомления гостям', Decimal('250')),
-        ]
-        created_count = 0
-        for tariff_name, addon_name, price in prices:
-            tariff = Tariff.objects.filter(name=tariff_name).first()
-            if not tariff:
-                continue
-            _, created = TariffAddonPrice.objects.get_or_create(
-                tariff=tariff, addon=addons[addon_name], defaults={'price': price}
-            )
-            if created:
-                created_count += 1
-        self.stdout.write(self.style.SUCCESS(f'  {created_count} tariff addon prices created'))
-
     def seed_payment_providers(self):
         """
         Создание платёжных провайдеров. Раньше здесь были ещё Stripe/YooKassa
@@ -225,16 +169,6 @@ class Command(BaseCommand):
                 'commission_fixed': 0,
                 'config': {},
                 'handler_class': 'payments.handlers.BalanceHandler'
-            },
-            {
-                'name': 'Тариф в долг',
-                'is_active': True,
-                'is_default': False,
-                'slug': 'tariff_debt',
-                'commission_percent': 0,
-                'commission_fixed': 0,
-                'config': {},
-                'handler_class': 'payments.handlers.TariffDebtHandler'
             },
         ]
 
@@ -308,7 +242,6 @@ class Command(BaseCommand):
                 'commission_fixed': 0,
                 'description': 'Стандартная комиссия для всех пользователей',
                 'is_default': True,
-                'charge_service_fee_debt_for_manual_bookings': True,
             },
             {
                 'name': 'Партнёрская',
@@ -948,111 +881,6 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f'  {created_count} monthly demo bookings created ({current_month}-12/{year})'
         ))
-
-    def seed_debt_demo_data(self):
-        """
-        Демо-история долга (оба реестра) для test_user_1 — чтобы можно было
-        руками проверить весь набор состояний UI погашения долга: месяц,
-        погашенный суперпользователем как "оплачено" (superuser_paid), месяц,
-        списанный без оплаты (superuser_writeoff), свежий непогашенный месяц,
-        отменённая бронь со сторнированным долгом, и демо тарифного долга.
-        """
-        from payments.models import TariffDebt, ServiceFeeDebt
-        from payments.services import apply_debt_settlement
-
-        user = User.objects.filter(username='test').first()
-        if not user:
-            self.stdout.write(self.style.WARNING('  Test user not found, skipping debt demo data'))
-            return
-        if ServiceFeeDebt.objects.filter(owner=user).exists() or TariffDebt.objects.filter(owner=user).exists():
-            self.stdout.write(self.style.WARNING('  Debt demo data already exists for test user, skipping'))
-            return
-
-        hotel = Hotel.objects.filter(user=user).order_by('id').first()
-        unit = hotel.units.order_by('id').first() if hotel else None
-        if not unit:
-            self.stdout.write(self.style.WARNING('  No unit found, skipping debt demo data'))
-            return
-
-        guest, _ = Guest.objects.get_or_create(
-            email='debt_seed@example.com',
-            defaults=dict(created_by=user, first_name='Должник', last_name='Демо', phone='+7 999 555-11-11'),
-        )
-
-        superuser = User.objects.filter(is_superuser=True).order_by('id').first()
-        now = timezone.now()
-
-        def month_start(offset):
-            y, m = now.year, now.month - offset
-            while m <= 0:
-                m += 12
-                y -= 1
-            return date(y, m, 1)
-
-        fee_amount = Decimal('750')
-
-        def make_manual_booking(check_in, comment):
-            booking = Booking.objects.create(
-                unit=unit, check_in=check_in, check_out=check_in + timedelta(days=2), guests_count=1,
-                is_manual=True, total_price=Decimal('15000'), status='completed', source='owner',
-                comment=comment,
-            )
-            BookingGuest.objects.create(booking=booking, guest=guest, is_main=True)
-            return booking
-
-        # Два месяца назад — погашен суперпользователем как "оплачено"
-        m2 = month_start(2)
-        booking_paid = make_manual_booking(
-            date(m2.year, m2.month, 5),
-            'Демо-бронь для истории долга (seed_all) — месяц погашен (superuser_paid)',
-        )
-        debt_paid = ServiceFeeDebt.objects.create(owner=user, booking=booking_paid, amount=fee_amount, month=m2)
-        apply_debt_settlement(
-            user, service_fee_debt_ids=[debt_paid.id], settled_via='superuser_paid', settled_by=superuser,
-        )
-
-        # Месяц назад — списан суперпользователем без оплаты
-        m1 = month_start(1)
-        booking_writeoff = make_manual_booking(
-            date(m1.year, m1.month, 5),
-            'Демо-бронь для истории долга (seed_all) — месяц списан (superuser_writeoff)',
-        )
-        debt_writeoff = ServiceFeeDebt.objects.create(
-            owner=user, booking=booking_writeoff, amount=fee_amount, month=m1
-        )
-        apply_debt_settlement(
-            user, service_fee_debt_ids=[debt_writeoff.id], settled_via='superuser_writeoff', settled_by=superuser,
-        )
-
-        # Текущий месяц — свежий непогашенный долг
-        m0 = month_start(0)
-        booking_open = make_manual_booking(
-            date.today(),
-            'Демо-бронь для истории долга (seed_all) — текущий месяц, непогашено',
-        )
-        ServiceFeeDebt.objects.create(owner=user, booking=booking_open, amount=fee_amount, month=m0)
-
-        # Отменённая бронь со сторнированным долгом
-        booking_canceled = make_manual_booking(
-            date.today(),
-            'Демо-бронь для истории долга (seed_all) — отменена, долг сторнирован',
-        )
-        debt_canceled = ServiceFeeDebt.objects.create(
-            owner=user, booking=booking_canceled, amount=fee_amount, month=m0
-        )
-        debt_canceled.is_reversed = True
-        debt_canceled.reversed_at = timezone.now()
-        debt_canceled.save(update_fields=['is_reversed', 'reversed_at'])
-        booking_canceled.status = 'canceled'
-        booking_canceled.cancellation_reason = 'owner'
-        booking_canceled.save(update_fields=['status', 'cancellation_reason'])
-
-        # Демо тарифного долга — как если бы автопродление списало часть с
-        # баланса, а остаток ушёл в долг (упрощённо, без реального Payment).
-        if user.tariff_id:
-            TariffDebt.objects.create(owner=user, tariff=user.tariff, amount=Decimal('200'), month=m0)
-
-        self.stdout.write(self.style.SUCCESS('  Debt demo data created for test user'))
 
     def seed_test_user_1(self):
         """Создание первого тестового пользователя с отелем и апартаментами"""
