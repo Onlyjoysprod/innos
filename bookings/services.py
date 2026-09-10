@@ -167,7 +167,7 @@ def assert_booking_not_completed_for_owner(booking, user, changed_fields=None):
     if changed_fields is not None and set(changed_fields) <= COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS:
         return
     raise ValidationError({
-        'detail': _('Бронь завершена — редактирование недоступно (только суперпользователю)')
+        'detail': _('Бронь завершена — редактирование недоступно')
     })
 
 
