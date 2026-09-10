@@ -25,7 +25,7 @@ from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
 )
-from .services import assert_booking_editable
+from .services import assert_booking_editable, assert_booking_not_completed_for_owner
 from core.permissions import (
     IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write, get_effective_owner,
     get_effective_units_queryset,
@@ -98,6 +98,11 @@ class BookingViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Booking.objects.filter(unit__in=get_effective_units_queryset(self.request)).distinct()
 
+    def perform_destroy(self, instance):
+        """Завершённую бронь владелец удалить не может — см. assert_booking_not_completed_for_owner."""
+        assert_booking_not_completed_for_owner(instance, self.request.user)
+        instance.delete()
+
     def perform_create(self, serializer):
         """Создание бронирования"""
         unit = serializer.validated_data.get('unit')
@@ -124,22 +129,25 @@ class BookingViewSet(viewsets.ModelViewSet):
             from payments.services import record_manual_booking_payment
             record_manual_booking_payment(booking, payment_type=payment_type)
 
-        if booking.is_manual:
-            # Долг по сервисному сбору — отдельно от факта оплаты проживания
-            # выше (payment_type может быть не передан вовсе), см.
-            # PlatformCommission.charge_service_fee_debt_for_manual_bookings.
-            from payments.services import accrue_manual_booking_service_fee_debt
-            accrue_manual_booking_service_fee_debt(booking)
+        # Долг по сервисному сбору НЕ начисляется здесь — только при
+        # завершении брони (BookingViewSet.check_out /
+        # complete_past_bookings), от финальной total_price на тот момент.
+        # См. payments.services.accrue_manual_booking_service_fee_debt.
 
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)
 
     def perform_update(self, serializer):
         """
-        Правки владельца недопустимы, пока бронь awaiting_payment или
-        source=channel — см. bookings.services.assert_booking_editable.
+        Правки владельца недопустимы, пока бронь awaiting_payment, source=
+        channel (см. bookings.services.assert_booking_editable), или бронь
+        уже завершена — кроме комментария, его владелец может править даже
+        у завершённой брони (см. assert_booking_not_completed_for_owner).
         """
         assert_booking_editable(serializer.instance)
+        assert_booking_not_completed_for_owner(
+            serializer.instance, self.request.user, changed_fields=serializer.validated_data.keys()
+        )
         serializer.save()
 
     @extend_schema(
@@ -155,6 +163,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         guest_id = request.data.get('guest_id')
         child_age = request.data.get('child_age')
         is_main = request.data.get('is_main', False)
@@ -217,6 +226,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         guest_id = request.data.get('guest_id')
         booking_guest_id = request.data.get('booking_guest_id')
 
@@ -263,6 +273,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         booking_guest_id = request.data.get('booking_guest_id')
         if not booking_guest_id:
             raise ValidationError({'detail': _('Необходимо указать booking_guest_id')})
@@ -323,6 +334,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         service_id = request.data.get('service_id')
         quantity = request.data.get('quantity', 1)
         price_override = request.data.get('price_override')
@@ -376,6 +388,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """Удалить услугу из бронирования — симметрично вычитает уже начисленную за неё сумму из total_price."""
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         service_id = request.data.get('service_id')
 
         if not service_id:
@@ -621,6 +634,13 @@ class BookingViewSet(viewsets.ModelViewSet):
         даты выезда по брони (booking.check_out) — сравнение только по
         дате в часовом поясе объекта размещения (см. core.tz.local_today),
         время заезда/выезда не учитывается.
+
+        Долг по сервисному сбору (для ручных броней, см.
+        payments.services.accrue_manual_booking_service_fee_debt) начисляется
+        ИМЕННО здесь — от финальной total_price в момент завершения, а не
+        при создании брони: завершённую бронь больше нельзя редактировать
+        (см. assert_booking_not_completed_for_owner), так что снэпшот суммы
+        остаётся верным навсегда.
         """
         from django.utils import timezone
         from core.tz import local_today
@@ -634,6 +654,11 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.actual_check_out_at = timezone.now()
         booking.status = 'completed'
         booking.save()
+
+        if booking.is_manual:
+            from payments.services import accrue_manual_booking_service_fee_debt
+            accrue_manual_booking_service_fee_debt(booking)
+
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
     @action(detail=False, methods=['get'])

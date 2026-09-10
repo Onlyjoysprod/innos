@@ -31,6 +31,11 @@ class Command(BaseCommand):
     не завершаем автоматически то, что гость не до конца оплатил, владелец
     должен решить сам (дособрать оплату/договориться/отменить вручную).
 
+    Для ручных броней (is_manual=True) здесь же начисляется долг по
+    сервисному сбору — от финальной total_price ровно в момент перехода в
+    completed (та же точка, что и у ручного POST /bookings/{id}/check_out/,
+    см. payments.services.accrue_manual_booking_service_fee_debt).
+
     Заодно проставляет фактическое заселение/выселение (actual_check_in_at/
     actual_check_out_at), как и ручной POST /bookings/{id}/check_out/ — если
     владелец не отметил заселение сам (забыл на ресепшене), задним числом
@@ -60,4 +65,10 @@ class Command(BaseCommand):
         Booking.objects.bulk_update(
             to_complete, ['status', 'actual_check_in_at', 'actual_check_out_at']
         )
+
+        from payments.services import accrue_manual_booking_service_fee_debt
+        for booking in to_complete:
+            if booking.is_manual:
+                accrue_manual_booking_service_fee_debt(booking)
+
         self.stdout.write(self.style.SUCCESS(f'Завершено броней: {len(to_complete)}'))

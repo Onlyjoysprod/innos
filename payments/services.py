@@ -199,14 +199,27 @@ def create_subscription_payment(user, tariff, provider=None, is_auto_renew=False
 
     if is_auto_renew:
         from decimal import Decimal
-        from_balance = min(max(user.balance, Decimal('0')), total_amount)
-        debt_amount = total_amount - from_balance
-        if debt_amount <= 0:
-            provider = get_balance_provider()
+
+        if not user.credit_enabled:
+            # Кредит выключен — поведение как до перехода на долги: только
+            # баланс, целиком, иначе платёж не создаётся вовсе (проверяющий
+            # код — check_subscriptions.py — сам уведомляет владельца об
+            # этой конкретной причине, отличая её от прочих ValidationError).
+            if user.balance >= total_amount:
+                provider = get_balance_provider()
+            else:
+                raise ValidationError({
+                    'detail': _('Недостаточно средств на балансе для автопродления')
+                })
         else:
-            provider = get_tariff_debt_provider()
-            if from_balance > 0:
-                metadata['from_balance'] = str(from_balance)
+            from_balance = min(max(user.balance, Decimal('0')), total_amount)
+            debt_amount = total_amount - from_balance
+            if debt_amount <= 0:
+                provider = get_balance_provider()
+            else:
+                provider = get_tariff_debt_provider()
+                if from_balance > 0:
+                    metadata['from_balance'] = str(from_balance)
         # Автопродление НИКОГДА не должно уйти на реального внешнего
         # провайдера (нет сохранённых платёжных данных владельца) — если
         # нужный псевдо-провайдер не засеян/не активен, явная ошибка, а не
@@ -226,6 +239,8 @@ def create_subscription_payment(user, tariff, provider=None, is_auto_renew=False
                         'оформите через другого провайдера, пополните баланс или выберите оплату в долг')
         })
     elif provider.slug == 'tariff_debt':
+        if not user.credit_enabled:
+            raise ValidationError({'detail': _('Оплата в долг недоступна — кредит не включён')})
         outstanding = get_total_outstanding_debt(user)
         limit = abs(tariff.negative_balance_limit)
         if outstanding + total_amount > limit:
@@ -518,17 +533,45 @@ def create_booking_service_fee_payment(booking, provider=None):
 
 def accrue_manual_booking_service_fee_debt(booking):
     """
-    Начисляет долг по сервисному сбору за бронь, созданную вручную — если у
-    владельца включён PlatformCommission.charge_service_fee_debt_for_manual_bookings.
-    Хук — bookings.views.BookingViewSet.perform_create, для booking.is_manual.
+    Начисляет долг по сервисному сбору за бронь, созданную вручную — только
+    если у владельца включён credit_enabled (эталон правды) И у его
+    PlatformCommission включён charge_service_fee_debt_for_manual_bookings
+    (доп. условие, само по себе без credit_enabled ничего не даёт).
+    Сумма считается от ТЕКУЩЕЙ (финальной) booking.total_price.
+
+    Хуки — ТОЛЬКО в момент перехода брони в completed:
+    bookings.views.BookingViewSet.check_out и
+    bookings.management.commands.complete_past_bookings — НЕ при создании
+    брони. Так сделано намеренно: до завершения бронь ещё можно
+    редактировать/переносить (даты, услуги, состав гостей — всё это меняет
+    total_price), и пересчитывать уже начисленный долг при каждой такой
+    правке было бы сложно и рискованно. Завершённую бронь редактировать
+    больше нельзя вообще (кроме суперпользователя — см.
+    bookings.services.assert_booking_not_completed_for_owner), поэтому
+    total_price на момент вызова этой функции уже финальна навсегда, и долг
+    начисляется ровно один раз (переход pending/confirmed → completed
+    происходит не более одного раза за жизнь брони — статус после этого
+    больше никуда не меняется, отмена завершённой брони невозможна).
+
+    Работает одинаково для броней с rate_plan и без — раньше (при начислении
+    на этапе создания) сумма для броней с тарифом почему-то не начислялась;
+    начисление от total_price здесь ни от rate_plan, ни от способа его
+    расчёта не зависит.
+
     Зеркалит get_booking_service_fee_amount/create_booking_service_fee_payment
-    (гостевой путь), но вместо реального платежа сразу создаёт долг.
+    (гостевой путь — которым при is_manual=True эта функция вообще не
+    вызывается: гость уже оплатил сбор реальным платежом, начислять его же
+    ещё и в долг было бы задвоением).
     """
     from django.utils import timezone
     from .models import ServiceFeeDebt
 
     owner = booking.unit.user
-    if not (owner.platform_commission_id and owner.platform_commission.is_active
+    # credit_enabled — эталон правды (accounts.models.User.credit_enabled):
+    # выключен у владельца → долг не начисляется НИКОГДА, даже если у
+    # PlatformCommission галка стоит — это доп. условие, а не самостоятельный
+    # переключатель.
+    if not (owner.credit_enabled and owner.platform_commission_id and owner.platform_commission.is_active
             and owner.platform_commission.charge_service_fee_debt_for_manual_bookings):
         return None
     amount = get_booking_service_fee_amount(owner, booking.total_price)
@@ -537,20 +580,6 @@ def accrue_manual_booking_service_fee_debt(booking):
     return ServiceFeeDebt.objects.create(
         owner=owner, booking=booking, amount=amount,
         month=timezone.now().date().replace(day=1),
-    )
-
-
-def reverse_manual_booking_service_fee_debt(booking):
-    """
-    Сторнирует долг по сервисному сбору отменённой брони — ПОЛНОСТЬЮ, даже
-    если он уже погашен (баланс/история просто корректно отражают, что
-    брони больше нет). Хук — bookings.services.cancel_booking().
-    """
-    from django.utils import timezone
-    from .models import ServiceFeeDebt
-
-    ServiceFeeDebt.objects.filter(booking=booking, is_reversed=False).update(
-        is_reversed=True, reversed_at=timezone.now(),
     )
 
 
@@ -759,16 +788,13 @@ def create_debt_settlement_payment(owner, months=None, tariff_debt_ids=None, ser
     return payment
 
 
-def activate_tariff_addon(owner, addon):
+def _validate_addon_activation(owner, addon):
     """
-    Включает доп. услугу тарифа на уже действующем тарифе владельца — сразу
-    начисляет TariffDebt на полную месячную стоимость (не пропорционально
-    дню включения). Доступно только для услуг из tariff.plan.addons с
-    настроенной ценой для ТЕКУЩЕГО owner.tariff (TariffAddonPrice).
+    Общие проверки перед включением доп. услуги — для ОБОИХ способов оплаты
+    (в долг через activate_tariff_addon / сразу через
+    create_addon_activation_payment). Возвращает цену для текущего тарифа.
     """
-    from django.utils import timezone
-    from accounts.models import TariffAddonPrice, UserTariffAddon
-    from .models import TariffDebt
+    from accounts.models import TariffAddonPrice
 
     if not owner.tariff_id:
         raise ValidationError({'detail': _('У владельца нет активного тарифа')})
@@ -780,12 +806,82 @@ def activate_tariff_addon(owner, addon):
         raise ValidationError({'detail': _('Для текущего тарифа цена этой услуги не настроена')})
     if owner.tariff_addons.filter(addon=addon, deactivated_at__isnull=True).exists():
         raise ValidationError({'detail': _('Эта услуга уже включена')})
+    return price
+
+
+def activate_tariff_addon(owner, addon):
+    """
+    Включает доп. услугу тарифа «в долг» — сразу начисляет TariffDebt на
+    полную месячную стоимость (не пропорционально дню включения). Доступно
+    только при owner.credit_enabled (эталон правды долговой системы) —
+    иначе см. create_addon_activation_payment (оплата сразу, без долга,
+    единственный способ при выключенном кредите).
+    """
+    from django.utils import timezone
+    from accounts.models import UserTariffAddon
+    from .models import TariffDebt
+
+    if not owner.credit_enabled:
+        raise ValidationError({
+            'detail': _('Активация в долг недоступна — кредит не включён. Оплатите включение сразу.')
+        })
+    price = _validate_addon_activation(owner, addon)
 
     debt = TariffDebt.objects.create(
         owner=owner, tariff=owner.tariff, addon=addon, amount=price,
         month=timezone.now().date().replace(day=1),
     )
     return UserTariffAddon.objects.create(owner=owner, addon=addon, debt=debt)
+
+
+def create_addon_activation_payment(owner, addon, provider=None):
+    """
+    Включает доп. услугу оплатой СРАЗУ (без долга) — провайдер или баланс
+    (целиком, если хватает). Доступно НЕЗАВИСИМО от credit_enabled —
+    единственный способ включить услугу, когда кредит выключен, и
+    альтернатива activate_tariff_addon, когда включён.
+
+    Сама UserTariffAddon создаётся не здесь, а в Payment._activate_addon()
+    по факту успешной оплаты (см. Payment.mark_as_paid) — синхронно для
+    provider=balance/тестового провайдера, по вебхуку для реального (тогда
+    сразу после вызова услуга ЕЩЁ не активна, см. payment.status).
+    """
+    from .models import Payment, PaymentProvider
+    from .handlers import get_handler
+
+    price = _validate_addon_activation(owner, addon)
+
+    if not provider:
+        if owner.balance >= price:
+            provider = get_balance_provider()
+        else:
+            provider = PaymentProvider.objects.filter(is_active=True, is_default=True).first()
+            if not provider:
+                raise ValidationError({'detail': _('Нет активного провайдера по умолчанию')})
+
+    payment = Payment.objects.create(
+        user=owner, amount=price, currency=owner.currency, payment_type='addon_activation',
+        customer_email=owner.email,
+        customer_name=owner.get_full_name() or owner.company_name or owner.username,
+        status='created', provider=provider, metadata={'addon_id': addon.id},
+    )
+    payment.calculate_commission()
+    payment.save()
+
+    handler = get_handler(provider)
+    result = handler.create_payment(payment)
+    payment.external_id = result['external_id']
+    payment.payment_url = result['payment_url']
+    payment.external_status = result['external_status']
+    payment.save()
+
+    if result['external_status'] == 'paid':
+        payment.mark_as_paid()
+    else:
+        payment.status = 'pending'
+        payment.save()
+
+    return payment
 
 
 def preview_deactivate_tariff_addon(user_addon):

@@ -135,6 +135,44 @@ def assert_booking_editable(booking):
         })
 
 
+COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS = {'comment'}
+
+
+def assert_booking_not_completed_for_owner(booking, user, changed_fields=None):
+    """
+    Завершённую бронь владелец/менеджер редактировать не может (состав
+    гостей, услуги, поля самой брони) — только суперпользователь. Отдельная
+    от assert_booking_editable точка проверки (та не различает superuser),
+    вызывается ТАМИ ЖЕ, где и она, кроме record_manual_payment/
+    record_manual_refund — фиксация оффлайн-оплаты/возврата после выезда
+    гостя остаётся обычной бухгалтерской операцией, а не правкой брони, и
+    total_price при этом не меняет.
+
+    changed_fields (только для perform_update — остальные вызывающие места
+    его не передают, там правка всегда конкретное действие целиком, не
+    набор полей) — если ВСЕ изменяемые поля входят в
+    COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS ({'comment'}), владельцу
+    разрешаем: комментарий — заметка для внутреннего использования, не
+    влияет ни на total_price, ни на что-либо ещё, что мог бы задеть уже
+    начисленный долг.
+
+    Смысл ограничения: BookingViewSet.check_out/complete_past_bookings
+    начисляют ServiceFeeDebt от total_price РОВНО в момент завершения (см.
+    payments.services.accrue_manual_booking_service_fee_debt) — если бы
+    завершённую бронь можно было потом менять, этот снэпшот стал бы
+    неверным. Правка гостевых данных для сверки/МВД (Guest.* через
+    GuestViewSet) сюда не относится — та не завязана на конкретную бронь и
+    остаётся доступна всегда.
+    """
+    if booking.status != 'completed' or user.is_superuser:
+        return
+    if changed_fields is not None and set(changed_fields) <= COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS:
+        return
+    raise ValidationError({
+        'detail': _('Бронь завершена — редактирование недоступно (только суперпользователю)')
+    })
+
+
 def confirm_booking(booking):
     """
     Переход pending → confirmed. Из любого другого статуса — ошибка.
@@ -230,8 +268,10 @@ def cancel_booking(booking, reason='owner', comment=None):
     booking.owner_settlement_amount_at_cancellation = preview['owner_settlement_amount']
     booking.save()
 
-    from payments.services import reverse_manual_booking_service_fee_debt
-    reverse_manual_booking_service_fee_debt(booking)
+    # Долг по сервисному сбору (ServiceFeeDebt) начисляется только при
+    # завершении брони (completed) — а отменить можно только из
+    # awaiting_payment/pending/confirmed (см. проверку выше), т.е. долга по
+    # этой брони ещё физически не может существовать. Сторнировать нечего.
 
     if preview['service_fee_refund_auto']:
         refunded_payments = _refund_service_fee_payments(booking)

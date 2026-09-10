@@ -26,13 +26,14 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email', 'phone', 'company_name', 'role', 'is_superuser', 'tariff',
             'subscription_expires_at', 'is_subscription_active', 'auto_renew',
-            'avatar_url', 'balance', 'public_key', 'created_at',
+            'avatar_url', 'balance', 'credit_enabled', 'public_key', 'created_at',
             'child_price_age_from', 'child_price_age_to',
             'legal_name', 'inn', 'ogrn', 'legal_address',
             'timezone', 'currency', 'language', 'check_in_time', 'check_out_time',
         ]
         read_only_fields = [
-            'id', 'role', 'is_superuser', 'balance', 'public_key', 'created_at', 'subscription_expires_at',
+            'id', 'role', 'is_superuser', 'balance', 'credit_enabled', 'public_key', 'created_at',
+            'subscription_expires_at',
             # Выбирается один раз при регистрации (RegisterSerializer) — дальше
             # неизменна, чтобы не разъезжались валюты уже созданных броней/тарифов.
             'currency',
@@ -218,6 +219,16 @@ class UserTariffAddonSerializer(serializers.ModelSerializer):
 
 class UserTariffAddonCreateSerializer(serializers.Serializer):
     addon = serializers.PrimaryKeyRelatedField(queryset=TariffAddon.objects.filter(is_active=True))
+
+
+class UserTariffAddonActivateWithPaymentSerializer(serializers.Serializer):
+    """
+    Тело POST /my-tariff-addons/activate_with_payment/ — включение доп.
+    услуги оплатой сразу (без долга), см. payments.services.
+    create_addon_activation_payment. Доступно независимо от credit_enabled.
+    """
+    addon = serializers.PrimaryKeyRelatedField(queryset=TariffAddon.objects.filter(is_active=True))
+    provider_id = serializers.IntegerField(required=False, allow_null=True)
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

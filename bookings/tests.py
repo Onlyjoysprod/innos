@@ -2095,6 +2095,152 @@ class BookingCheckInCheckOutTests(APITestCase):
         self.assertIsNotNone(self.booking.actual_check_in_at)
 
 
+class CompletedBookingServiceFeeDebtAndLockTests(APITestCase):
+    """
+    Долг по сервисному сбору начисляется ТОЛЬКО при завершении ручной брони
+    (не при создании) — от финальной total_price, независимо от наличия
+    rate_plan. Завершённую бронь после этого нельзя редактировать/удалять
+    (кроме суперпользователя), а запись оплаты/возврата по-прежнему доступна.
+    См. payments.services.accrue_manual_booking_service_fee_debt,
+    bookings.services.assert_booking_not_completed_for_owner.
+    """
+
+    def setUp(self):
+        from payments.models import PlatformCommission
+
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('completed_debt_owner', tariff=self.trial, credit_enabled=True)
+        self.commission = PlatformCommission.objects.create(
+            name='__test_completed_debt_commission__', commission_percent=Decimal('10'),
+            commission_fixed=Decimal('0'), is_active=True,
+            charge_service_fee_debt_for_manual_bookings=True,
+        )
+        self.owner.platform_commission = self.commission
+        self.owner.save()
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def _make_confirmed_booking(self, **extra):
+        today = date.today()
+        defaults = dict(
+            unit=self.unit, check_in=today - timedelta(days=6), check_out=today - timedelta(days=2),
+            guests_count=1, is_manual=True, total_price=Decimal('1000'), status='confirmed', source='owner',
+        )
+        defaults.update(extra)
+        return Booking.objects.create(**defaults)
+
+    def test_creating_manual_booking_does_not_accrue_debt(self):
+        from payments.models import ServiceFeeDebt
+
+        guest = Guest.objects.create(
+            created_by=self.owner, first_name='G', last_name='T', email='gt@test.local', phone='+79990000001',
+        )
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'check_in': '2026-10-01', 'check_out': '2026-10-03',
+            'guests': [{'guest_id': guest.id}], 'guests_count': 1, 'is_manual': True, 'total_price': '1000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertFalse(ServiceFeeDebt.objects.filter(booking_id=resp.data['id']).exists())
+
+    def test_check_out_accrues_debt_from_final_total_price(self):
+        from payments.models import ServiceFeeDebt
+
+        booking = self._make_confirmed_booking(total_price=Decimal('2000'))
+        self.client.post(f'/api/v1/bookings/{booking.id}/check_in/')
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        debt = ServiceFeeDebt.objects.get(booking=booking)
+        self.assertEqual(debt.amount, Decimal('200'))  # 10% от 2000
+
+    def test_check_out_accrues_debt_for_booking_with_rate_plan_too(self):
+        """
+        Раньше (начисление при создании) долг почему-то не начислялся для
+        броней с rate_plan — начисление от total_price в момент завершения
+        от наличия rate_plan никак не зависит, баг не должен повториться.
+        """
+        from payments.models import ServiceFeeDebt
+
+        rate_plan = make_rate_plan_with_price(self.owner, self.unit, '2026-01-01', '2026-12-31', 1500)
+        booking = self._make_confirmed_booking(rate_plan=rate_plan, total_price=Decimal('1500'))
+        self.client.post(f'/api/v1/bookings/{booking.id}/check_in/')
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/check_out/')
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+        debt = ServiceFeeDebt.objects.get(booking=booking)
+        self.assertEqual(debt.amount, Decimal('150'))  # 10% от 1500
+
+    def test_complete_past_bookings_command_accrues_debt(self):
+        from payments.models import ServiceFeeDebt
+        from payments.services import record_manual_booking_payment
+
+        booking = self._make_confirmed_booking(total_price=Decimal('3000'))
+        record_manual_booking_payment(booking)  # amount_due=0, иначе complete_past_bookings её пропустит
+        call_command('complete_past_bookings')
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'completed')
+        debt = ServiceFeeDebt.objects.get(booking=booking)
+        self.assertEqual(debt.amount, Decimal('300'))  # 10% от 3000
+
+    def test_owner_cannot_edit_completed_booking(self):
+        booking = self._make_confirmed_booking(status='completed')
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={'total_price': '5000.00'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_can_edit_comment_on_completed_booking(self):
+        """Единственное исключение: комментарий не влияет на total_price/уже начисленный долг."""
+        booking = self._make_confirmed_booking(status='completed')
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={'comment': 'заметка'}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.comment, 'заметка')
+
+    def test_owner_cannot_mix_comment_with_other_fields_on_completed_booking(self):
+        booking = self._make_confirmed_booking(status='completed')
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={
+            'comment': 'заметка', 'total_price': '5000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_cannot_add_service_to_completed_booking(self):
+        from services.models import Service
+
+        booking = self._make_confirmed_booking(status='completed')
+        service = Service.objects.create(user=self.owner, name='S', price=Decimal('10'))
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/add_service/', data={
+            'service_id': service.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_cannot_delete_completed_booking(self):
+        booking = self._make_confirmed_booking(status='completed')
+        resp = self.client.delete(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_superuser_can_edit_completed_booking(self):
+        superuser = create_active_user('completed_debt_superuser', tariff=self.trial)
+        superuser.is_superuser = True
+        superuser.save()
+        booking = self._make_confirmed_booking(status='completed')
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(superuser))
+        resp = self.client.patch(
+            f'/api/v1/bookings/{booking.id}/', data={'comment': 'fixed by support'}, format='json',
+            HTTP_X_ACT_AS_USER=str(self.owner.id),
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_owner_can_still_record_manual_payment_on_completed_booking(self):
+        """Фиксация оффлайн-оплаты/возврата — не правка брони, total_price не меняет, остаётся доступной."""
+        booking = self._make_confirmed_booking(status='completed', total_price=Decimal('1000'))
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_payment/', data={
+            'amount': '500.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+
 class TimezoneAwareCheckInOutTests(APITestCase):
     """
     check_in/check_out сравнивают дату заезда/выезда в часовом поясе

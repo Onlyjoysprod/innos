@@ -285,9 +285,10 @@ class _OwnerScopedDebtViewSet(viewsets.ReadOnlyModelViewSet):
     Общая часть истории начислений долга (оба реестра) — тот же принцип
     scoping'а, что и у TransactionViewSet/PaymentViewSet: суперпользователь
     смотрит на владельца из X-Act-As-User, остальные — только своё. Плюс
-    общий разбор ?month=/?year= для фильтрации по периоду — что именно
-    фильтруется (начисление или погашение), решает _filter_by_period()
-    в подклассе.
+    общий разбор ?month=/?year= для фильтрации по периоду и ?status= для
+    фильтрации по состоянию погашения — что именно они означают (начисление
+    или погашение; какие значения status допустимы), решает подкласс через
+    _filter_by_period()/_filter_by_status().
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -300,7 +301,8 @@ class _OwnerScopedDebtViewSet(viewsets.ReadOnlyModelViewSet):
             qs = self.model.objects.filter(owner=owner) if owner else self.model.objects.none()
         else:
             qs = self.model.objects.filter(owner=user.effective_owner)
-        return self._filter_by_period(qs)
+        qs = self._filter_by_period(qs)
+        return self._filter_by_status(qs)
 
     def _parse_period_params(self):
         """
@@ -323,7 +325,20 @@ class _OwnerScopedDebtViewSet(viewsets.ReadOnlyModelViewSet):
                 raise ValidationError({'detail': _('year должен быть целым числом')})
         return None, None
 
+    def _parse_status_param(self, allowed):
+        status_param = self.request.query_params.get('status')
+        if not status_param:
+            return None
+        if status_param not in allowed:
+            raise ValidationError({
+                'detail': _('status должен быть одним из: %(allowed)s') % {'allowed': ', '.join(allowed)}
+            })
+        return status_param
+
     def _filter_by_period(self, qs):
+        return qs
+
+    def _filter_by_status(self, qs):
         return qs
 
 
@@ -335,7 +350,11 @@ _PERIOD_PARAMETERS = [
 ]
 
 
-@extend_schema_view(list=extend_schema(parameters=_PERIOD_PARAMETERS))
+@extend_schema_view(list=extend_schema(parameters=_PERIOD_PARAMETERS + [
+    OpenApiParameter('status', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                      enum=['settled', 'unsettled'],
+                      description='Фильтр по состоянию погашения.'),
+]))
 class TariffDebtViewSet(_OwnerScopedDebtViewSet):
     """
     История начислений долга за тариф (начисляется через subscribe/
@@ -354,8 +373,20 @@ class TariffDebtViewSet(_OwnerScopedDebtViewSet):
             return qs.filter(month__year=year)
         return qs
 
+    def _filter_by_status(self, qs):
+        status_param = self._parse_status_param(['settled', 'unsettled'])
+        if status_param == 'settled':
+            return qs.filter(settlement__isnull=False)
+        if status_param == 'unsettled':
+            return qs.filter(settlement__isnull=True)
+        return qs
 
-@extend_schema_view(list=extend_schema(parameters=_PERIOD_PARAMETERS))
+
+@extend_schema_view(list=extend_schema(parameters=_PERIOD_PARAMETERS + [
+    OpenApiParameter('status', OpenApiTypes.STR, OpenApiParameter.QUERY, required=False,
+                      enum=['settled', 'unsettled', 'reversed'],
+                      description='Фильтр по состоянию погашения.'),
+]))
 class ServiceFeeDebtViewSet(_OwnerScopedDebtViewSet):
     """
     История начислений долга по сервисному сбору с ручных броней. month/year
@@ -371,6 +402,16 @@ class ServiceFeeDebtViewSet(_OwnerScopedDebtViewSet):
             return qs.filter(month=month)
         if year:
             return qs.filter(month__year=year)
+        return qs
+
+    def _filter_by_status(self, qs):
+        status_param = self._parse_status_param(['settled', 'unsettled', 'reversed'])
+        if status_param == 'settled':
+            return qs.filter(settlement__isnull=False, is_reversed=False)
+        if status_param == 'unsettled':
+            return qs.filter(settlement__isnull=True, is_reversed=False)
+        if status_param == 'reversed':
+            return qs.filter(is_reversed=True)
         return qs
 
 
@@ -401,6 +442,31 @@ class DebtSettlementViewSet(_OwnerScopedDebtViewSet):
         if year:
             return qs.filter(created_at__year=year)
         return qs
+
+    @extend_schema(request=None, responses={200: OpenApiTypes.BINARY})
+    @action(detail=True, methods=['get'], renderer_classes=[CSVRenderer])
+    def export(self, request, pk=None):
+        """
+        CSV-выгрузка позиций (обоих реестров), вошедших в это ОДНО погашение —
+        get_object() уже применяет обычный owner-scoping (get_queryset()
+        выше), отдельной проверки не нужно.
+        """
+        import csv
+        from django.http import HttpResponse
+
+        settlement = self.get_object()
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="debt-settlement-{settlement.id}.csv"'
+        response.write('﻿')
+        writer = csv.writer(response)
+        writer.writerow(['Номер', 'Тип', 'Описание', 'Месяц', 'Сумма'])
+        for debt in settlement.tariff_debts.select_related('tariff', 'addon').all():
+            description = debt.addon.name if debt.addon_id else (debt.tariff.name if debt.tariff_id else '')
+            writer.writerow([debt.reference, 'Тариф', description, debt.month, debt.amount])
+        for debt in settlement.service_fee_debts.select_related('booking').all():
+            description = debt.booking.booking_number if debt.booking_id else ''
+            writer.writerow([debt.reference, 'Сервисный сбор', description, debt.month, debt.amount])
+        return response
 
 
 class DebtViewSet(viewsets.GenericViewSet):

@@ -138,9 +138,10 @@ class PlatformCommission(models.Model):
     )
     charge_service_fee_debt_for_manual_bookings = models.BooleanField(
         default=False, verbose_name='Начислять долг по сервисному сбору за ручные брони',
-        help_text='Владельцы с этой комиссией — при создании брони вручную (Booking.is_manual=True) '
-                   'сразу начисляется ServiceFeeDebt на сумму сервисного сбора (та же формула, что и '
-                   'для гостевых броней через виджет), вместо того чтобы сбор вообще не взимался. '
+        help_text='Владельцы с этой комиссией — при ЗАВЕРШЕНИИ вручную созданной брони '
+                   '(Booking.is_manual=True, переход status→completed) начисляется ServiceFeeDebt на '
+                   'сумму сервисного сбора от финальной total_price (та же формула, что и для '
+                   'гостевых броней через виджет), вместо того чтобы сбор вообще не взимался. '
                    'См. payments.services.accrue_manual_booking_service_fee_debt.'
     )
     created_at = models.DateTimeField(auto_now_add=True)
@@ -180,6 +181,7 @@ class Payment(models.Model):
         ('subscription', 'Оплата подписки'),
         ('manual', 'Оплата проживания напрямую владельцу (мимо сервиса)'),
         ('debt_settlement', 'Погашение долга (тарифного и/или по сервисному сбору)'),
+        ('addon_activation', 'Включение доп. услуги тарифа сразу (без долга)'),
     ]
 
     # Связи
@@ -415,6 +417,8 @@ class Payment(models.Model):
             self._activate_subscription()
         elif self.payment_type == 'debt_settlement':
             self._apply_debt_settlement()
+        elif self.payment_type == 'addon_activation':
+            self._activate_addon()
 
         self._notify_payment_received()
 
@@ -676,6 +680,30 @@ class Payment(models.Model):
             from_balance_amount=from_balance,
         )
 
+    def _activate_addon(self):
+        """
+        Активирует доп. услугу тарифа после успешной оплаты СРАЗУ (без
+        долга) — см. payments.services.create_addon_activation_payment.
+        Списание с баланса — здесь же (если оплачено provider=balance),
+        аналог _deduct_from_balance, но withdrawal и без привязки к тарифу.
+        """
+        from accounts.models import TariffAddon, UserTariffAddon, Transaction
+
+        if self.provider_id and self.provider.slug == 'balance':
+            Transaction.objects.create(
+                user=self.user, amount=self.amount, transaction_type='withdrawal',
+                description=f'Включение доп. услуги тарифа с баланса (платёж #{self.id})',
+            )
+
+        addon = TariffAddon.objects.filter(pk=self.metadata.get('addon_id')).first()
+        if not addon:
+            return
+        # Идемпотентность (повторный вызов, например ретрай вебхука) — не
+        # создавать второй активный эпизод для той же услуги.
+        if UserTariffAddon.objects.filter(owner=self.user, addon=addon, deactivated_at__isnull=True).exists():
+            return
+        UserTariffAddon.objects.create(owner=self.user, addon=addon)
+
     def _process_booking_service_fee(self):
         """
         Обработка оплаты сервисного сбора — успешный платёж снимает бронь с
@@ -789,8 +817,16 @@ class ServiceFeeDebt(models.Model):
     — платформа обычно получает сервисный сбор только от гостя через
     виджет; здесь тот же сбор начисляется владельцу в долг, если у его
     PlatformCommission включён charge_service_fee_debt_for_manual_bookings.
-    См. payments.services.accrue_manual_booking_service_fee_debt/
-    reverse_manual_booking_service_fee_debt.
+    Начисляется ровно один раз — в момент завершения брони (status→completed),
+    от финальной total_price на тот момент, см.
+    payments.services.accrue_manual_booking_service_fee_debt.
+
+    is_reversed/reversed_at — исторические поля от прежней схемы (долг
+    начислялся при создании брони и сторнировался при отмене). Начиная с
+    перехода на начисление по завершении отменить уже completed-бронь
+    нельзя (см. bookings.services.cancel_booking), так что новый код эти
+    поля больше не выставляет — оставлены только для уже существующих
+    строк, начисленных до перехода.
     """
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='service_fee_debts')
     booking = models.ForeignKey('bookings.Booking', on_delete=models.SET_NULL, null=True, blank=True,
