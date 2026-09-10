@@ -25,7 +25,7 @@ from .notifications import (
     notify_guest_booking_created, notify_guest_booking_confirmed, notify_guest_booking_canceled,
     notify_owner_booking_created, notify_owner_booking_confirmed, notify_owner_booking_canceled,
 )
-from .services import assert_booking_editable
+from .services import assert_booking_editable, assert_booking_not_completed_for_owner
 from core.permissions import (
     IsOwnerOrReadOnly, HasActiveSubscription, resolve_owner_for_write, get_effective_owner,
     get_effective_units_queryset,
@@ -98,6 +98,11 @@ class BookingViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Booking.objects.filter(unit__in=get_effective_units_queryset(self.request)).distinct()
 
+    def perform_destroy(self, instance):
+        """Завершённую бронь владелец удалить не может — см. assert_booking_not_completed_for_owner."""
+        assert_booking_not_completed_for_owner(instance, self.request.user)
+        instance.delete()
+
     def perform_create(self, serializer):
         """Создание бронирования"""
         unit = serializer.validated_data.get('unit')
@@ -129,10 +134,15 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         """
-        Правки владельца недопустимы, пока бронь awaiting_payment или
-        source=channel — см. bookings.services.assert_booking_editable.
+        Правки владельца недопустимы, пока бронь awaiting_payment, source=
+        channel (см. bookings.services.assert_booking_editable), или бронь
+        уже завершена — кроме комментария, его владелец может править даже
+        у завершённой брони (см. assert_booking_not_completed_for_owner).
         """
         assert_booking_editable(serializer.instance)
+        assert_booking_not_completed_for_owner(
+            serializer.instance, self.request.user, changed_fields=serializer.validated_data.keys()
+        )
         serializer.save()
 
     @extend_schema(
@@ -148,6 +158,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """Добавить взрослого гостя (guest_id) и/или ребёнка (child_age) к бронированию"""
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         guest_id = request.data.get('guest_id')
         child_age = request.data.get('child_age')
         is_main = request.data.get('is_main', False)
@@ -210,6 +221,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         guest_id = request.data.get('guest_id')
         booking_guest_id = request.data.get('booking_guest_id')
 
@@ -256,6 +268,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         booking_guest_id = request.data.get('booking_guest_id')
         if not booking_guest_id:
             raise ValidationError({'detail': _('Необходимо указать booking_guest_id')})
@@ -316,6 +329,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         service_id = request.data.get('service_id')
         quantity = request.data.get('quantity', 1)
         price_override = request.data.get('price_override')
@@ -369,6 +383,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         """Удалить услугу из бронирования — симметрично вычитает уже начисленную за неё сумму из total_price."""
         booking = self.get_object()
         assert_booking_editable(booking)
+        assert_booking_not_completed_for_owner(booking, request.user)
         service_id = request.data.get('service_id')
 
         if not service_id:

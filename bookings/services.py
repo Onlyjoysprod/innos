@@ -135,6 +135,42 @@ def assert_booking_editable(booking):
         })
 
 
+COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS = {'comment'}
+
+
+def assert_booking_not_completed_for_owner(booking, user, changed_fields=None):
+    """
+    Завершённую (completed) бронь владелец/менеджер редактировать не может
+    (состав гостей, услуги, поля самой брони) и не может удалить — только
+    суперпользователь. Отдельная от assert_booking_editable точка проверки
+    (та не различает superuser), вызывается ТАМИ ЖЕ, где и она, кроме
+    record_manual_payment/record_manual_refund — фиксация оффлайн-оплаты/
+    возврата после выезда гостя остаётся обычной бухгалтерской операцией, а
+    не правкой брони.
+
+    changed_fields (только для perform_update — остальные вызывающие места
+    его не передают, там правка всегда конкретное действие целиком, не
+    набор полей) — если ВСЕ изменяемые поля входят в
+    COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS ({'comment'}), владельцу
+    разрешаем: комментарий — заметка для внутреннего использования, не
+    влияет ни на что содержательное в брони.
+
+    Смысл ограничения: не позволять задним числом переписывать историю уже
+    состоявшегося заезда/выезда (даты, гости, услуги, стоимость) — та же
+    логика, что и у "нельзя редактировать брони source=channel" выше, только
+    для другой причины неизменности данных. Правка гостевых данных для
+    сверки/МВД (Guest.* через GuestViewSet) сюда не относится — та не
+    завязана на конкретную бронь и остаётся доступна всегда.
+    """
+    if booking.status != 'completed' or user.is_superuser:
+        return
+    if changed_fields is not None and set(changed_fields) <= COMPLETED_BOOKING_OWNER_EDITABLE_FIELDS:
+        return
+    raise ValidationError({
+        'detail': _('Бронь завершена — редактирование недоступно (только суперпользователю)')
+    })
+
+
 def confirm_booking(booking):
     """
     Переход pending → confirmed. Из любого другого статуса — ошибка.

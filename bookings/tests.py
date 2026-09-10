@@ -2095,6 +2095,90 @@ class BookingCheckInCheckOutTests(APITestCase):
         self.assertIsNotNone(self.booking.actual_check_in_at)
 
 
+class CompletedBookingOwnerLockTests(APITestCase):
+    """
+    Завершённую бронь владелец/менеджер не может редактировать (кроме
+    комментария) или удалить — только суперпользователь. См.
+    bookings.services.assert_booking_not_completed_for_owner.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('completed_lock_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def _make_completed_booking(self, **extra):
+        today = date.today()
+        defaults = dict(
+            unit=self.unit, check_in=today - timedelta(days=6), check_out=today - timedelta(days=2),
+            guests_count=1, is_manual=True, total_price=Decimal('1000'), status='completed', source='owner',
+        )
+        defaults.update(extra)
+        return Booking.objects.create(**defaults)
+
+    def test_owner_cannot_edit_completed_booking(self):
+        booking = self._make_completed_booking()
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={'total_price': '5000.00'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_can_edit_comment_on_completed_booking(self):
+        booking = self._make_completed_booking()
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={'comment': 'заметка'}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.comment, 'заметка')
+
+    def test_owner_cannot_mix_comment_with_other_fields_on_completed_booking(self):
+        booking = self._make_completed_booking()
+        resp = self.client.patch(f'/api/v1/bookings/{booking.id}/', data={
+            'comment': 'заметка', 'total_price': '5000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_cannot_add_service_to_completed_booking(self):
+        from services.models import Service
+
+        booking = self._make_completed_booking()
+        service = Service.objects.create(user=self.owner, name='S', price=Decimal('10'))
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/add_service/', data={
+            'service_id': service.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_cannot_delete_completed_booking(self):
+        booking = self._make_completed_booking()
+        resp = self.client.delete(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_owner_can_delete_non_completed_booking(self):
+        """Контрольный тест — удаление не завершённых броней по-прежнему работает как раньше."""
+        booking = self._make_completed_booking(status='confirmed')
+        resp = self.client.delete(f'/api/v1/bookings/{booking.id}/')
+        self.assertEqual(resp.status_code, 204, resp.data)
+
+    def test_superuser_can_edit_completed_booking(self):
+        superuser = create_active_user('completed_lock_superuser', tariff=self.trial)
+        superuser.is_superuser = True
+        superuser.save()
+        booking = self._make_completed_booking()
+
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(superuser))
+        resp = self.client.patch(
+            f'/api/v1/bookings/{booking.id}/', data={'comment': 'fixed by support'}, format='json',
+            HTTP_X_ACT_AS_USER=str(self.owner.id),
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+
+    def test_owner_can_still_record_manual_payment_on_completed_booking(self):
+        booking = self._make_completed_booking(total_price=Decimal('1000'))
+        resp = self.client.post(f'/api/v1/bookings/{booking.id}/record_manual_payment/', data={
+            'amount': '500.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+
 class TimezoneAwareCheckInOutTests(APITestCase):
     """
     check_in/check_out сравнивают дату заезда/выезда в часовом поясе
