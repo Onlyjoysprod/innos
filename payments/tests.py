@@ -289,7 +289,7 @@ class SubscriptionBalancePaymentTests(APITestCase):
                           handler_class='payments.handlers.TariffDebtHandler')
         )
         debt_provider = PaymentProvider.objects.get(slug='tariff_debt')
-        user = create_active_user('debt_choice_user', tariff=self.trial, balance=Decimal('0'), credit_enabled=True)
+        user = create_active_user('debt_choice_user', tariff=self.trial, balance=Decimal('0'))
 
         payment = create_subscription_payment(user, self.paid_tariff, provider=debt_provider)
         self.assertEqual(payment.status, 'paid')
@@ -315,30 +315,10 @@ class SubscriptionBalancePaymentTests(APITestCase):
         )
         debt_provider = PaymentProvider.objects.get(slug='tariff_debt')
         expensive_tariff = make_tariff('__test_debt_over_limit__', duration_days=30, price=25000)
-        user = create_active_user(
-            'debt_over_limit_user', tariff=self.trial, balance=Decimal('0'), credit_enabled=True
-        )
+        user = create_active_user('debt_over_limit_user', tariff=self.trial, balance=Decimal('0'))
 
         with self.assertRaises(ValidationError):
             create_subscription_payment(user, expensive_tariff, provider=debt_provider)
-
-    def test_explicit_tariff_debt_option_rejected_when_credit_disabled(self):
-        """credit_enabled — эталон правды: выключен у владельца — опция «в долг» недоступна вообще."""
-        from rest_framework.exceptions import ValidationError
-
-        PaymentProvider.objects.get_or_create(
-            slug='tariff_debt',
-            defaults=dict(name='Тариф в долг', config={}, is_active=True, is_default=False,
-                          commission_percent=0, commission_fixed=0,
-                          handler_class='payments.handlers.TariffDebtHandler')
-        )
-        debt_provider = PaymentProvider.objects.get(slug='tariff_debt')
-        user = create_active_user(
-            'debt_credit_disabled_user', tariff=self.trial, balance=Decimal('0'), credit_enabled=False,
-        )
-
-        with self.assertRaises(ValidationError):
-            create_subscription_payment(user, self.paid_tariff, provider=debt_provider)
 
     def test_create_subscription_payment_rejects_trial_tariff_directly(self):
         """
@@ -1437,12 +1417,9 @@ class WebhookFailureAutoCancelsAwaitingPaymentBookingTests(APITestCase):
 
 class ManualBookingServiceFeeDebtTests(APITestCase):
     """
-    Unit-тесты самой accrue_manual_booking_service_fee_debt() — долг по
-    сервисному сбору с ручных броней (только если у комиссии владельца
-    включён charge_service_fee_debt_for_manual_bookings). Функция сама по
-    себе не завязана на статус брони — КОГДА её вызывать (только при
-    завершении, не при создании) проверяется отдельно интеграционными
-    тестами в bookings.tests.CompletedBookingServiceFeeDebtAndLockTests.
+    accrue_manual_booking_service_fee_debt/reverse_manual_booking_service_fee_debt —
+    долг по сервисному сбору с ручных броней (только если у комиссии
+    владельца включён charge_service_fee_debt_for_manual_bookings).
     """
 
     def setUp(self):
@@ -1451,7 +1428,7 @@ class ManualBookingServiceFeeDebtTests(APITestCase):
         from payments.models import PlatformCommission
 
         self.trial = make_trial_tariff()
-        self.owner = create_active_user('debt_manual_owner', tariff=self.trial, credit_enabled=True)
+        self.owner = create_active_user('debt_manual_owner', tariff=self.trial)
         self.commission = PlatformCommission.objects.create(
             name='__test_manual_debt_commission__', commission_percent=Decimal('10'),
             commission_fixed=Decimal('0'), is_active=True,
@@ -1490,17 +1467,18 @@ class ManualBookingServiceFeeDebtTests(APITestCase):
         self.assertIsNone(debt)
         self.assertFalse(ServiceFeeDebt.objects.filter(booking=booking).exists())
 
-    def test_no_debt_when_credit_disabled_even_if_commission_flag_enabled(self):
-        """credit_enabled — эталон правды: комиссия разрешает, но кредит у владельца выключен — не начисляем."""
-        from payments.services import accrue_manual_booking_service_fee_debt
-        from payments.models import ServiceFeeDebt
+    def test_cancel_booking_reverses_debt_even_if_settled(self):
+        from payments.services import accrue_manual_booking_service_fee_debt, apply_debt_settlement
+        from bookings.services import cancel_booking
 
-        self.owner.credit_enabled = False
-        self.owner.save()
         booking = self._make_booking()
         debt = accrue_manual_booking_service_fee_debt(booking)
-        self.assertIsNone(debt)
-        self.assertFalse(ServiceFeeDebt.objects.filter(booking=booking).exists())
+        apply_debt_settlement(
+            self.owner, service_fee_debt_ids=[debt.id], settled_via='superuser_writeoff', settled_by=self.owner
+        )
+        cancel_booking(booking, reason='owner')
+        debt.refresh_from_db()
+        self.assertTrue(debt.is_reversed)
 
 
 class DebtSettlementTests(APITestCase):
@@ -1630,9 +1608,7 @@ class TariffAddonTests(APITestCase):
         self.plan.addons.add(self.addon)
         TariffAddonPrice.objects.create(tariff=self.tariff_1m, addon=self.addon, price=Decimal('100'))
         TariffAddonPrice.objects.create(tariff=self.tariff_6m, addon=self.addon, price=Decimal('80'))
-        self.owner = create_active_user(
-            'addon_owner', tariff=self.tariff_1m, balance=Decimal('0'), credit_enabled=True,
-        )
+        self.owner = create_active_user('addon_owner', tariff=self.tariff_1m, balance=Decimal('0'))
 
     def test_price_differs_by_tariff_duration(self):
         from accounts.models import TariffAddonPrice
@@ -1680,43 +1656,3 @@ class TariffAddonTests(APITestCase):
         )
         payment = create_subscription_payment(self.owner, self.tariff_1m, provider=gateway)
         self.assertEqual(payment.amount, self.tariff_1m.price + Decimal('100'))
-
-    def test_activate_in_debt_rejected_when_credit_disabled(self):
-        from rest_framework.exceptions import ValidationError
-        from payments.services import activate_tariff_addon
-
-        self.owner.credit_enabled = False
-        self.owner.save()
-        with self.assertRaises(ValidationError):
-            activate_tariff_addon(self.owner, self.addon)
-
-    def test_activate_with_payment_works_regardless_of_credit(self):
-        """
-        create_addon_activation_payment — единственный способ, когда
-        credit_enabled=False, и просто альтернатива activate_tariff_addon,
-        когда включён. Здесь баланс покрывает цену полностью — активация
-        сразу, без долга.
-        """
-        from payments.services import create_addon_activation_payment
-        from accounts.models import Transaction, UserTariffAddon
-
-        PaymentProvider.objects.get_or_create(
-            slug='balance',
-            defaults=dict(name='Баланс', config={}, is_active=True, is_default=False,
-                          commission_percent=0, commission_fixed=0,
-                          handler_class='payments.handlers.BalanceHandler')
-        )
-        self.owner.credit_enabled = False
-        self.owner.save()
-        Transaction.objects.create(user=self.owner, amount=Decimal('100'), transaction_type='deposit')
-        self.owner.refresh_from_db()
-
-        payment = create_addon_activation_payment(self.owner, self.addon)
-        self.assertEqual(payment.status, 'paid')
-        self.assertEqual(payment.provider.slug, 'balance')
-
-        self.owner.refresh_from_db()
-        self.assertEqual(self.owner.balance, Decimal('0'))
-        user_addon = UserTariffAddon.objects.get(owner=self.owner, addon=self.addon)
-        self.assertTrue(user_addon.is_active)
-        self.assertIsNone(user_addon.debt)  # оплачено сразу, без долга

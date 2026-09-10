@@ -109,11 +109,11 @@ class TransactionAdmin(admin.ModelAdmin):
 class CustomUserAdmin(UserAdmin):
     list_display = [
         'id', 'username', 'email', 'phone', 'company_name',
-        'tariff', 'subscription_expires_at', 'balance', 'credit_enabled', 'get_platform_commission',
+        'tariff', 'subscription_expires_at', 'balance', 'get_platform_commission',
         'hotel_count', 'add_hotel_link', 'is_active', 'created_at'
     ]
 
-    list_filter = ['is_active', 'credit_enabled', 'tariff', 'date_joined']
+    list_filter = ['is_active', 'tariff', 'date_joined']
     search_fields = ['username', 'first_name', 'last_name', 'email', 'phone', 'company_name']
 
     list_display_links = ['id', 'username']
@@ -141,7 +141,7 @@ class CustomUserAdmin(UserAdmin):
                            'валюта едина на весь аккаунт без переопределения.'
         }),
         ('Тариф и баланс', {
-            'fields': ('tariff', 'subscription_expires_at', 'balance', 'credit_enabled')
+            'fields': ('tariff', 'subscription_expires_at', 'balance')
         }),
         ('Комиссия платформы', {
             'fields': ('platform_commission',)

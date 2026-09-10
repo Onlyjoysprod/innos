@@ -301,7 +301,7 @@ class CheckSubscriptionsCommandTests(APITestCase):
         )
         paid_tariff = make_tariff('__test_paid_autorenew_debt__', price=500)
         owner = create_active_user(
-            'notif_autorenew_poor', tariff=paid_tariff, auto_renew=True, balance=100, credit_enabled=True,
+            'notif_autorenew_poor', tariff=paid_tariff, auto_renew=True, balance=100,
         )
         owner.subscription_expires_at = timezone.now() + timedelta(days=1)
         owner.save()
@@ -337,7 +337,7 @@ class CheckSubscriptionsCommandTests(APITestCase):
         # одного автопродления по этой цене достаточно, чтобы его превысить.
         paid_tariff = make_tariff('__test_paid_autorenew_limit__', price=25000)
         owner = create_active_user(
-            'notif_autorenew_limit', tariff=paid_tariff, auto_renew=True, balance=0, credit_enabled=True,
+            'notif_autorenew_limit', tariff=paid_tariff, auto_renew=True, balance=0,
         )
         owner.subscription_expires_at = timezone.now() + timedelta(days=1)
         owner.save()
@@ -349,31 +349,6 @@ class CheckSubscriptionsCommandTests(APITestCase):
         self.assertTrue(
             Notification.objects.filter(
                 recipient=owner, event_type='subscription_autorenew_debt_limit'
-            ).exists()
-        )
-
-    def test_autorenew_insufficient_balance_skips_payment_when_credit_disabled(self):
-        """
-        credit_enabled=False (по умолчанию) — восстановленное прежнее (до
-        долговой системы) поведение: платёж не создаётся вовсе, TariffDebt
-        не начисляется, шлётся именно subscription_autorenew_failed.
-        """
-        paid_tariff = make_tariff('__test_paid_autorenew_no_credit__', price=500)
-        owner = create_active_user(
-            'notif_autorenew_no_credit', tariff=paid_tariff, auto_renew=True, balance=100,
-            credit_enabled=False,
-        )
-        owner.subscription_expires_at = timezone.now() + timedelta(days=1)
-        owner.save()
-
-        call_command('check_subscriptions')
-
-        self.assertFalse(Payment.objects.filter(user=owner, payment_type='subscription').exists())
-        from payments.models import TariffDebt
-        self.assertFalse(TariffDebt.objects.filter(owner=owner).exists())
-        self.assertTrue(
-            Notification.objects.filter(
-                recipient=owner, event_type='subscription_autorenew_failed'
             ).exists()
         )
 

@@ -39,7 +39,6 @@ from .serializers import (
     CustomTokenObtainPairSerializer, CookieTokenRefreshSerializer,
     ResendConfirmationSerializer, StaffCreateSerializer, StaffSerializer,
     TariffAddonSerializer, UserTariffAddonSerializer, UserTariffAddonCreateSerializer,
-    UserTariffAddonActivateWithPaymentSerializer,
 )
 import uuid
 from django.utils import timezone
@@ -512,34 +511,6 @@ class UserTariffAddonViewSet(viewsets.ReadOnlyModelViewSet):
             'debt_created': {'reference': user_addon.debt.reference, 'amount': user_addon.debt.amount}
             if user_addon.debt else None,
         }, status=status.HTTP_201_CREATED)
-
-    @extend_schema(
-        request=UserTariffAddonActivateWithPaymentSerializer,
-        responses={201: PaymentSerializer},
-        description='Включить доп. услугу оплатой СРАЗУ (без долга) — провайдер или баланс. Доступно '
-                    'независимо от credit_enabled: единственный способ, если кредит выключен, иначе — '
-                    'альтернатива POST /my-tariff-addons/ (активация в долг). Услуга активируется по '
-                    'факту оплаты (см. Payment.status) — синхронно для balance/тестового провайдера, '
-                    'по вебхуку для реального.',
-    )
-    @action(detail=False, methods=['post'])
-    def activate_with_payment(self, request):
-        from payments.models import PaymentProvider
-        from payments.services import create_addon_activation_payment
-
-        serializer = UserTariffAddonActivateWithPaymentSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        owner = resolve_owner_for_write(request) if request.user.is_superuser else request.user.effective_owner
-
-        provider = None
-        provider_id = serializer.validated_data.get('provider_id')
-        if provider_id:
-            provider = PaymentProvider.objects.filter(pk=provider_id, is_active=True).first()
-            if not provider:
-                raise ValidationError({'detail': _('Провайдер не найден или неактивен')})
-
-        payment = create_addon_activation_payment(owner, serializer.validated_data['addon'], provider=provider)
-        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         responses={200: inline_serializer('TariffAddonDeactivatePreview', {
