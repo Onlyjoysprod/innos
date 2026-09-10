@@ -124,6 +124,13 @@ class BookingViewSet(viewsets.ModelViewSet):
             from payments.services import record_manual_booking_payment
             record_manual_booking_payment(booking, payment_type=payment_type)
 
+        if booking.is_manual:
+            # Долг по сервисному сбору — отдельно от факта оплаты проживания
+            # выше (payment_type может быть не передан вовсе), см.
+            # PlatformCommission.charge_service_fee_debt_for_manual_bookings.
+            from payments.services import accrue_manual_booking_service_fee_debt
+            accrue_manual_booking_service_fee_debt(booking)
+
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)
 

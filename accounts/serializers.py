@@ -10,7 +10,10 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, Toke
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 from rest_framework_simplejwt.settings import api_settings as simplejwt_settings
-from .models import User, Tariff, TariffPlan, Transaction, MANAGER_NOTIFICATION_CATEGORIES
+from .models import (
+    User, Tariff, TariffPlan, Transaction, MANAGER_NOTIFICATION_CATEGORIES,
+    TariffAddon, TariffAddonPrice, UserTariffAddon,
+)
 from .utils import get_user_attempts, reset_attempts
 
 
@@ -145,31 +148,51 @@ class ChangePasswordSerializer(serializers.Serializer):
         return data
 
 
+class TariffAddonSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TariffAddon
+        fields = ['id', 'name', 'description', 'is_active']
+
+
 class TariffPlanSerializer(serializers.ModelSerializer):
+    addons = TariffAddonSerializer(many=True, read_only=True)
+
     class Meta:
         model = TariffPlan
         fields = [
             'id', 'name', 'description', 'max_hotels', 'max_units', 'max_services',
             'max_managers', 'max_sales_channels', 'max_widgets', 'max_email_templates',
-            'max_rate_plans', 'is_trial', 'is_recommended',
+            'max_rate_plans', 'negative_balance_limit', 'monthly_service_fee_bonus_threshold',
+            'is_trial', 'is_recommended', 'addons',
         ]
+
+
+class TariffAddonPriceSerializer(serializers.ModelSerializer):
+    addon = TariffAddonSerializer(read_only=True)
+
+    class Meta:
+        model = TariffAddonPrice
+        fields = ['id', 'addon', 'price']
 
 
 class TariffSerializer(serializers.ModelSerializer):
     """
     plan вложен целиком (не просто id) — фронт группирует список тарифов по
-    plan.id и показывает план (название/лимиты/is_trial) один раз, а под ним
-    — варианты по срокам (price/duration_days каждой строки Tariff). Лимиты/
-    is_trial больше не дублируются на верхнем уровне ответа — раньше это были
-    поля самого Tariff, теперь общий источник истины — вложенный plan.
+    plan.id и показывает план (название/лимиты/is_trial/доступные доп.
+    услуги) один раз, а под ним — варианты по срокам (price/duration_days
+    каждой строки Tariff, и цена доп. услуг ИМЕННО для этого срока —
+    addon_prices). Лимиты/is_trial больше не дублируются на верхнем уровне
+    ответа — раньше это были поля самого Tariff, теперь общий источник
+    истины — вложенный plan.
     """
     plan = TariffPlanSerializer(read_only=True)
+    addon_prices = TariffAddonPriceSerializer(many=True, read_only=True)
 
     class Meta:
         model = Tariff
         fields = [
             'id', 'plan', 'name', 'description', 'price', 'duration_days',
-            'is_active', 'is_for_all', 'created_at', 'updated_at',
+            'is_active', 'is_for_all', 'addon_prices', 'created_at', 'updated_at',
         ]
 
 
@@ -178,6 +201,23 @@ class TransactionSerializer(serializers.ModelSerializer):
         model = Transaction
         fields = ['id', 'user', 'amount', 'transaction_type', 'description', 'created_at']
         read_only_fields = ['id', 'created_at']
+
+
+class UserTariffAddonSerializer(serializers.ModelSerializer):
+    addon_name = serializers.CharField(source='addon.name', read_only=True)
+    # BooleanField(read_only=True), а не ReadOnlyField() — источник это @property
+    # (deactivated_at is None), а не модельное поле; ReadOnlyField не даёт
+    # drf-spectacular вывести тип (генерировался string вместо boolean).
+    is_active = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = UserTariffAddon
+        fields = ['id', 'addon', 'addon_name', 'activated_at', 'deactivated_at', 'is_active', 'debt']
+        read_only_fields = ['activated_at', 'deactivated_at', 'debt']
+
+
+class UserTariffAddonCreateSerializer(serializers.Serializer):
+    addon = serializers.PrimaryKeyRelatedField(queryset=TariffAddon.objects.filter(is_active=True))
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

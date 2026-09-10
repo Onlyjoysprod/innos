@@ -12,6 +12,69 @@ class SubscriptionStatusSerializer(serializers.Serializer):
     auto_renew = serializers.BooleanField()
 
 
+class ServiceFeeDebtMonthSerializer(serializers.Serializer):
+    month = serializers.DateField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    bonus_eligible = serializers.BooleanField(
+        help_text='Совокупный сервисный сбор месяца (оплаченный гостями + начисленный в долг) достиг '
+                   'TariffPlan.monthly_service_fee_bonus_threshold — при погашении долга за этот месяц '
+                   'будет применена бонус-скидка (если ещё не выдавалась).'
+    )
+
+
+class DebtSerializer(serializers.Serializer):
+    """
+    Долг — отдельный от balance учёт (см. payments.models.TariffDebt/
+    ServiceFeeDebt). outstanding_total — та же сумма, что используется для
+    блокировки доступа (is_blocked, TariffPlan.negative_balance_limit).
+
+    gross_*/settled_* следуют той же логике total/this_month, что и revenue
+    выше — gross считается по accrued_at (когда долг НАЧИСЛЕН), settled — по
+    DebtSettlement.created_at (когда долг ПОГАШЕН), это разные моменты
+    времени (долг, начисленный в одном месяце, может быть погашен в другом).
+    outstanding_total (остаток к погашению) НЕ зависит от month — как и
+    revenue.amount_due_total, это всегда «живое» текущее состояние.
+    """
+    gross_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, help_text='Начислено всего (тариф + сервисный сбор), без сторно.'
+    )
+    gross_this_month = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Начислено за календарный месяц из ?month=YYYY-MM (или текущий, если не передан) — по accrued_at.'
+    )
+    settled_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Погашено всего (оплата + отмечено суперпользователем + списано без оплаты — все три способа).'
+    )
+    settled_this_month = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Погашено за календарный месяц из ?month=YYYY-MM — по DebtSettlement.created_at '
+                   '(когда произошло погашение, не когда был начислен сам долг).'
+    )
+    outstanding_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, help_text='Остаток к погашению — «живая» сумма, не зависит от month.'
+    )
+    tariff_outstanding = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_outstanding = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service_fee_by_month = ServiceFeeDebtMonthSerializer(many=True)
+    is_blocked = serializers.BooleanField()
+    paid_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, help_text='Погашено реальной оплатой (DebtSettlement.settled_via=payment).'
+    )
+    marked_paid_by_superuser_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Отмечено оплаченным суперпользователем (деньги получены напрямую, вне системы).'
+    )
+    written_off_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Списано суперпользователем без оплаты (прощено) — реальная потеря платформы.'
+    )
+    written_off_this_month = serializers.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='То же, но за календарный месяц из ?month=YYYY-MM — по DebtSettlement.created_at.'
+    )
+
+
 class ResourceCountsSerializer(serializers.Serializer):
     hotels = serializers.IntegerField()
     units = serializers.IntegerField()
@@ -124,6 +187,7 @@ class DashboardStatsSerializer(serializers.Serializer):
     """Общая сводка для владельца: подписка, счётчики объектов, брони, выручка."""
     subscription = SubscriptionStatusSerializer()
     balance = serializers.DecimalField(max_digits=10, decimal_places=2)
+    debt = DebtSerializer()
     counts = ResourceCountsSerializer()
     bookings = BookingCountsSerializer()
     bookings_this_month = BookingCountsSerializer(

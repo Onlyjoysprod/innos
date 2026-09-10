@@ -288,8 +288,18 @@ class CheckSubscriptionsCommandTests(APITestCase):
             Notification.objects.filter(recipient=expired_owner, event_type='subscription_expired').exists()
         )
 
-    def test_autorenew_insufficient_balance_notifies_and_skips_payment(self):
-        paid_tariff = make_tariff('__test_paid_autorenew__', price=500)
+    def test_autorenew_insufficient_balance_goes_partially_into_debt(self):
+        """
+        Баланс больше никогда не блокирует автопродление — списывается что
+        можно с баланса (без ухода в минус), остаток уходит в TariffDebt.
+        """
+        PaymentProvider.objects.get_or_create(
+            slug='tariff_debt',
+            defaults=dict(name='Тариф в долг', config={}, is_active=True, is_default=False,
+                          commission_percent=0, commission_fixed=0,
+                          handler_class='payments.handlers.TariffDebtHandler')
+        )
+        paid_tariff = make_tariff('__test_paid_autorenew_debt__', price=500)
         owner = create_active_user(
             'notif_autorenew_poor', tariff=paid_tariff, auto_renew=True, balance=100,
         )
@@ -298,12 +308,49 @@ class CheckSubscriptionsCommandTests(APITestCase):
 
         call_command('check_subscriptions')
 
-        self.assertTrue(
+        payment = Payment.objects.get(user=owner, payment_type='subscription')
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.provider.slug, 'tariff_debt')
+
+        owner.refresh_from_db()
+        self.assertEqual(owner.balance, 0)
+
+        from payments.models import TariffDebt
+        debt = TariffDebt.objects.get(owner=owner, payment=payment)
+        self.assertEqual(debt.amount, 400)
+
+        self.assertFalse(
             Notification.objects.filter(
                 recipient=owner, event_type='subscription_autorenew_failed'
             ).exists()
         )
-        self.assertFalse(Payment.objects.filter(user=owner, payment_type='subscription').exists())
+
+    def test_autorenew_disabled_when_debt_reaches_limit(self):
+        """Долг после автопродления достиг лимита плана — auto_renew выключается, шлётся уведомление."""
+        PaymentProvider.objects.get_or_create(
+            slug='tariff_debt',
+            defaults=dict(name='Тариф в долг', config={}, is_active=True, is_default=False,
+                          commission_percent=0, commission_fixed=0,
+                          handler_class='payments.handlers.TariffDebtHandler')
+        )
+        # Дефолтный лимит плана -20000 (accounts.models.TariffPlan.negative_balance_limit) —
+        # одного автопродления по этой цене достаточно, чтобы его превысить.
+        paid_tariff = make_tariff('__test_paid_autorenew_limit__', price=25000)
+        owner = create_active_user(
+            'notif_autorenew_limit', tariff=paid_tariff, auto_renew=True, balance=0,
+        )
+        owner.subscription_expires_at = timezone.now() + timedelta(days=1)
+        owner.save()
+
+        call_command('check_subscriptions')
+
+        owner.refresh_from_db()
+        self.assertFalse(owner.auto_renew)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=owner, event_type='subscription_autorenew_debt_limit'
+            ).exists()
+        )
 
     def test_autorenew_sufficient_balance_charges_and_no_failure_notification(self):
         PaymentProvider.objects.get_or_create(

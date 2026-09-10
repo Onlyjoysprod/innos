@@ -592,6 +592,58 @@ class HasActiveSubscriptionPermissionTests(APITestCase):
         self.assertEqual(scoped_resp.data['count'], 1)
 
 
+class DebtBlockedPermissionTests(APITestCase):
+    """
+    is_debt_blocked() блокирует запись через HasActiveSubscription (тот же
+    эффект, что и истёкшая подписка) при достижении лимита долга — по
+    СУММЕ обоих реестров (TariffDebt + ServiceFeeDebt), не только тарифного.
+    """
+
+    def setUp(self):
+        from decimal import Decimal
+        # Дефолтный лимит плана -20000 (accounts.models.TariffPlan.negative_balance_limit).
+        self.paid_tariff = make_tariff('__test_debt_block_tariff__', duration_days=30, price=500)
+        self.user = create_active_user('debtblockguy', tariff=self.paid_tariff)
+
+    def test_below_limit_can_write(self):
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        resp = self.client.post('/api/v1/services/', data={'name': 'S', 'price': '1.00'}, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_combined_debt_over_limit_blocks_write(self):
+        """Лимит достигается СУММОЙ тарифного и сервисного долга, не только одним из них."""
+        from decimal import Decimal
+        from django.utils import timezone
+        from payments.models import TariffDebt, ServiceFeeDebt
+
+        month = timezone.now().date().replace(day=1)
+        TariffDebt.objects.create(owner=self.user, tariff=self.paid_tariff, amount=Decimal('12000'), month=month)
+        ServiceFeeDebt.objects.create(owner=self.user, amount=Decimal('9000'), month=month)
+
+        self.assertTrue(self.user.is_debt_blocked())
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.user))
+        get_resp = self.client.get('/api/v1/services/')
+        self.assertEqual(get_resp.status_code, 200)  # чтение всегда доступно
+        post_resp = self.client.post('/api/v1/services/', data={'name': 'S', 'price': '1.00'}, format='json')
+        self.assertEqual(post_resp.status_code, 403)
+
+    def test_reversed_and_settled_debt_does_not_count(self):
+        from decimal import Decimal
+        from django.utils import timezone
+        from payments.models import TariffDebt, ServiceFeeDebt, DebtSettlement
+
+        month = timezone.now().date().replace(day=1)
+        settlement = DebtSettlement.objects.create(
+            owner=self.user, tariff_debt_amount=Decimal('12000'), settled_via='superuser_writeoff'
+        )
+        TariffDebt.objects.create(
+            owner=self.user, tariff=self.paid_tariff, amount=Decimal('12000'), month=month, settlement=settlement
+        )
+        ServiceFeeDebt.objects.create(owner=self.user, amount=Decimal('9000'), month=month, is_reversed=True)
+
+        self.assertFalse(self.user.is_debt_blocked())
+
+
 class AvatarTests(APITestCase):
     def setUp(self):
         self.trial = make_trial_tariff()

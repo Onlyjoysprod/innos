@@ -119,6 +119,29 @@ class BalanceHandler(PaymentHandler):
         raise NotImplementedError('У оплаты с баланса нет вебхука — платёж завершается синхронно')
 
 
+class TariffDebtHandler(PaymentHandler):
+    """
+    Тариф/автопродление "в долг" — копия BalanceHandler по механике:
+    провайдер синтетический, никакого реального эквайринга, платёж считается
+    оплаченным сразу (сама сумма при этом не списывается с баланса, а
+    уходит в TariffDebt — см. Payment._accrue_tariff_debt и
+    payments.services.create_subscription_payment).
+    """
+
+    def create_payment(self, payment):
+        return {
+            'external_id': f'tariff_debt_{uuid.uuid4().hex[:12]}',
+            'payment_url': None,
+            'external_status': 'paid',
+        }
+
+    def get_payment_status(self, external_id):
+        return 'paid'
+
+    def process_webhook(self, request):
+        raise NotImplementedError('У оплаты тарифа в долг нет вебхука — платёж завершается синхронно')
+
+
 def get_handler(provider):
     """
     Возвращает экземпляр обработчика для провайдера — по явно указанному

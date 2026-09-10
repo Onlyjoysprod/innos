@@ -145,11 +145,16 @@ def get_effective_units_queryset(request):
 
 class HasActiveSubscription(permissions.BasePermission):
     """
-    Чтение доступно всегда. Запись запрещена, если подписка пользователя
-    не активна (истёк срок действия тарифа) — кроме оплаты подписки,
-    которая идёт через отдельный, не защищённый этим классом эндпоинт.
+    Чтение доступно всегда. Запись запрещена в двух случаях (кроме оплаты
+    подписки/погашения долга, которые идут через отдельные, не защищённые
+    этим классом эндпоинты — иначе заблокированный владелец не смог бы
+    расплатиться):
+    - подписка не активна (истёк срок действия тарифа);
+    - совокупный долг (TariffDebt + ServiceFeeDebt) достиг лимита тарифа
+      (accounts.models.User.is_debt_blocked) — тот же эффект, разное сообщение.
     """
     message = _('Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу.')
+    debt_message = _('Отрицательный баланс превысил допустимый лимит. Погасите долг, чтобы продолжить работу.')
 
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:
@@ -158,4 +163,11 @@ class HasActiveSubscription(permissions.BasePermission):
         if not user or not user.is_authenticated or user.is_superuser:
             return True
         # У менеджера нет своего тарифа/подписки — смотрим на владельца.
-        return user.effective_owner.has_active_subscription()
+        owner = user.effective_owner
+        if not owner.has_active_subscription():
+            self.message = _('Ваша подписка неактивна. Оплатите тариф, чтобы продолжить работу.')
+            return False
+        if owner.is_debt_blocked():
+            self.message = self.debt_message
+            return False
+        return True

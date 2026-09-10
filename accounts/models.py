@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
@@ -88,6 +89,30 @@ class TariffPlan(models.Model):
         default=False, verbose_name='Рекомендуемый план',
         help_text='Чисто для фронта — пометить план бейджем "рекомендуем". Ни на что в бэкенде не '
                    'влияет. Как и is_trial, одновременно может быть выставлен только у одного плана.'
+    )
+
+    negative_balance_limit = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal('-20000'),
+        verbose_name='Лимит долга (блокировка)',
+        help_text='Отрицательное число. Как только сумма непогашенного долга владельца '
+                   '(TariffDebt + ServiceFeeDebt, см. payments.services.get_total_outstanding_debt) '
+                   'достигает |этого значения| — аккаунт блокируется так же, как при истёкшей подписке '
+                   '(см. core.permissions.HasActiveSubscription, accounts.models.User.is_debt_blocked).'
+    )
+    monthly_service_fee_bonus_threshold = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name='Порог сервисного сбора для бонуса',
+        help_text='Если за календарный месяц совокупная сумма сервисного сбора владельца (оплаченного '
+                   'гостями + начисленного в долг по ручным броням — см. '
+                   'payments.services.get_monthly_service_fee_total) достигает этого значения, при '
+                   'погашении долга за этот месяц предоставляется разовая скидка = базовой стоимости '
+                   'тарифа (Tariff.price, без доп. услуг). Пусто — бонус для этого плана отключён.'
+    )
+    addons = models.ManyToManyField(
+        'TariffAddon', blank=True, related_name='plans', verbose_name='Доступные доп. услуги',
+        help_text='Какие доп. услуги (TariffAddon) вообще доступны владельцам на этом плане — '
+                   'общий принцип с max_hotels и т.п., один раз на план. Цена каждой услуги для '
+                   'конкретного срока подписки — в TariffAddonPrice(tariff, addon, price).'
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -200,6 +225,65 @@ class Tariff(models.Model):
     @property
     def is_trial(self):
         return self.plan.is_trial
+
+    @property
+    def negative_balance_limit(self):
+        return self.plan.negative_balance_limit
+
+    @property
+    def monthly_service_fee_bonus_threshold(self):
+        return self.plan.monthly_service_fee_bonus_threshold
+
+
+class TariffAddon(models.Model):
+    """
+    Каталог доп. услуг тарифов — создаётся отдельно (в Django admin, как
+    обычные Tariff), не привязан к цене напрямую. Доступность услуги на
+    плане — TariffPlan.addons (M2M, общий принцип с max_hotels и т.п.).
+    Цена услуги для конкретного срока подписки — TariffAddonPrice(tariff,
+    addon, price): одна и та же услуга может стоить по-разному для
+    "Базовый 1 месяц"/"Базовый 6 месяцев".
+    """
+    name = models.CharField(max_length=100, verbose_name='Название')
+    description = models.TextField(blank=True, null=True, verbose_name='Описание')
+    is_active = models.BooleanField(default=True, verbose_name='Активна')
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tariff_addons'
+        verbose_name = 'Доп. услуга тарифа'
+        verbose_name_plural = 'Доп. услуги тарифов'
+
+    def __str__(self):
+        return self.name
+
+
+class TariffAddonPrice(models.Model):
+    """
+    Цена конкретной доп. услуги для конкретного тарифа (срока подписки).
+    addon должен входить в tariff.plan.addons — иначе доступность (план) и
+    цена (тариф) расходятся; проверяется в clean().
+    """
+    tariff = models.ForeignKey(Tariff, on_delete=models.CASCADE, related_name='addon_prices')
+    addon = models.ForeignKey(TariffAddon, on_delete=models.PROTECT, related_name='tariff_prices')
+    price = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name='Цена')
+
+    class Meta:
+        db_table = 'tariff_addon_prices'
+        verbose_name = 'Цена доп. услуги тарифа'
+        verbose_name_plural = 'Цены доп. услуг тарифов'
+        unique_together = ('tariff', 'addon')
+
+    def __str__(self):
+        return f"{self.addon.name} — {self.tariff.name}: {self.price}"
+
+    def clean(self):
+        if self.tariff_id and self.addon_id and not self.tariff.plan.addons.filter(pk=self.addon_id).exists():
+            raise ValidationError({
+                'addon': _('Эта услуга не входит в список доступных услуг плана данного тарифа')
+            })
 
 
 class User(AbstractUser):
@@ -376,6 +460,20 @@ class User(AbstractUser):
     def has_active_subscription(self):
         return bool(self.subscription_expires_at and self.subscription_expires_at > timezone.now())
 
+    def is_debt_blocked(self):
+        """
+        Блокировка по совокупному долгу (TariffDebt + ServiceFeeDebt,
+        оба реестра сразу — уточнение по итогам обсуждения архитектуры,
+        см. payments.services.get_total_outstanding_debt) — тот же эффект,
+        что у истёкшей подписки (core.permissions.HasActiveSubscription).
+        Без тарифа лимит не определён — не блокируем.
+        """
+        if not self.tariff_id:
+            return False
+        from payments.services import get_total_outstanding_debt
+
+        return get_total_outstanding_debt(self) >= abs(self.tariff.negative_balance_limit)
+
     @property
     def effective_owner(self):
         """
@@ -504,6 +602,44 @@ class Transaction(models.Model):
                 super().save(*args, **kwargs)
         else:
             super().save(*args, **kwargs)
+
+
+class UserTariffAddon(models.Model):
+    """
+    Эпизод подключения доп. услуги тарифа владельцем. Не просто вкл/выкл-
+    флаг — каждое включение (после предыдущего отключения) создаёт НОВУЮ
+    строку, чтобы история переключений была видна целиком.
+    is_active = (deactivated_at is None).
+
+    Включение сразу начисляет TariffDebt на месячную стоимость услуги
+    (payments.services.activate_tariff_addon). Отключение в ТОТ ЖЕ
+    календарный день, пока начисленный долг ещё не погашен, — аннулирует
+    этот долг целиком (payments.services.deactivate_tariff_addon) —
+    защита от накрутки долга частым переключением. Отключение позже —
+    долг остаётся.
+    """
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='tariff_addons')
+    addon = models.ForeignKey(TariffAddon, on_delete=models.PROTECT, related_name='user_subscriptions')
+    activated_at = models.DateTimeField(auto_now_add=True)
+    deactivated_at = models.DateTimeField(null=True, blank=True)
+    debt = models.ForeignKey(
+        'payments.TariffDebt', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='addon_activation',
+        help_text='Долг, начисленный ИМЕННО этим включением (если отключить в тот же день — удаляется).'
+    )
+
+    class Meta:
+        db_table = 'user_tariff_addons'
+        verbose_name = 'Доп. услуга владельца'
+        verbose_name_plural = 'Доп. услуги владельцев'
+        ordering = ['-activated_at']
+
+    def __str__(self):
+        return f"{self.owner.username} — {self.addon.name}"
+
+    @property
+    def is_active(self):
+        return self.deactivated_at is None
 
 
 class EmailConfirmation(models.Model):

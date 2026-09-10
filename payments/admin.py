@@ -1,7 +1,10 @@
 # payments/admin.py
 
 from django.contrib import admin
-from .models import PaymentProvider, Payment, PlatformCommission
+from .models import (
+    PaymentProvider, Payment, PlatformCommission,
+    TariffDebt, ServiceFeeDebt, DebtSettlement, ServiceFeeDebtMonthlyBonus,
+)
 
 
 @admin.register(PaymentProvider)
@@ -39,6 +42,7 @@ class PaymentProviderAdmin(admin.ModelAdmin):
 class PlatformCommissionAdmin(admin.ModelAdmin):
     list_display = [
         'name', 'commission_percent', 'commission_fixed',
+        'charge_service_fee_debt_for_manual_bookings',
         'is_active', 'is_default', 'created_at'
     ]
     list_filter = ['is_active', 'is_default', 'created_at']
@@ -54,13 +58,57 @@ class PlatformCommissionAdmin(admin.ModelAdmin):
             'fields': ('commission_percent', 'commission_fixed')
         }),
         ('Статус', {
-            'fields': ('is_active', 'is_default')
+            'fields': ('is_active', 'is_default', 'charge_service_fee_debt_for_manual_bookings')
         }),
         ('Системная информация', {
             'fields': ('created_at', 'updated_at'),
             'classes': ('collapse',)
         }),
     )
+
+
+@admin.register(TariffDebt)
+class TariffDebtAdmin(admin.ModelAdmin):
+    list_display = ['reference', 'owner', 'tariff', 'addon', 'amount', 'month', 'accrued_at', 'settlement']
+    list_filter = ['month']
+    search_fields = ['owner__username', 'id']
+    readonly_fields = ['accrued_at']
+    autocomplete_fields = ['owner', 'tariff', 'addon']
+
+    def reference(self, obj):
+        return obj.reference
+
+
+@admin.register(ServiceFeeDebt)
+class ServiceFeeDebtAdmin(admin.ModelAdmin):
+    list_display = ['reference', 'owner', 'booking', 'amount', 'month', 'is_reversed', 'accrued_at', 'settlement']
+    list_filter = ['month', 'is_reversed']
+    search_fields = ['owner__username', 'id']
+    readonly_fields = ['accrued_at']
+    autocomplete_fields = ['owner', 'booking']
+
+    def reference(self, obj):
+        return obj.reference
+
+
+@admin.register(DebtSettlement)
+class DebtSettlementAdmin(admin.ModelAdmin):
+    list_display = [
+        'id', 'owner', 'tariff_debt_amount', 'service_fee_debt_amount',
+        'bonus_amount', 'from_balance_amount', 'settled_via', 'settled_by', 'created_at',
+    ]
+    list_filter = ['settled_via', 'created_at']
+    search_fields = ['owner__username']
+    readonly_fields = ['created_at']
+    autocomplete_fields = ['owner', 'payment', 'settled_by']
+
+
+@admin.register(ServiceFeeDebtMonthlyBonus)
+class ServiceFeeDebtMonthlyBonusAdmin(admin.ModelAdmin):
+    list_display = ['owner', 'month', 'amount', 'settlement', 'created_at']
+    search_fields = ['owner__username']
+    readonly_fields = ['created_at']
+    autocomplete_fields = ['owner']
 
 
 @admin.register(Payment)

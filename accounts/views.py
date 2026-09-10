@@ -27,17 +27,18 @@ from drf_spectacular.utils import extend_schema, inline_serializer
 from drf_spectacular.types import OpenApiTypes
 from .throttles import RegisterThrottle, ResendConfirmationThrottle, PasswordResetThrottle
 from .cookies import REFRESH_COOKIE_NAME, set_refresh_cookie, clear_refresh_cookie
-from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner
+from core.permissions import IsAccountOwner, resolve_owner_for_write, get_effective_owner, HasActiveSubscription
 from uploads.serializers import UploadSerializer
 from payments.serializers import PaymentSerializer
 
-from .models import Tariff, Transaction, EmailConfirmation
+from .models import Tariff, Transaction, EmailConfirmation, TariffAddon, UserTariffAddon
 from .serializers import (
     UserSerializer, TariffSerializer, TransactionSerializer,
     RegisterSerializer, UserProfileUpdateSerializer, ChangePasswordSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
     CustomTokenObtainPairSerializer, CookieTokenRefreshSerializer,
     ResendConfirmationSerializer, StaffCreateSerializer, StaffSerializer,
+    TariffAddonSerializer, UserTariffAddonSerializer, UserTariffAddonCreateSerializer,
 )
 import uuid
 from django.utils import timezone
@@ -457,6 +458,99 @@ class TariffViewSet(viewsets.ReadOnlyModelViewSet):
         is_existing = already_pending is not None and already_pending.id == payment.id
         response_status = status.HTTP_200_OK if is_existing else status.HTTP_201_CREATED
         return Response(PaymentSerializer(payment).data, status=response_status)
+
+
+class TariffAddonViewSet(viewsets.ReadOnlyModelViewSet):
+    """Каталог доп. услуг тарифов — публичный список, как TariffViewSet (используется на лендинге)."""
+    queryset = TariffAddon.objects.filter(is_active=True)
+    serializer_class = TariffAddonSerializer
+    permission_classes = [permissions.AllowAny]
+
+
+class UserTariffAddonViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Доп. услуги владельца на уже действующем тарифе — включение/отключение
+    доступно в любой момент (не только при покупке тарифа), с долгом на
+    полную месячную стоимость и защитой от накрутки при переключении в
+    тот же день, см. payments.services.activate_tariff_addon/
+    deactivate_tariff_addon/preview_deactivate_tariff_addon.
+    """
+    serializer_class = UserTariffAddonSerializer
+    permission_classes = [IsAuthenticated, IsAccountOwner, HasActiveSubscription]
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return UserTariffAddon.objects.none()
+        user = self.request.user
+        if user.is_superuser:
+            owner = get_effective_owner(self.request)
+            return UserTariffAddon.objects.filter(owner=owner) if owner else UserTariffAddon.objects.none()
+        return UserTariffAddon.objects.filter(owner=user.effective_owner)
+
+    @extend_schema(
+        request=UserTariffAddonCreateSerializer,
+        responses={201: inline_serializer('UserTariffAddonActivateResponse', {
+            'user_addon': UserTariffAddonSerializer(),
+            'debt_created': inline_serializer('TariffAddonDebtCreated', {
+                'reference': serializers.CharField(),
+                'amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            }, required=False, allow_null=True),
+        })},
+        description='Включить доп. услугу на уже действующем тарифе — сразу начисляет TariffDebt '
+                    'на полную месячную стоимость (debt_created — null, если сумма к начислению 0).',
+    )
+    def create(self, request, *args, **kwargs):
+        from payments.services import activate_tariff_addon
+
+        serializer = UserTariffAddonCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        owner = resolve_owner_for_write(request) if request.user.is_superuser else request.user.effective_owner
+        user_addon = activate_tariff_addon(owner, serializer.validated_data['addon'])
+        return Response({
+            'user_addon': UserTariffAddonSerializer(user_addon).data,
+            'debt_created': {'reference': user_addon.debt.reference, 'amount': user_addon.debt.amount}
+            if user_addon.debt else None,
+        }, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        responses={200: inline_serializer('TariffAddonDeactivatePreview', {
+            'outcome': serializers.ChoiceField(choices=['voided', 'retained'], allow_null=True),
+            'amount': serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True),
+        })},
+        description='Расчёт ДО реального отключения — voided (отключаете в день включения, долг ещё '
+                    'не погашен — будет аннулирован), retained (долг останется), null (долга не было).',
+    )
+    @action(detail=True, methods=['get'])
+    def deactivate_preview(self, request, pk=None):
+        from payments.services import preview_deactivate_tariff_addon
+
+        user_addon = self.get_object()
+        outcome, amount = preview_deactivate_tariff_addon(user_addon)
+        return Response({'outcome': outcome, 'amount': amount})
+
+    @extend_schema(
+        request=None,
+        responses={200: inline_serializer('UserTariffAddonDeactivateResponse', {
+            'user_addon': UserTariffAddonSerializer(),
+            'debt_voided': inline_serializer('TariffAddonDebtVoided', {
+                'amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            }, required=False),
+            'debt_retained': inline_serializer('TariffAddonDebtRetained', {
+                'amount': serializers.DecimalField(max_digits=10, decimal_places=2),
+            }, required=False),
+        })},
+        description='Отключить доп. услугу — тело не нужно (объект берётся из URL). debt_voided/'
+                    'debt_retained — присутствует не более одного из двух, см. deactivate_preview.',
+    )
+    @action(detail=True, methods=['post'])
+    def deactivate(self, request, pk=None):
+        from payments.services import deactivate_tariff_addon
+
+        user_addon = self.get_object()
+        outcome, amount = deactivate_tariff_addon(user_addon)
+        key = {'voided': 'debt_voided', 'retained': 'debt_retained'}.get(outcome)
+        result = {key: {'amount': amount}} if key else {}
+        return Response({'user_addon': UserTariffAddonSerializer(user_addon).data, **result})
 
 
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):

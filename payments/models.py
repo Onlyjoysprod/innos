@@ -136,6 +136,13 @@ class PlatformCommission(models.Model):
         default=False,
         verbose_name='По умолчанию'
     )
+    charge_service_fee_debt_for_manual_bookings = models.BooleanField(
+        default=False, verbose_name='Начислять долг по сервисному сбору за ручные брони',
+        help_text='Владельцы с этой комиссией — при создании брони вручную (Booking.is_manual=True) '
+                   'сразу начисляется ServiceFeeDebt на сумму сервисного сбора (та же формула, что и '
+                   'для гостевых броней через виджет), вместо того чтобы сбор вообще не взимался. '
+                   'См. payments.services.accrue_manual_booking_service_fee_debt.'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -172,6 +179,7 @@ class Payment(models.Model):
         ('service_fee', 'Сервисный сбор платформы за бронирование'),
         ('subscription', 'Оплата подписки'),
         ('manual', 'Оплата проживания напрямую владельцу (мимо сервиса)'),
+        ('debt_settlement', 'Погашение долга (тарифного и/или по сервисному сбору)'),
     ]
 
     # Связи
@@ -402,7 +410,11 @@ class Payment(models.Model):
         elif self.payment_type == 'subscription':
             if self.provider_id and self.provider.slug == 'balance':
                 self._deduct_from_balance()
+            elif self.provider_id and self.provider.slug == 'tariff_debt':
+                self._accrue_tariff_debt()
             self._activate_subscription()
+        elif self.payment_type == 'debt_settlement':
+            self._apply_debt_settlement()
 
         self._notify_payment_received()
 
@@ -600,6 +612,70 @@ class Payment(models.Model):
             description=f'Оплата тарифа "{self.tariff.name if self.tariff else "-"}" с баланса (платёж #{self.id})'
         )
 
+    def _accrue_tariff_debt(self):
+        """
+        Тариф/автопродление "в долг" (провайдер `tariff_debt`, см.
+        payments.services.create_subscription_payment) — баланс не трогает.
+        Если часть суммы всё же списана с баланса (гибрид при автопродлении
+        — баланса хватило частично, см. payments.services), она уже
+        передана сюда через metadata['from_balance'] и списывается отдельно
+        withdrawal-транзакцией; в долг уходит только остаток.
+        """
+        from accounts.models import Transaction
+        from .models import TariffDebt
+
+        from_balance = Decimal(str(self.metadata.get('from_balance') or '0'))
+        if from_balance > 0:
+            Transaction.objects.create(
+                user=self.user,
+                amount=from_balance,
+                transaction_type='withdrawal',
+                description=f'Частичная оплата тарифа с баланса, остаток — в долг (платёж #{self.id})'
+            )
+
+        debt_amount = self.amount - from_balance
+        if debt_amount > 0:
+            TariffDebt.objects.create(
+                owner=self.user, tariff=self.tariff, payment=self, amount=debt_amount,
+                month=timezone.now().date().replace(day=1),
+            )
+
+    def _apply_debt_settlement(self):
+        """
+        Погашение долга (тарифного и/или сервисного, единым платежом) —
+        см. payments.services.apply_debt_settlement/create_debt_settlement_payment.
+        `from_balance` в metadata — сколько из суммы платежа реально ушло с
+        баланса владельца (гибрид: баланс + реальный провайдер на остаток),
+        списывается здесь отдельной withdrawal-транзакцией; финализация
+        погашения (привязка позиций долга к DebtSettlement, бонус) — в
+        apply_debt_settlement(), общей и для оплаты, и для суперпользователя.
+        """
+        from decimal import Decimal as _Decimal
+        from accounts.models import Transaction
+        from .services import apply_debt_settlement
+
+        from_balance = _Decimal(str(self.metadata.get('from_balance') or '0'))
+        if from_balance > 0:
+            Transaction.objects.create(
+                user=self.user,
+                amount=from_balance,
+                transaction_type='withdrawal',
+                description=f'Погашение долга с баланса (платёж #{self.id})'
+            )
+
+        # Позиции долга зафиксированы (как id) уже в момент создания платежа
+        # (create_debt_settlement_payment) — не по месяцу заново, чтобы не
+        # подхватить долг, начисленный уже ПОСЛЕ создания платежа, но до
+        # прихода вебхука/подтверждения.
+        apply_debt_settlement(
+            self.user,
+            tariff_debt_ids=self.metadata.get('tariff_debt_ids') or [],
+            service_fee_debt_ids=self.metadata.get('service_fee_debt_ids') or [],
+            settled_via='payment',
+            payment=self,
+            from_balance_amount=from_balance,
+        )
+
     def _process_booking_service_fee(self):
         """
         Обработка оплаты сервисного сбора — успешный платёж снимает бронь с
@@ -620,3 +696,144 @@ class Payment(models.Model):
         if self.booking and self.booking.status == 'awaiting_payment':
             self.booking.status = 'pending'
             self.booking.save()
+
+
+class DebtSettlement(models.Model):
+    """
+    Одно погашение долга — покрывает тарифный и/или сервисный долг сразу
+    (единый механизм, см. payments.services.apply_debt_settlement). Не
+    хранит сам список погашенных позиций — они находятся обратной связью
+    через TariffDebt.settlement/ServiceFeeDebt.settlement.
+    """
+    SETTLED_VIA_CHOICES = [
+        ('payment', 'Оплата'),
+        ('superuser_paid', 'Отмечено оплаченным суперпользователем'),
+        ('superuser_writeoff', 'Списано суперпользователем без оплаты'),
+    ]
+
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='debt_settlements')
+    tariff_debt_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+                                              verbose_name='Покрыто тарифного долга')
+    service_fee_debt_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+                                                    verbose_name='Покрыто сервисного долга')
+    bonus_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+                                        verbose_name='Бонус-скидка (только сервисная часть)')
+    from_balance_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+                                               verbose_name='Из них с баланса')
+    settled_via = models.CharField(max_length=20, choices=SETTLED_VIA_CHOICES, verbose_name='Способ погашения')
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='debt_settlement')
+    settled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+', verbose_name='Суперпользователь (для settled_via != payment)')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'debt_settlements'
+        verbose_name = 'Погашение долга'
+        verbose_name_plural = 'Погашения долга'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        total = self.tariff_debt_amount + self.service_fee_debt_amount
+        return f"{self.owner.username} — {total} ({self.get_settled_via_display()})"
+
+    @property
+    def total_amount(self):
+        return self.tariff_debt_amount + self.service_fee_debt_amount
+
+
+class TariffDebt(models.Model):
+    """
+    Долг за тариф платформы — покупка/автопродление тарифа, не покрытое
+    (полностью или частично) балансом на момент операции, либо доп. услуга
+    тарифа, включённая на уже действующем тарифе (см. accounts.models.
+    UserTariffAddon, payments.services.activate_tariff_addon). Баланс сам
+    по себе никогда не уходит в минус — весь непокрытый остаток живёт
+    здесь. См. payments.services.get_total_outstanding_debt/
+    apply_debt_settlement.
+    """
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='tariff_debts')
+    tariff = models.ForeignKey('accounts.Tariff', on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='debts')
+    payment = models.ForeignKey(Payment, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='caused_tariff_debts',
+                                 help_text='Платёж за подписку, породивший этот долг (пусто — долг за '
+                                           'доп. услугу, включённую отдельно, см. addon)')
+    addon = models.ForeignKey('accounts.TariffAddon', on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='caused_debts',
+                               help_text='Заполнено, если долг начислен включением доп. услуги на уже '
+                                         'действующем тарифе (не покупкой/продлением самого тарифа)')
+    amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Сумма')
+    month = models.DateField(verbose_name='Месяц начисления (1-е число)')
+    accrued_at = models.DateTimeField(auto_now_add=True)
+    settlement = models.ForeignKey(DebtSettlement, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='tariff_debts')
+
+    class Meta:
+        db_table = 'tariff_debts'
+        verbose_name = 'Долг за тариф'
+        verbose_name_plural = 'Долги за тариф'
+        ordering = ['-accrued_at']
+
+    def __str__(self):
+        return f"{self.reference} — {self.owner.username}: {self.amount}"
+
+    @property
+    def reference(self):
+        return f'TD-{self.id:06d}'
+
+
+class ServiceFeeDebt(models.Model):
+    """
+    Долг по сервисному сбору с брони, созданной вручную (Booking.is_manual)
+    — платформа обычно получает сервисный сбор только от гостя через
+    виджет; здесь тот же сбор начисляется владельцу в долг, если у его
+    PlatformCommission включён charge_service_fee_debt_for_manual_bookings.
+    См. payments.services.accrue_manual_booking_service_fee_debt/
+    reverse_manual_booking_service_fee_debt.
+    """
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='service_fee_debts')
+    booking = models.ForeignKey('bookings.Booking', on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='service_fee_debts')
+    amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='Сумма')
+    month = models.DateField(verbose_name='Месяц начисления (1-е число)')
+    accrued_at = models.DateTimeField(auto_now_add=True)
+    is_reversed = models.BooleanField(default=False, verbose_name='Сторнирован')
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    settlement = models.ForeignKey(DebtSettlement, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='service_fee_debts')
+
+    class Meta:
+        db_table = 'service_fee_debts'
+        verbose_name = 'Долг по сервисному сбору'
+        verbose_name_plural = 'Долги по сервисному сбору'
+        ordering = ['-accrued_at']
+
+    def __str__(self):
+        return f"{self.reference} — {self.owner.username}: {self.amount}"
+
+    @property
+    def reference(self):
+        return f'SF-{self.id:06d}'
+
+
+class ServiceFeeDebtMonthlyBonus(models.Model):
+    """
+    Гарантирует, что бонус-скидка (см. TariffPlan.monthly_service_fee_bonus_threshold)
+    выдаётся не больше одного раза за календарный месяц одному владельцу,
+    даже если долг за этот месяц гасится несколькими отдельными платежами.
+    """
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='service_fee_debt_bonuses')
+    month = models.DateField()
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    settlement = models.ForeignKey(DebtSettlement, on_delete=models.CASCADE, related_name='monthly_bonuses')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'service_fee_debt_monthly_bonuses'
+        verbose_name = 'Бонус за месяц (сервисный сбор)'
+        verbose_name_plural = 'Бонусы за месяц (сервисный сбор)'
+        unique_together = ('owner', 'month')
+
+    def __str__(self):
+        return f"{self.owner.username} — {self.month}: {self.amount}"
