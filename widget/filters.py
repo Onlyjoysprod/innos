@@ -7,6 +7,20 @@ from django_filters import rest_framework as filters
 from rest_framework.exceptions import ValidationError
 
 from units.filters_api import UnitFilter
+from .models import Widget
+
+
+class CharInFilter(filters.BaseInFilter, filters.CharFilter):
+    pass
+
+
+class WidgetFilter(filters.FilterSet):
+    """Фильтр владельческого CRUD виджетов (GET /api/v1/widget-configs/)."""
+    widget_type__in = CharInFilter(field_name='widget_type', lookup_expr='in', label='Типы виджета через запятую')
+
+    class Meta:
+        model = Widget
+        fields = ['widget_type', 'widget_type__in', 'is_active']
 
 
 class WidgetUnitFilter(UnitFilter):

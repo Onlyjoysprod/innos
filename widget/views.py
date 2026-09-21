@@ -30,7 +30,7 @@ from bookings.models import Booking
 from hotels.models import Hotel
 from payments.serializers import PaymentSerializer
 from units.models import Unit
-from .filters import WidgetUnitFilter
+from .filters import WidgetUnitFilter, WidgetFilter
 from .models import Widget
 from .serializers import (
     WidgetSerializer, WidgetHotelSerializer, WidgetUnitSerializer,
@@ -47,7 +47,7 @@ class WidgetViewSet(viewsets.ModelViewSet):
     serializer_class = WidgetSerializer
     permission_classes = [IsAuthenticated, HasActiveSubscription, IsAccountOwner]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
-    filterset_fields = ['widget_type', 'is_active']
+    filterset_class = WidgetFilter
     ordering_fields = ['created_at', 'name']
 
     def get_queryset(self):
@@ -60,7 +60,11 @@ class WidgetViewSet(viewsets.ModelViewSet):
         return Widget.objects.filter(user=user.effective_owner)
 
     def perform_create(self, serializer):
-        """Лимит виджетов — по тарифу владельца, та же схема, что и max_hotels/max_units."""
+        """
+        Лимит виджетов — по тарифу владельца, та же схема, что и max_hotels/max_units.
+        widget_type='button' не считается — это ключ сайта для точечных кнопок
+        (data-innos-book-unit), а не полноценный встраиваемый виджет.
+        """
         user = resolve_owner_for_write(self.request)
         tariff = user.tariff
 
@@ -69,7 +73,7 @@ class WidgetViewSet(viewsets.ModelViewSet):
                 'detail': _('У вас нет активного тарифа. Обратитесь к администратору.')
             })
 
-        widget_count = Widget.objects.filter(user=user).count()
+        widget_count = Widget.objects.filter(user=user).exclude(widget_type='button').count()
         if widget_count >= tariff.max_widgets:
             raise ValidationError({
                 'detail': _(
@@ -107,10 +111,15 @@ class WidgetViewSet(viewsets.ModelViewSet):
         """
         widget = self.get_object()
         embed_domain = settings.WIDGET_EMBED_URL.rstrip('/') if settings.WIDGET_EMBED_URL else 'https://YOUR-DOMAIN'
-        snippet = (
-            f'<div data-innos-widget="{widget.widget_key}" data-widget-type="{widget.widget_type}"></div>\n'
-            f'<script src="{embed_domain}/embed.js" data-widget-key="{widget.widget_key}" async></script>'
-        )
+        if widget.widget_type == 'button':
+            # Ключ сайта, а не полноценный виджет — сам ничего не рендерит,
+            # только даёт embed.js найти data-innos-book-unit кнопки на странице.
+            snippet = f'<script src="{embed_domain}/embed.js" data-innos-button-key="{widget.widget_key}" async></script>'
+        else:
+            snippet = (
+                f'<div data-innos-widget="{widget.widget_key}" data-widget-type="{widget.widget_type}"></div>\n'
+                f'<script src="{embed_domain}/embed.js" data-widget-key="{widget.widget_key}" async></script>'
+            )
         return Response({
             'widget_key': widget.widget_key,
             'widget_type': widget.widget_type,

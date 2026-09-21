@@ -1305,6 +1305,14 @@ class WidgetConfigCrudTests(APITestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn(widget.widget_key, resp.data['embed_code'])
 
+    def test_embed_code_for_button_widget_is_script_only(self):
+        widget = Widget.objects.create(user=self.owner, name='Button Widget', widget_type='button')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        resp = self.client.get(f'/api/v1/widget-configs/{widget.id}/embed_code/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn('<div', resp.data['embed_code'])
+        self.assertIn(f'data-innos-button-key="{widget.widget_key}"', resp.data['embed_code'])
+
     def test_theme_rejects_unknown_key(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
         resp = self.client.post('/api/v1/widget-configs/', data={
@@ -1318,6 +1326,18 @@ class WidgetConfigCrudTests(APITestCase):
             'name': 'Themed', 'theme': {'button': {'background_color': 'not-a-color'}},
         }, format='json')
         self.assertEqual(resp.status_code, 400)
+
+    def test_filter_widget_type_in(self):
+        Widget.objects.create(user=self.owner, name='Booking', widget_type='booking')
+        Widget.objects.create(user=self.owner, name='Catalog', widget_type='catalog')
+        Widget.objects.create(user=self.owner, name='Button', widget_type='button')
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+        resp = self.client.get('/api/v1/widget-configs/?widget_type__in=booking,catalog')
+        self.assertEqual(resp.status_code, 200)
+        results = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        names = {w['name'] for w in results}
+        self.assertEqual(names, {'Booking', 'Catalog'})
 
     def test_theme_accepts_partial_override_and_merges_with_defaults(self):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
@@ -1350,6 +1370,22 @@ class WidgetTariffLimitTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
         resp = self.client.post('/api/v1/widget-configs/', data={'name': 'Trial Widget'})
         self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_button_widgets_excluded_from_limit(self):
+        """widget_type='button' — ключ сайта для точечных кнопок, не считается полноценным виджетом."""
+        tariff = make_tariff('__widget_limit_button_test__', max_widgets=1)
+        owner = create_active_user('widget_limit_button_owner', tariff=tariff)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(owner))
+
+        for _ in range(3):
+            resp = self.client.post('/api/v1/widget-configs/', data={'name': 'Button', 'widget_type': 'button'})
+            self.assertEqual(resp.status_code, 201, resp.data)
+
+        r_booking = self.client.post('/api/v1/widget-configs/', data={'name': 'Booking Widget'})
+        self.assertEqual(r_booking.status_code, 201, r_booking.data)
+
+        r_over_limit = self.client.post('/api/v1/widget-configs/', data={'name': 'Second Real Widget'})
+        self.assertEqual(r_over_limit.status_code, 400, r_over_limit.data)
 
 
 class WidgetPublicConfigTests(APITestCase):
@@ -1616,6 +1652,18 @@ class WidgetTypeSpecificFieldsNormalizationTests(APITestCase):
         widget.refresh_from_db()
         self.assertEqual(widget.layout, 'horizontal')
         self.assertEqual(widget.catalog_cards_per_slide, 5)
+
+    def test_button_widget_resets_all_type_specific_fields(self):
+        widget = Widget.objects.create(
+            user=self.owner, name='Button', widget_type='button',
+            search_button_text='Кастомный текст', layout='vertical', layout_breakpoint=1024,
+            catalog_cards_per_slide=6,
+        )
+        widget.refresh_from_db()
+        self.assertEqual(widget.search_button_text, 'Показать наличие')
+        self.assertEqual(widget.layout, 'horizontal')
+        self.assertEqual(widget.layout_breakpoint, 768)
+        self.assertEqual(widget.catalog_cards_per_slide, 3)
 
 
 class WidgetLanguageTests(APITestCase):

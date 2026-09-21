@@ -13,6 +13,7 @@ from .theme import DEFAULT_WIDGET_THEME, validate_widget_theme
 WIDGET_TYPE_CHOICES = [
     ('booking', 'Виджет бронирования'),   # форма поиска по датам + результаты + бронь
     ('catalog', 'Виджет каталога'),        # витрина конкретных юнитов (по scope) сразу с ценами
+    ('button', 'Кнопка на юнит'),           # ключ сайта для россыпи data-innos-book-unit кнопок, сам не рендерится
 ]
 
 
@@ -98,6 +99,11 @@ class Widget(models.Model):
             self.layout = self._meta.get_field('layout').default
             self.layout_breakpoint = self._meta.get_field('layout_breakpoint').default
         elif self.widget_type == 'booking':
+            self.catalog_cards_per_slide = self._meta.get_field('catalog_cards_per_slide').default
+        elif self.widget_type == 'button':
+            self.search_button_text = self._meta.get_field('search_button_text').default
+            self.layout = self._meta.get_field('layout').default
+            self.layout_breakpoint = self._meta.get_field('layout_breakpoint').default
             self.catalog_cards_per_slide = self._meta.get_field('catalog_cards_per_slide').default
 
     def regenerate_key(self):
