@@ -27,6 +27,12 @@ class RatePlanCancellationPeriodSerializer(serializers.ModelSerializer):
 
 class RatePlanSerializer(serializers.ModelSerializer):
     unit_ids = serializers.SerializerMethodField()
+    initial_unit_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, write_only=True,
+        help_text='Только при создании тарифа — сразу подключить тариф к перечисленным юнитам '
+                   '(эквивалент серии вызовов attach_unit сразу после создания). На обновлении '
+                   'игнорируется — используйте attach_unit/attach_category/attach_hotel/detach_unit.',
+    )
     currency = serializers.SerializerMethodField(
         help_text='Валюта денежных полей тарифа (early_checkin_fixed_amount, late_checkout_fixed_amount, '
                    'cancellation_penalty_amount и т.д.) — accounts.User.currency владельца тарифа'
@@ -50,7 +56,7 @@ class RatePlanSerializer(serializers.ModelSerializer):
             'available_front_desk', 'available_booking_engine', 'available_ota',
             'use_child_pricing',
             'restrict_to_managers', 'allowed_managers',
-            'is_active', 'unit_ids', 'currency', 'created_at', 'updated_at',
+            'is_active', 'unit_ids', 'initial_unit_ids', 'currency', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
@@ -69,6 +75,17 @@ class RatePlanSerializer(serializers.ModelSerializer):
         self.fields['allowed_managers'].child_relation.queryset = User.objects.filter(
             account_owner=owner, role='manager'
         )
+
+    def validate_initial_unit_ids(self, value):
+        # Поле осмысленно только на создании (см. RatePlanViewSet.perform_create)
+        # — на update молча проигнорировать было бы легко перепутать с
+        # attach_unit, поэтому явная ошибка вместо тихого no-op.
+        if self.instance is not None and value:
+            raise serializers.ValidationError(
+                'initial_unit_ids доступно только при создании тарифа — для уже существующего '
+                'используйте attach_unit/attach_category/attach_hotel'
+            )
+        return value
 
     def get_unit_ids(self, obj) -> list[int]:
         return list(obj.rate_plan_units.values_list('unit_id', flat=True))

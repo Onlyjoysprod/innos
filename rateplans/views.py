@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils.translation import gettext_lazy as _
 from django.shortcuts import get_object_or_404
@@ -43,11 +44,39 @@ class RatePlanViewSet(viewsets.ModelViewSet):
             return RatePlan.objects.filter(owner=owner) if owner else RatePlan.objects.none()
         return RatePlan.objects.filter(owner=user.effective_owner)
 
+    @transaction.atomic
     def perform_create(self, serializer):
-        """Лимит тарифных планов — по тарифу владельца, та же схема, что и max_widgets."""
+        """
+        Лимит тарифных планов — по тарифу владельца, та же схема, что и
+        max_widgets. initial_unit_ids (опционально) — сразу подключить
+        созданный тариф к перечисленным юнитам, чтобы фронту не нужен был
+        отдельный шаг редактирования сразу после создания (см.
+        RatePlanSerializer.initial_unit_ids). Транзакция — чтобы невалидный
+        unit_id откатывал и уже созданный тариф, а не оставлял его без
+        юнитов молча.
+        """
         owner = resolve_owner_for_write(self.request)
         self._check_rate_plan_limit(owner)
-        serializer.save(owner=owner)
+        initial_unit_ids = serializer.validated_data.pop('initial_unit_ids', [])
+        rate_plan = serializer.save(owner=owner)
+        if initial_unit_ids:
+            units = Unit.objects.filter(Q(hotel__user=owner) | Q(owner=owner), id__in=initial_unit_ids)
+            found_ids = set(units.values_list('id', flat=True))
+            missing = set(initial_unit_ids) - found_ids
+            if missing:
+                raise ValidationError({
+                    'initial_unit_ids': _('Юниты не найдены или не принадлежат вам: %(ids)s') % {
+                        'ids': sorted(missing)
+                    }
+                })
+            # .create() в цикле, а не bulk_create — тот же паттерн, что и в
+            # attach_category/attach_hotel ниже, проходит RatePlanUnit.clean()
+            # (models.py) как и любое другое подключение юнита к тарифу.
+            # Дублей в units не бывает даже при повторах в initial_unit_ids —
+            # id__in фильтрует по PK, значение встречается в queryset не более
+            # одного раза.
+            for unit in units:
+                RatePlanUnit.objects.create(rate_plan=rate_plan, unit=unit)
 
     def _check_rate_plan_limit(self, owner):
         tariff = owner.tariff

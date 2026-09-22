@@ -1017,6 +1017,62 @@ class RatePlanAttachHotelTests(APITestCase):
         self.assertEqual(resp.status_code, 404)
 
 
+class RatePlanCreateInitialUnitIdsTests(APITestCase):
+    """initial_unit_ids — подключение юнитов сразу при создании тарифа (без отдельного шага attach_unit)."""
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('initial_units_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit_a = Unit.objects.create(hotel=self.hotel, name='A', adult_capacity=2)
+        self.unit_b = Unit.objects.create(hotel=self.hotel, name='B', adult_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+
+    def test_create_with_initial_unit_ids_attaches_units(self):
+        resp = self.client.post('/api/v1/rate-plans/', data={
+            'name': 'Тариф с юнитами', 'price_mode': 'manual',
+            'initial_unit_ids': [self.unit_a.id, self.unit_b.id],
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(set(resp.data['unit_ids']), {self.unit_a.id, self.unit_b.id})
+        rate_plan = RatePlan.objects.get(id=resp.data['id'])
+        connected = set(RatePlanUnit.objects.filter(rate_plan=rate_plan).values_list('unit_id', flat=True))
+        self.assertEqual(connected, {self.unit_a.id, self.unit_b.id})
+
+    def test_create_without_initial_unit_ids_attaches_nothing(self):
+        resp = self.client.post('/api/v1/rate-plans/', data={'name': 'Тариф без юнитов', 'price_mode': 'manual'})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['unit_ids'], [])
+
+    def test_duplicate_ids_in_list_do_not_error(self):
+        resp = self.client.post('/api/v1/rate-plans/', data={
+            'name': 'Тариф с дублями', 'price_mode': 'manual',
+            'initial_unit_ids': [self.unit_a.id, self.unit_a.id],
+        })
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['unit_ids'], [self.unit_a.id])
+
+    def test_foreign_unit_id_rejects_and_rolls_back_whole_rate_plan(self):
+        other_owner = create_active_user('initial_units_other_owner', tariff=self.trial)
+        foreign_unit = Unit.objects.create(owner=other_owner, name='Foreign', adult_capacity=2)
+
+        resp = self.client.post('/api/v1/rate-plans/', data={
+            'name': 'Тариф с чужим юнитом', 'price_mode': 'manual',
+            'initial_unit_ids': [self.unit_a.id, foreign_unit.id],
+        })
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertFalse(RatePlan.objects.filter(name='Тариф с чужим юнитом').exists())
+        self.assertFalse(RatePlanUnit.objects.filter(unit=self.unit_a).exists())
+
+    def test_initial_unit_ids_rejected_on_update(self):
+        plan = RatePlan.objects.create(owner=self.owner, name='Существующий', price_mode='manual')
+        resp = self.client.patch(f'/api/v1/rate-plans/{plan.id}/', data={
+            'initial_unit_ids': [self.unit_a.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertFalse(RatePlanUnit.objects.filter(rate_plan=plan).exists())
+
+
 class GuaranteeAmountCalculationTests(APITestCase):
     """RatePlan.calculate_guarantee_amount() — гарантия бронирования (предоплата)."""
 
