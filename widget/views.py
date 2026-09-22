@@ -219,6 +219,18 @@ class WidgetHotelListView(generics.ListAPIView):
                          'самого дешёвого подходящего (см. WidgetUnit.eligible_rate_plans/rate_plan). '
                          'Работает только вместе с start_date/end_date.',
         ),
+        OpenApiParameter(
+            'guests_count', OpenApiTypes.INT, required=False,
+            description='Общее число гостей (как в теле POST .../book/) — влияет на price_for_period/'
+                         'service_fee_amount/guarantee_notice/eligible_rate_plans для тарифов с '
+                         'pricing_mode=per_guest и на выбор самого дешёвого подходящего тарифа '
+                         '(min_guests/max_guests). Без него — как и раньше, 1 взрослый без детей.',
+        ),
+        OpenApiParameter(
+            'children', OpenApiTypes.INT, required=False, many=True,
+            description='Возраст (лет) каждого гостя-ребёнка, повторяющимся параметром '
+                         '(?children=5&children=10). Учитывается только вместе с guests_count.',
+        ),
     ],
 )
 class WidgetUnitListView(generics.ListAPIView):
@@ -243,6 +255,14 @@ class WidgetUnitListView(generics.ListAPIView):
         OpenApiParameter(
             'rate_plan_id', OpenApiTypes.INT, required=False,
             description='Явный выбор тарифа — см. описание у WidgetUnitListView.',
+        ),
+        OpenApiParameter(
+            'guests_count', OpenApiTypes.INT, required=False,
+            description='См. описание у WidgetUnitListView.',
+        ),
+        OpenApiParameter(
+            'children', OpenApiTypes.INT, required=False, many=True,
+            description='См. описание у WidgetUnitListView.',
         ),
     ],
 )

@@ -245,6 +245,37 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             return None, None
         return start_date, end_date
 
+    def _parse_guest_composition(self):
+        """
+        (adults_count, child_ages) из query-параметров guests_count/children
+        — guests_count это ОБЩЕЕ число гостей (как в WidgetBookingCreateSerializer),
+        children — возраст (лет) каждого гостя-ребёнка, повторяющимся
+        параметром (?children=5&children=10). Без guests_count состав
+        неизвестен (гость ещё не дошёл до выбора) — как и раньше,
+        эквивалентно 1 взрослому без детей, чтобы не ломать существующих
+        клиентов виджета, не передающих эти параметры.
+        """
+        request = self.context.get('request')
+        if not request:
+            return 1, []
+        raw_guests_count = request.query_params.get('guests_count')
+        if raw_guests_count is None:
+            return 1, []
+        try:
+            guests_count = int(raw_guests_count)
+        except ValueError:
+            return 1, []
+        children = []
+        for raw_age in request.query_params.getlist('children'):
+            try:
+                age = int(raw_age)
+            except ValueError:
+                continue
+            if age >= 0:
+                children.append(age)
+        adults_count = guests_count - len(children)
+        return (adults_count if adults_count > 0 else 1), children
+
     def _resolve_eligible_and_rate_plan(self, obj):
         """
         (eligible_rate_plans, resolved_rate_plan) для юнита — единая точка
@@ -259,11 +290,11 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
 
         resolved_rate_plan — тариф для остальных полей: ?rate_plan_id, если
         передан И входит в eligible; иначе (без rate_plan_id) — самый
-        дешёвый среди eligible, как и раньше. Если rate_plan_id передан, но
-        не входит в eligible (или не число) — resolved_rate_plan остаётся
-        None (как при отсутствии подходящего тарифа вовсе), без 500.
-        guests_count здесь не известен (нет такого query-параметра у этого
-        эндпоинта) — как и раньше, эквивалентно 1 взрослому без детей.
+        дешёвый среди eligible по фактическому составу гостей (см.
+        _parse_guest_composition — без guests_count это по-прежнему 1
+        взрослый без детей). Если rate_plan_id передан, но не входит в
+        eligible (или не число) — resolved_rate_plan остаётся None (как при
+        отсутствии подходящего тарифа вовсе), без 500.
         """
         cache = self.__dict__.setdefault('_rate_plan_resolution_cache', {})
         if obj.pk in cache:
@@ -275,8 +306,12 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             cache[obj.pk] = result
             return result
 
+        adults_count, children = self._parse_guest_composition()
+
         from bookings.utils import get_eligible_rate_plans, calculate_price_for_period
-        eligible = get_eligible_rate_plans(obj, start_date, end_date, channel='booking_engine', guests_count=1)
+        eligible = get_eligible_rate_plans(
+            obj, start_date, end_date, channel='booking_engine', guests_count=adults_count + len(children),
+        )
 
         request = self.context.get('request')
         raw_rate_plan_id = request.query_params.get('rate_plan_id') if request else None
@@ -294,7 +329,10 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
             # eligible: гость выбирал конкретный тариф.
         elif eligible:
             resolved = min(
-                eligible, key=lambda rp: calculate_price_for_period(rp, obj, start_date, end_date)
+                eligible,
+                key=lambda rp: calculate_price_for_period(
+                    rp, obj, start_date, end_date, adults_count=adults_count, child_ages=children,
+                )
             )
 
         result = (eligible, resolved)
@@ -306,8 +344,11 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         _eligible, rate_plan = self._resolve_eligible_and_rate_plan(obj)
         if not rate_plan:
             return None
+        adults_count, children = self._parse_guest_composition()
         from bookings.utils import calculate_price_for_period
-        return str(calculate_price_for_period(rate_plan, obj, start_date, end_date))
+        return str(calculate_price_for_period(
+            rate_plan, obj, start_date, end_date, adults_count=adults_count, child_ages=children,
+        ))
 
     @extend_schema_field(inline_serializer('WidgetUnitServices', {
         'included': PublicServiceSerializer(many=True),
@@ -340,9 +381,12 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         _eligible, rate_plan = self._resolve_eligible_and_rate_plan(obj)
         if not rate_plan:
             return None
+        adults_count, children = self._parse_guest_composition()
         from bookings.utils import calculate_price_for_period
         from payments.services import get_booking_service_fee_amount
-        total_price = calculate_price_for_period(rate_plan, obj, start_date, end_date)
+        total_price = calculate_price_for_period(
+            rate_plan, obj, start_date, end_date, adults_count=adults_count, child_ages=children,
+        )
         return str(get_booking_service_fee_amount(obj.user, total_price))
 
     def get_guarantee_notice(self, obj) -> dict | None:
@@ -350,8 +394,11 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         _eligible, rate_plan = self._resolve_eligible_and_rate_plan(obj)
         if not rate_plan:
             return None
+        adults_count, children = self._parse_guest_composition()
         from bookings.utils import calculate_price_for_period, get_guarantee_notice
-        total_price = calculate_price_for_period(rate_plan, obj, start_date, end_date)
+        total_price = calculate_price_for_period(
+            rate_plan, obj, start_date, end_date, adults_count=adults_count, child_ages=children,
+        )
         return get_guarantee_notice(rate_plan, obj, start_date, total_price)
 
     def get_child_pricing(self, obj) -> dict:
@@ -389,11 +436,14 @@ class WidgetUnitSerializer(serializers.ModelSerializer):
         eligible, _rate_plan = self._resolve_eligible_and_rate_plan(obj)
         if not eligible:
             return []
+        adults_count, children = self._parse_guest_composition()
         from bookings.utils import calculate_price_for_period
         return [
             {
                 'id': rp.id, 'name': rp.name,
-                'price_for_period': str(calculate_price_for_period(rp, obj, start_date, end_date)),
+                'price_for_period': str(calculate_price_for_period(
+                    rp, obj, start_date, end_date, adults_count=adults_count, child_ages=children,
+                )),
             }
             for rp in eligible
         ]
