@@ -112,9 +112,12 @@ class BookingSerializer(serializers.ModelSerializer):
     """Сериализатор для бронирования"""
     guests = BookingGuestInputSerializer(
         many=True, write_only=True, required=True,
-        help_text='Список гостей. Первый — основной (обязателен guest_id). child_age — ребёнок, '
-                   'доступен для любой брони независимо от тарифа; use_child_pricing тарифа влияет '
-                   'только на то, начисляется ли отдельная детская цена (иначе ребёнок '
+        help_text='Список гостей. Первый — основной (обязателен guest_id). Остальные — взрослый с '
+                   'профилем (guest_id), ребёнок (child_age), либо "безымянный" слот — пустой элемент '
+                   'без обоих полей: он засчитывается в guests_count и в цену/occupancy как взрослый, '
+                   'но без отдельного BookingGuest — данные для него заводятся позже через add_guest '
+                   '(см. guest_registration_status/guests_need_reconciliation). use_child_pricing '
+                   'тарифа влияет только на то, начисляется ли отдельная детская цена (иначе ребёнок '
                    'тарифицируется как обычный гость).'
     )
     additional_service_ids = serializers.ListField(
@@ -421,6 +424,14 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'guests': _('У основного (контактного) гостя должны быть заполнены email и телефон')}
                 )
+            # Остальные (не основной) гости — взрослый с профилем (guest_id),
+            # ребёнок (child_age), либо "безымянный" слот (ни того, ни
+            # другого) — он допустим и намеренно НЕ создаёт BookingGuest (см.
+            # create() ниже), только учитывается в guests_count/occupancy/цене
+            # как взрослый. Раньше такой слот проходил эту валидацию точно
+            # так же, но падал в BookingGuest.clean() УЖЕ ПОСЛЕ создания
+            # брони — бронь оставалась в БД с ценой/guests_count на N гостей,
+            # но частью не заведённых booking_guests.
             children = [g['child_age'] for g in guests if g.get('child_age') is not None]
             if children:
                 if unit:
@@ -717,7 +728,14 @@ class BookingSerializer(serializers.ModelSerializer):
         # Добавляем гостей — первый всегда основной (guest_id обязателен,
         # проверено в validate()), остальные — взрослые (guest_id) и/или
         # дети (child_age, надбавка начисляется сразу при создании слота).
+        # "Безымянный" слот (ни guest_id, ни child_age — например, доп.
+        # взрослый, для которого владелец ещё не завёл профиль) пропускается
+        # здесь намеренно: он уже учтён в guests_count/adults_count выше, но
+        # BookingGuest для него не создаётся, пока данные не появятся (см.
+        # add_guest) — как и лишние взрослые в брони с виджета.
         for i, guest_data in enumerate(guests):
+            if i > 0 and guest_data.get('guest_id') is None and guest_data.get('child_age') is None:
+                continue
             BookingGuest.objects.create(
                 booking=booking,
                 guest=guest_data.get('guest_id'),

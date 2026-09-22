@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from django.db import transaction
 from django.db.models import ProtectedError
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
@@ -123,11 +124,18 @@ class BookingViewSet(viewsets.ModelViewSet):
         # total_price), как и обычная бронь; оплата фиксируется отдельно
         # через record_manual_payment, когда владелец её реально получит.
         payment_type = serializer.validated_data.get('payment_type')
-        booking = serializer.save()
-
-        if booking.is_manual and payment_type:
-            from payments.services import record_manual_booking_payment
-            record_manual_booking_payment(booking, payment_type=payment_type)
+        # atomic — save() создаёт Booking, затем в цикле BookingGuest на
+        # каждого гостя (см. BookingSerializer.create()) и подключает услуги;
+        # без транзакции сбой на любом госте/услуге оставлял бы уже
+        # созданную бронь в БД наполовину заведённой — как раз это раньше
+        # происходило с "пустым" элементом guests, пока такие слоты не стали
+        # штатно поддерживаться (см. BookingSerializer.create()); транзакция
+        # закрывает и любой другой похожий случай.
+        with transaction.atomic():
+            booking = serializer.save()
+            if booking.is_manual and payment_type:
+                from payments.services import record_manual_booking_payment
+                record_manual_booking_payment(booking, payment_type=payment_type)
 
         notify_guest_booking_created(booking)
         notify_owner_booking_created(booking)

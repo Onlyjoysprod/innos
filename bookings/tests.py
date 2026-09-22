@@ -3113,6 +3113,83 @@ class GuestRegistrationStatusTests(APITestCase):
         self.assertTrue(resp.data['guests_need_reconciliation'])  # а сведённый флаг — ловит
 
 
+class BookingCreateUnnamedGuestSlotTests(APITestCase):
+    """
+    "Безымянный" слот в guests (элемент без guest_id и без child_age) —
+    доп. взрослый, для которого фронт ещё не завёл профиль (см.
+    BookingFormModal.tsx на фронте — там такие слоты уже отправлялись в
+    расчёте на это поведение). Раньше такой слот проходил validate(), но
+    падал в BookingGuest.clean() УЖЕ ПОСЛЕ создания Booking, оставляя бронь
+    в БД с ценой/guests_count на N гостей, но неполным составом
+    booking_guests.
+    """
+
+    def setUp(self):
+        self.trial = make_trial_tariff()
+        self.owner = create_active_user('unnamed_slot_owner', tariff=self.trial)
+        self.hotel = Hotel.objects.create(user=self.owner, name='H', address='A', city='C', country='C')
+        self.unit = Unit.objects.create(hotel=self.hotel, name='R', adult_capacity=4, child_capacity=2)
+        self.client.credentials(HTTP_AUTHORIZATION=auth_header(self.owner))
+        guest_resp = self.client.post('/api/v1/guests/', data={
+            'first_name': 'Main', 'last_name': 'Guest', 'email': 'unnamed1@test.local', 'phone': '+79990000000',
+        }, format='json')
+        self.guest_id = guest_resp.data['id']
+
+    def test_empty_guest_slot_creates_booking_without_extra_booking_guest(self):
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 5000, pricing_mode='per_guest',
+        )
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': self.guest_id}, {}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-05',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        # 2 взрослых (1 именованный + 1 безымянный слот) x 5000 x 4 суток
+        self.assertEqual(booking.total_price, Decimal('40000'))
+        self.assertEqual(booking.guests_count, 2)
+        self.assertEqual(booking.booking_guests.count(), 1)  # только именованный
+
+        status_data = self.client.get(f'/api/v1/bookings/{booking.id}/').data
+        self.assertEqual(status_data['guest_registration_status']['missing_guests'], 1)
+        self.assertTrue(status_data['guests_need_reconciliation'])
+
+    def test_empty_guest_slot_counted_in_occupancy(self):
+        small_unit = Unit.objects.create(hotel=self.hotel, name='Small', adult_capacity=1)
+        rate_plan = make_rate_plan_with_price(self.owner, small_unit, '2026-09-01', '2026-09-05', 1000)
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': small_unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': self.guest_id}, {}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-05',
+        }, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('взрослых мест', str(resp.data))
+
+    def test_multiple_empty_slots_and_child_combine_correctly(self):
+        """3 взрослых (1 именованный + 2 безымянных) + 1 ребёнок — как в BookingFormModal.tsx."""
+        rate_plan = make_rate_plan_with_price(
+            self.owner, self.unit, '2026-09-01', '2026-09-05', 1000, pricing_mode='per_guest',
+            use_child_pricing=True,
+        )
+        self.owner.child_price_age_from = 0
+        self.owner.child_price_age_to = 12
+        self.owner.save(update_fields=['child_price_age_from', 'child_price_age_to'])
+
+        resp = self.client.post('/api/v1/bookings/', data={
+            'unit': self.unit.id, 'rate_plan': rate_plan.id,
+            'guests': [{'guest_id': self.guest_id}, {}, {}, {'child_age': 8}],
+            'check_in': '2026-09-01', 'check_out': '2026-09-05',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        booking = Booking.objects.get(id=resp.data['id'])
+        self.assertEqual(booking.guests_count, 4)
+        # 3 взрослых x 1000 x 4 суток + ребёнок по полной цене (child_price не задан)
+        self.assertEqual(booking.total_price, Decimal('16000'))
+        # именованные: основной гость + ребёнок = 2 (2 безымянных слота без BookingGuest)
+        self.assertEqual(booking.booking_guests.count(), 2)
+
+
 class GuestExtendedFieldsTests(APITestCase):
     """Новые поля Guest (для МВД): middle_name, date_of_birth, gender, citizenship, document_issue_date."""
 
